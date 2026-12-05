@@ -70,10 +70,13 @@ final class QS {
     final bool decodeFromString = input is String;
     final Map<Object, Object>? copyMemo =
         decodeFromString ? null : Map<Object, Object>.identity();
+    final Set<Object>? copiedContainers =
+        decodeFromString ? null : Set<Object>.identity();
 
     final Map<String, dynamic> tempObj = decodeFromString
         ? _$Decode._parseQueryStringValues(input, options)
-        : Utils.copyInputValue(input, copyMemo!) as Map<String, dynamic>;
+        : Utils.copyInputValue(input, copyMemo!, copiedContainers)
+            as Map<String, dynamic>;
 
     final StructuredKeyScan structuredKeyScan =
         decodeFromString && tempObj.isNotEmpty
@@ -104,13 +107,20 @@ final class QS {
           options,
           decodeFromString,
           copyMemo,
+          copiedContainers,
         );
 
         if (obj.isEmpty && parsed is Map<String, dynamic>) {
           obj = parsed;
         } else {
-          obj = Utils.merge(obj, parsed, options, copyMemo, !decodeFromString)
-              as Map<String, dynamic>;
+          obj = Utils.merge(
+            obj,
+            parsed,
+            options,
+            copyMemo,
+            !decodeFromString,
+            copiedContainers,
+          ) as Map<String, dynamic>;
         }
       }
     }

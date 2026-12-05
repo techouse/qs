@@ -1,4 +1,5 @@
-import 'dart:collection' show HashMap, LinkedHashMap, SplayTreeMap;
+import 'dart:collection'
+    show HashMap, IterableBase, LinkedHashMap, Queue, SplayTreeMap;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:qs_dart/src/models/undefined.dart';
@@ -1304,24 +1305,186 @@ void main() {
           QS.decode(<String, dynamic>{'a': lCycle, '[a]': mCycle});
       expect(listPlusMap['a'], isA<Map>());
 
-      // Non-cyclic shared-reference DAG diamond merges both branches normally.
+      // Non-cyclic shared-reference DAG diamond preserves alias identity and
+      // merges both branches into the shared copied map, matching Node qs v6.17.1.
       final shared1 = <String, dynamic>{'x': '1'};
       final shared2 = <String, dynamic>{'y': '2'};
       final dag = QS.decode(<String, dynamic>{
         'a': <String, dynamic>{'p': shared1, 'q': shared1},
         '[a]': <String, dynamic>{'p': shared2, 'q': shared2},
       });
+      final dagA = dag['a'] as Map<dynamic, dynamic>;
+      expect(identical(dagA['p'], dagA['q']), isTrue);
       expect(
         dag,
         equals({
           'a': {
-            'p': {'x': '1', 'y': '2'},
-            'q': {'x': '1', 'y': '2'},
+            'p': {
+              'x': '1',
+              'y': ['2', '2'],
+            },
+            'q': {
+              'x': '1',
+              'y': ['2', '2'],
+            },
           },
         }),
       );
       expect(shared1, equals({'x': '1'}));
       expect(shared2, equals({'y': '2'}));
+
+      // Cyclic non-List Iterables (Queue and custom IterableBase) terminate cleanly.
+      final Queue<dynamic> selfQueue = Queue<dynamic>();
+      selfQueue.add(selfQueue);
+      final queueSelfMerged =
+          QS.decode(<String, dynamic>{'a': selfQueue, '[a]': selfQueue});
+      expect(queueSelfMerged['a'], isA<List<dynamic>>());
+
+      final Queue<dynamic> qCycle = Queue<dynamic>();
+      final Map<String, dynamic> mWithQueue = <String, dynamic>{'0': qCycle};
+      qCycle.add(mWithQueue);
+      final mapQueueMerged =
+          QS.decode(<String, dynamic>{'a': mWithQueue, '[a]': qCycle});
+      expect(mapQueueMerged['a'], isA<Map<dynamic, dynamic>>());
+      final queueMapMerged =
+          QS.decode(<String, dynamic>{'a': qCycle, '[a]': mWithQueue});
+      expect(queueMapMerged['a'], isA<Map<dynamic, dynamic>>());
+
+      final _CyclicIterable customCycle = _CyclicIterable();
+      customCycle.items.add(customCycle);
+      final customMerged =
+          QS.decode(<String, dynamic>{'a': customCycle, '[a]': customCycle});
+      expect(customMerged['a'], isA<List<dynamic>>());
+    });
+
+    test('nested comma groups enforce list limits and materialize eager lists',
+        () {
+      // Nested comma group merged with nested indexed slot enforces strict limit.
+      expect(
+        () => QS.decode(
+          'a[0]=1,2&a[0][0]=3',
+          const DecodeOptions(
+            comma: true,
+            listLimit: 2,
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsA(isA<RangeError>()),
+      );
+      expect(
+        QS.decode(
+          'a[0]=1,2&a[0][0]=3',
+          const DecodeOptions(comma: true, listLimit: 2),
+        ),
+        equals({
+          'a': [
+            {'0': '1', '1': '2', '2': '3'},
+          ],
+        }),
+      );
+
+      // parseLists=false comma group merged with a[]=3 enforces strict & soft limits.
+      expect(
+        () => QS.decode(
+          'a[0]=1,2&a[]=3',
+          const DecodeOptions(
+            comma: true,
+            parseLists: false,
+            listLimit: 2,
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsA(isA<RangeError>()),
+      );
+      expect(
+        QS.decode(
+          'a[0]=1,2&a[]=3',
+          const DecodeOptions(
+            comma: true,
+            parseLists: false,
+            listLimit: 2,
+          ),
+        ),
+        equals({
+          'a': {
+            '0': {'0': '1', '1': '2', '2': '3'},
+          },
+        }),
+      );
+
+      // listLimit=0 soft overflow for a[]=1,2&a[0]=3 matches Node v6.17.1.
+      expect(
+        QS.decode(
+          'a[]=1,2&a[0]=3',
+          const DecodeOptions(comma: true, listLimit: 0),
+        ),
+        equals({
+          'a': {
+            '0': {'0': '1', '1': '2', '2': '3'},
+          },
+        }),
+      );
+
+      // Flat comma decode produces an actual List (not lazy MappedListIterable).
+      final decoded = QS.decode('a=1,2', const DecodeOptions(comma: true));
+      expect(decoded['a'], isA<List<dynamic>>());
+    });
+
+    test(
+        'structured-input map merges preserve shared references and self-cycles',
+        () {
+      final shared = <String, dynamic>{'k': '1'};
+      final outShared = QS.decode(<String, dynamic>{
+        'a': shared,
+        'b': shared,
+        'a[extra]': 'y',
+      });
+      expect(identical(outShared['a'], outShared['b']), isTrue);
+      expect((outShared['b'] as Map<dynamic, dynamic>)['extra'], equals('y'));
+      expect(shared.containsKey('extra'), isFalse);
+
+      final cyclic = <String, dynamic>{'k': '1'};
+      cyclic['self'] = cyclic;
+      final outCyclic = QS.decode(<String, dynamic>{
+        'a': cyclic,
+        'a[extra]': 'y',
+      });
+      final aCyclic = outCyclic['a'] as Map<dynamic, dynamic>;
+      expect(identical(aCyclic['self'], aCyclic), isTrue);
+      expect((aCyclic['self'] as Map<dynamic, dynamic>)['extra'], equals('y'));
+      expect(cyclic.containsKey('extra'), isFalse);
+
+      final sharedLegacy = <String, dynamic>{'k': '1'};
+      final outLegacy = QS.decode(
+        <String, dynamic>{
+          'a': sharedLegacy,
+          'b': sharedLegacy,
+          '[a]': 'flag',
+        },
+        const DecodeOptions(strictMerge: false),
+      );
+      expect(identical(outLegacy['a'], outLegacy['b']), isTrue);
+      expect((outLegacy['b'] as Map<dynamic, dynamic>)['flag'], isTrue);
+      expect(sharedLegacy.containsKey('flag'), isFalse);
+
+      // Self-merge on the same copied map must not throw ConcurrentModificationError.
+      final selfMap = <String, dynamic>{'k': '1'};
+      final outSelf =
+          QS.decode(<String, dynamic>{'a': selfMap, '[a]': selfMap});
+      expect(
+        outSelf['a'],
+        equals({
+          'k': ['1', '1'],
+        }),
+      );
+      expect(selfMap, equals({'k': '1'}));
     });
   });
+}
+
+final class _CyclicIterable extends IterableBase<dynamic> {
+  final List<dynamic> items = <dynamic>[];
+
+  @override
+  Iterator<dynamic> get iterator => items.iterator;
 }

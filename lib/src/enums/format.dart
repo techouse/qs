@@ -40,6 +40,10 @@ enum Format {
   /// WHATWG `application/x-www-form-urlencoded` output matching
   /// `URLSearchParams`: encodes spaces as `+`, leaves `A-Za-z0-9-._*`
   /// unencoded in UTF-8, and percent-encodes `~`, `(`, and `)`.
+  ///
+  /// Note: adding this enum value requires Dart callers using an exhaustive
+  /// `switch (format)` expression or statement (without a `default` branch)
+  /// to handle [Format.whatwg] when upgrading.
   whatwg(_whatwgFormatter);
 
   /// Constructs a `Format` with the function that will be applied to each
