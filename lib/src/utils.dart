@@ -1058,25 +1058,29 @@ final class Utils {
         int j = i + 2;
         if (j < s.length) {
           int code = 0;
+          bool overflow = false;
           final int start = j;
           while (j < s.length) {
             final int cu = s.codeUnitAt(j);
             if (cu < 0x30 || cu > 0x39) break; // 0..9
-            code = code * 10 + (cu - 0x30);
+            if (!overflow) {
+              code = code * 10 + (cu - 0x30);
+              if (code > 0x10FFFF) {
+                overflow = true;
+              }
+            }
             j++;
           }
-          if (j < s.length && s.codeUnitAt(j) == 0x3B /* ; */ && j > start) {
+          if (j < s.length &&
+              s.codeUnitAt(j) == 0x3B /* ; */ &&
+              j > start &&
+              !overflow) {
             if (code <= 0xFFFF) {
               sb.writeCharCode(code);
-            } else if (code <= 0x10FFFF) {
+            } else {
               final v = code - 0x10000;
               sb.writeCharCode(0xD800 | (v >> 10)); // high surrogate
               sb.writeCharCode(0xDC00 | (v & 0x3FF)); // low surrogate
-            } else {
-              // out of range: keep literal '&' and continue
-              sb.writeCharCode(0x26);
-              i++;
-              continue;
             }
             i = j + 1;
             continue;
