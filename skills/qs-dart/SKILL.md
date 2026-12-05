@@ -112,7 +112,13 @@ Use these options with `QS.decode(query, const DecodeOptions(...))`:
   `latin1` or charset sentinel handling.
 - Untrusted input: keep a small `depth`, keep `parameterLimit`, and use
   `strictDepth: true` or `throwOnLimitExceeded: true` when callers need hard
-  failures instead of soft limiting.
+  failures instead of soft limiting. Note that `throwOnLimitExceeded` enforces
+  `listLimit` per list (up to `parameterLimit * listLimit` total elements), and
+  `qs` splits on the first `]=` before `=` (avoid mixing flat `URLSearchParams`
+  and bracket-aware `qs_dart` parsers across security boundaries).
+- Flat keys with `depth: 0`: disables bracket splitting (including
+  percent-encoded brackets), except a single outermost wrapping bracket pair
+  (`[a]=b` → `{'a': 'b'}`) is stripped.
 
 Example for a request query:
 
@@ -148,8 +154,10 @@ Use these options with `QS.encode(data, const EncodeOptions(...))`:
 - Emit `null` without `=`: `strictNullHandling: true`.
 - Omit `null` keys: `skipNulls: true`.
 - Emit empty lists as `foo[]`: `allowEmptyLists: true`.
-- Legacy form spaces as `+`: `format: Format.rfc1738`; the default is
-  `Format.rfc3986`, which emits spaces as `%20`.
+- Output format: default `Format.rfc3986` emits spaces as `%20`; use
+  `Format.rfc1738` for legacy `+` spaces (leaving `()` unencoded) or
+  `Format.whatwg` for WHATWG `URLSearchParams` encoding (`+` spaces, `*`
+  unencoded, `~`/`(`/`)` percent-encoded).
 - Legacy charset output: `charset: latin1`; use `charsetSentinel: true` to
   prepend the `utf8=...` sentinel.
 - Custom behavior: use `encoder`, `serializeDate`, `sort`, or `filter` when
@@ -184,10 +192,13 @@ Warn or adjust before giving code for these cases:
 - `EncodeOptions.encoder` is ignored when `encode: false`.
 - Combining `encodeValuesOnly: true` and `encodeDotInKeys: true` encodes only
   dots in keys; values remain otherwise unchanged.
-- `DecodeOptions.comma` parses simple comma-separated values, but does not
-  decode nested map syntax such as `a={b:1},{c:d}`.
-- Negative `listLimit` disables numeric-index list parsing; with
-  `throwOnLimitExceeded: true`, list-growth paths throw.
+- `DecodeOptions.comma` parses simple comma-separated values (`a=b,c&a=d`
+  flattens to `['b', 'c', 'd']`, whereas `a[]=b,c&a[]=d` nests to
+  `[['b', 'c'], 'd']`), and does not decode nested map syntax such as
+  `a={b:1},{c:d}`.
+- `listLimit <= 0` disables numeric-index list parsing; with
+  `throwOnLimitExceeded: true`, scalar fields and `a[]=` with
+  `allowEmptyLists: true` still succeed while actual list growth throws.
 - Native `Uri.queryParameters` flattens duplicate values. Prefer
   `queryParametersQs()` and `toStringQs()` when users need qs-style nested or
   repeated values.
