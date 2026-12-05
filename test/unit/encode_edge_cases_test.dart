@@ -235,10 +235,7 @@ void main() {
       final encoded = QS.encode({
         'outer': {'p': []}
       }, const EncodeOptions(allowEmptyLists: true));
-      // Allow either percent-encoded or raw bracket form (both are acceptable depending on encoding path),
-      // and an optional trailing '=' if future changes emit an explicit empty value.
-      final pattern = RegExp(r'^(outer%5Bp%5D%5B%5D=?|outer\[p\]\[\](=?))$');
-      expect(encoded, matches(pattern));
+      expect(encoded, equals('outer%5Bp%5D[]'));
     });
 
     test('custom objects encode via toString', () {

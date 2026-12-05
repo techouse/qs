@@ -666,11 +666,15 @@ final class Utils {
     }
 
     if (charset == latin1) {
-      return Utils.escape(str!, format: format).replaceAllMapped(
-        RegExp(r'%u[0-9a-f]{4}', caseSensitive: false),
-        (final Match match) =>
-            '%26%23${int.parse(match.group(0)!.substring(2), radix: 16)}%3B',
-      );
+      // `escape` leaves `+` untouched, but a literal `+` is decoded back to a
+      // space, so percent-encode `+` as `%2B` to round-trip (matching utf8).
+      return Utils.escape(str!, format: format)
+          .replaceAllMapped(
+            RegExp(r'%u[0-9a-f]{4}', caseSensitive: false),
+            (final Match match) =>
+                '%26%23${int.parse(match.group(0)!.substring(2), radix: 16)}%3B',
+          )
+          .replaceAll('+', '%2B');
     }
 
     final StringBuffer buffer = StringBuffer();
@@ -712,12 +716,13 @@ final class Utils {
         case 0x2D: // -
         case 0x2E: // .
         case 0x5F: // _
-        case 0x7E: // ~
+        case 0x7E when format != Format.whatwg: // ~
         case int v when v >= 0x30 && v <= 0x39: // 0-9
         case int v when v >= 0x41 && v <= 0x5A: // A-Z
         case int v when v >= 0x61 && v <= 0x7A: // a-z
         case int v
             when format == Format.rfc1738 && (v == 0x28 || v == 0x29): // ( )
+        case 0x2A when format == Format.whatwg: // *
           buffer.writeCharCode(c);
           continue;
         case int v when v < 0x80: // ASCII
@@ -753,20 +758,12 @@ final class Utils {
               continue;
             }
           }
-          // Lone high surrogate: encode as a 3-byte sequence of the code unit
-          buffer.writeAll([
-            hexTable[0xE0 | (v >> 12)],
-            hexTable[0x80 | ((v >> 6) & 0x3F)],
-            hexTable[0x80 | (v & 0x3F)],
-          ]);
+          // Lone high surrogate: emit U+FFFD replacement bytes (matching URLSearchParams / TextEncoder).
+          buffer.write('%EF%BF%BD');
           continue;
 
         case int v when v >= 0xDC00 && v <= 0xDFFF: // lone low surrogate
-          buffer.writeAll([
-            hexTable[0xE0 | (v >> 12)],
-            hexTable[0x80 | ((v >> 6) & 0x3F)],
-            hexTable[0x80 | (v & 0x3F)],
-          ]);
+          buffer.write('%EF%BF%BD');
           continue;
 
         default:

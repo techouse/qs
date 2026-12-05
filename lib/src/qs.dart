@@ -153,12 +153,16 @@ final class QS {
     }
 
     List? objKeys;
+    dynamic effectiveFilter = options.filter;
 
     // Support the two `qs` filter forms: function and whitelist iterable.
     if (options.filter is Function) {
       obj = options.filter?.call('', obj);
     } else if (options.filter is Iterable) {
-      objKeys = List.of(options.filter);
+      // Copy so `sort` never mutates the caller's iterable and nested levels
+      // inherit the sorted whitelist order.
+      objKeys = List<dynamic>.of(options.filter as Iterable);
+      effectiveFilter = objKeys;
     }
 
     objKeys ??= obj.keys.toList();
@@ -187,7 +191,7 @@ final class QS {
       encoder: options.encode ? options.encoder : null,
       serializeDate: options.serializeDate,
       sort: options.sort,
-      filter: options.filter,
+      filter: effectiveFilter,
       allowDots: options.allowDots,
       format: options.format,
       formatter: options.formatter,

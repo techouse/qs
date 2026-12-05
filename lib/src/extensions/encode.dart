@@ -291,11 +291,9 @@ extension _$Encode on QS {
           }
 
           // Key-path formatting:
-          // - Optionally encode literal dots.
+          // - Individual segments already encode literal dots when `encodeDotInKeys` is set;
+          //   structural separator dots in the accumulated path are not re-encoded.
           // - Under `.comma` with single-element lists and round-trip enabled, append [].
-          final KeyPathNode pathForChildren =
-              config.encodeDotInKeys ? frame.path.asDotEncoded() : frame.path;
-
           final bool shouldAppendRoundTripMarker = config.commaRoundTrip &&
               seqList != null &&
               (identical(config.generateArrayPrefix, _commaGenerator) &&
@@ -304,12 +302,17 @@ extension _$Encode on QS {
                   : seqList.length == 1);
 
           final KeyPathNode adjustedPath = shouldAppendRoundTripMarker
-              ? pathForChildren.append('[]')
-              : pathForChildren;
+              ? frame.path.append('[]')
+              : frame.path;
 
           // Emit `key[]` when an empty list is allowed, to preserve shape on round-trip.
           if (config.allowEmptyLists && seqList != null && seqList.isEmpty) {
-            finishFrame(frame, adjustedPath.append('[]').materialize());
+            final String prefixPath = adjustedPath.materialize();
+            final String encodedPrefix =
+                config.encoder != null && !config.encodeValuesOnly
+                    ? config.encoder!(prefixPath)
+                    : prefixPath;
+            finishFrame(frame, '${config.formatter(encodedPrefix)}[]');
             continue;
           }
 

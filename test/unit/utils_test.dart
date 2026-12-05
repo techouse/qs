@@ -119,7 +119,7 @@ void main() {
     });
 
     test('encode latin1', () {
-      expect(Utils.encode('foo+bar', charset: latin1), equals('foo+bar'));
+      expect(Utils.encode('foo+bar', charset: latin1), equals('foo%2Bbar'));
       // exceptions
       expect(Utils.encode('foo-bar', charset: latin1), equals('foo-bar'));
       expect(Utils.encode('foo_bar', charset: latin1), equals('foo_bar'));
@@ -132,6 +132,10 @@ void main() {
       expect(
         Utils.encode('foo(bar)', charset: latin1, format: Format.rfc1738),
         equals('foo(bar)'),
+      );
+      expect(
+        Utils.encode('foo(bar)', charset: latin1, format: Format.whatwg),
+        equals('foo%28bar%29'),
       );
     });
 
@@ -1449,20 +1453,19 @@ void main() {
           Utils.encode(input).substring(1023),
           Utils.encode('\uD83DX'),
         );
-        expect(Utils.encode(input), endsWith('%ED%A0%BDX'));
+        expect(Utils.encode(input), endsWith('%EF%BF%BDX'));
       });
 
-      test('lone high surrogate encoded as three UTF-8 bytes', () {
+      test('lone high surrogate encoded as U+FFFD replacement bytes', () {
         const loneHigh = '\uD800';
         final encoded = QS.encode({'s': loneHigh});
-        // Expect percent encoded sequence %ED%A0%80
-        expect(encoded, contains('%ED%A0%80'));
+        expect(encoded, equals('s=%EF%BF%BD'));
       });
 
-      test('lone low surrogate encoded as three UTF-8 bytes', () {
+      test('lone low surrogate encoded as U+FFFD replacement bytes', () {
         const loneLow = '\uDC00';
         final encoded = QS.encode({'s': loneLow});
-        expect(encoded, contains('%ED%B0%80'));
+        expect(encoded, equals('s=%EF%BF%BD'));
       });
 
       test('latin1 decode leaves invalid escape intact', () {
@@ -1706,14 +1709,37 @@ void main() {
         expect(Utils.encode(emoji), equals('%F0%9F%98%81'));
       });
 
-      test('encodes lone high surrogate as three-byte sequence', () {
+      test('encodes lone high surrogate as U+FFFD without consuming next char',
+          () {
         final loneHigh = String.fromCharCode(0xD83D);
-        expect(Utils.encode(loneHigh), equals('%ED%A0%BD'));
+        expect(Utils.encode(loneHigh), equals('%EF%BF%BD'));
+        expect(Utils.encode('${loneHigh}a'), equals('%EF%BF%BDa'));
+        expect(
+          Utils.encode('$loneHigh\uD83D\uDE00'),
+          equals('%EF%BF%BD%F0%9F%98%80'),
+        );
       });
 
-      test('encodes lone low surrogate as three-byte sequence', () {
+      test('encodes lone low surrogate as U+FFFD without consuming next char',
+          () {
         final loneLow = String.fromCharCode(0xDC00);
-        expect(Utils.encode(loneLow), equals('%ED%B0%80'));
+        expect(Utils.encode(loneLow), equals('%EF%BF%BD'));
+        expect(Utils.encode('${loneLow}a'), equals('%EF%BF%BDa'));
+        expect(
+          Utils.encode('$loneLow\uD83D\uDE00'),
+          equals('%EF%BF%BD%F0%9F%98%80'),
+        );
+      });
+
+      test('preserves latin1 surrogate numeric entities', () {
+        expect(
+          Utils.encode('\uD83D', charset: latin1),
+          equals('%26%2355357%3B'),
+        );
+        expect(
+          Utils.encode('\uDC00', charset: latin1),
+          equals('%26%2356320%3B'),
+        );
       });
     });
 
