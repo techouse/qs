@@ -27,11 +27,12 @@ part 'extensions/encode.dart';
 /// [encode].
 ///
 /// Highlights
-/// - RFC 3986 / RFC 1738 output formatting via [Format].
+/// - RFC 3986, RFC 1738, and WHATWG `URLSearchParams` output formatting via [Format].
 /// - Multiple list notations via [ListFormat].
 /// - Duplicate handling on decode via [Duplicates].
 /// - Pluggable encoder/decoder, custom key sorting and filtering hooks.
 /// - Optional query prefix and charset sentinel emission.
+/// - Targets Node `qs` v6.17.1 compatibility across Dart VM and `dart2js`.
 final class QS {
   /// Decode a query string or a pre-parsed map into a structured map.
   ///

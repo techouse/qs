@@ -108,19 +108,20 @@ final class DecodeOptions with Equatable {
   /// Maximum list size that will be honored when decoding bracket lists.
   ///
   /// Keys like `a[9999999]` can cause excessively large sparse lists; above
-  /// this limit, indices are treated as string map keys instead. The same
-  /// limit also applies to empty-bracket pushes (`a[]`) and duplicate combines:
-  /// once growth exceeds the limit, the list is converted to a map with string
-  /// indices to preserve values (matching Node `qs` arrayLimit semantics).
+  /// this limit, indices are treated as string map keys instead (canonical
+  /// numeric indices are capped at `9007199254740991` / `2^53 - 1`). The same
+  /// per-list limit also applies to empty-bracket pushes (`a[]`), comma groups,
+  /// and duplicate combines: once growth exceeds the limit, the list is
+  /// converted to a map with string indices to preserve values (matching Node
+  /// `qs` `arrayLimit` semantics). Sparse list merging counts occupied elements
+  /// rather than holes.
   ///
-  /// **Negative values:** passing a negative `listLimit` (e.g. `-1`) disables
-  /// numeric‑index parsing entirely — any bracketed number like `a[0]` or
-  /// `a[123]` is treated as a **string map key**, not as a list index (i.e.
-  /// lists are effectively disabled).
-  ///
-  /// When [throwOnLimitExceeded] is `true` *and* [listLimit] is negative, any
-  /// operation that would grow a list (e.g. `a[]` pushes, comma‑separated values
-  /// when [comma] is `true`, or nested pushes) will throw a [RangeError].
+  /// **Zero and negative values:** passing `listLimit <= 0` (e.g. `0` or `-1`)
+  /// disables numeric-index list creation (`a[0]=b` becomes a map key or throws
+  /// under [throwOnLimitExceeded]). Scalar fields and explicitly allowed empty
+  /// lists (`a[]=` with [allowEmptyLists] set to `true`) still succeed, while
+  /// actual list growth (`a[]=b`, `a[0]=b`, `a=b,c`) throws when
+  /// [throwOnLimitExceeded] is `true`.
   final int listLimit;
 
   /// Character encoding used to decode percent‑encoded bytes in the input.
@@ -162,6 +163,10 @@ final class DecodeOptions with Equatable {
   /// Maximum nesting depth when constructing maps from bracket notation.
   /// The default (5) is a protective limit against abuse; raise it only when
   /// you control the inputs.
+  ///
+  /// Setting `depth: 0` keeps keys flat (including percent-encoded brackets)
+  /// without splitting, except that a single outermost wrapping bracket pair
+  /// (`[a]=b` → `{'a': 'b'}`) is stripped.
   final int depth;
 
   /// Maximum number of parameters to parse before applying limits.
@@ -201,13 +206,14 @@ final class DecodeOptions with Equatable {
   ///
   /// This applies to:
   ///  • parameter count over [parameterLimit],
-  ///  • list growth beyond [listLimit], and
+  ///  • per-list growth beyond [listLimit] (total elements across a query can
+  ///    still reach `parameterLimit * listLimit`), and
   ///  • (in combination with [strictDepth]) exceeding [depth].
   ///
-  /// **Note:** even when [listLimit] is **negative** (numeric‑index parsing
-  /// disabled), any list‑growth path (empty‑bracket pushes like `a[]`, comma
-  /// splits when [comma] is `true`, or nested pushes) will immediately throw a
-  /// [RangeError].
+  /// **Note:** when [listLimit] is `0` or negative, scalar parameters and
+  /// explicitly allowed empty lists (`a[]=` with [allowEmptyLists] enabled)
+  /// still succeed, while any actual list growth (`a[]=b`, `a[0]=b`, comma
+  /// splits when [comma] is `true`) throws a [RangeError].
   final bool throwOnLimitExceeded;
 
   /// Optional custom scalar decoder for a single token.

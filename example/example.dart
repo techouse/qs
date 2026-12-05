@@ -770,9 +770,9 @@ void main() {
     );
   });
 
-  test('RFC 3986 and RFC 1738 space encoding', () {
+  test('RFC 3986, RFC 1738, and WHATWG encoding formats', () {
     /// The default [EncodeOptions.format] is [Format.rfc3986] which encodes `' '` to `%20` which is backward compatible.
-    /// You can also set the [EncodeOptions.format] to [Format.rfc1738] which encodes `' '` to `+`.
+    /// You can also set [EncodeOptions.format] to [Format.rfc1738] or [Format.whatwg] which encode `' '` to `+`.
     expect(QS.encode({'a': 'b c'}), equals('a=b%20c'));
 
     expect(
@@ -783,6 +783,11 @@ void main() {
     expect(
       QS.encode({'a': 'b c'}, const EncodeOptions(format: Format.rfc1738)),
       equals('a=b+c'),
+    );
+
+    expect(
+      QS.encode({'a': '*~() b'}, const EncodeOptions(format: Format.whatwg)),
+      equals('a=*%7E%28%29+b'),
     );
   });
 }

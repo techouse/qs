@@ -6,7 +6,7 @@
 
 A query string encoding and decoding library for Dart.
 
-Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript.
+Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (targeting `qs` **v6.17.1** parity).
 
 [![Pub Version](https://img.shields.io/pub/v/qs_dart)](https://pub.dev/packages/qs_dart)
 [![Pub Publisher](https://img.shields.io/pub/publisher/qs_dart)](https://pub.dev/publishers/tusar.dev/packages)
@@ -34,7 +34,7 @@ Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript.
 - **Null handling**: `strictNullHandling`, `skipNulls`, and clear empty‑string behavior.
 - **Safety limits**: configurable `depth`, `strictDepth`, `parameterLimit`, `listLimit`, and `parseLists` toggle.
 - **Dates & ordering**: pluggable `serializeDate`, stable key ordering with `sort`, selective output via `filter`.
-- **RFC modes**: spaces as `%20` (RFC 3986, default) or `+` (RFC 1738).
+- **Output formats**: spaces as `%20` (RFC 3986, default), `+` with `()` unencoded (RFC 1738), or WHATWG `URLSearchParams`-compatible encoding (`Format.whatwg`).
 - **Dart‑friendly**: `Uri.queryParametersQs()` and `Uri.toStringQs()` extensions for idiomatic usage in Dart/Flutter.
 
 ## Installation
@@ -194,6 +194,10 @@ The depth limit helps mitigate abuse when [decode] is used to parse user input, 
 reasonably small number. [DecodeOptions.strictDepth] adds a layer of protection by throwing a [RangeError] when the
 limit is exceeded, allowing you to catch and handle such cases.
 
+Setting `depth: 0` disables bracket splitting and keeps keys flat (including percent-encoded brackets such as
+`a%5Bb%5D=c` → `{'a[b]': 'c'}`), except that a single outermost wrapping bracket pair around the whole key is stripped
+(`'[a]=b'` → `{'a': 'b'}`, while `'[[toString]]=foo'` → `{'[toString]': 'foo'}` and `'[abc=v'` → `{'[abc': 'v'}`).
+
 For similar reasons, by default [decode] parses up to **1000** parameters. Override with
 [DecodeOptions.parameterLimit]:
 
@@ -207,7 +211,9 @@ expect(
 );
 ```
 
-`parameterLimit` bounds the number of parameters, not how many values one parameter produces when `comma: true` is enabled. For untrusted input, also bound the input size; set [DecodeOptions.throwOnLimitExceeded] to `true` to reject comma groups exceeding [DecodeOptions.listLimit].
+`parameterLimit` bounds the number of parameters, not how many values one parameter produces when `comma: true` is enabled. With [DecodeOptions.throwOnLimitExceeded] enabled, [DecodeOptions.listLimit] is enforced **per list/comma group** (so total elements across an entire query can still reach `parameterLimit * listLimit`). For untrusted input, bound the raw input size as well.
+
+**Bracket & parser-differential security note:** `qs` splits each token on the first `]=` before falling back to `=` (for example, `a=b[c]=d` decodes as `{'a=b': {'c': 'd'}}` and `role=guest%5D=admin` decodes as `{'role=guest]': 'admin'}`). When `qs_dart` sits behind a proxy, WAF, or gateway that parses query strings with standard flat `URLSearchParams` rules, validate authorization decisions against the exact structure produced by the downstream parser rather than assuming two parsers split brackets identically.
 
 To bypass the leading question mark, use [DecodeOptions.ignoreQueryPrefix]:
 
@@ -492,10 +498,10 @@ expect(
 );
 ```
 
-[DecodeOptions.listLimit] is a representation threshold, not a total element cap. With the default limit of
-20, `a[19]=b` can still become a [List], while `a[20]=b` falls back to a [Map] without discarding values.
-With `comma: true`, a single value can expand into more elements than the threshold. Set
-[DecodeOptions.throwOnLimitExceeded] to `true` to reject an oversized comma group, including one under `[]=`.
+[DecodeOptions.listLimit] is a per-list representation threshold, not a global element cap across all keys. With the default limit of
+20, `a[19]=b` can still become a [List] (sparse list merging counts occupied elements rather than holes), while `a[20]=b` falls back to a [Map] without discarding values.
+With `comma: true`, a single value can expand into more elements than the threshold; set
+[DecodeOptions.throwOnLimitExceeded] to `true` to reject an oversized list or comma group (including one under `[]=`). Even with `throwOnLimitExceeded: true`, each list is bounded independently up to `parameterLimit * listLimit` total elements. Note that scalar fields and explicitly allowed empty lists (`a[]=` with `allowEmptyLists: true`) still succeed when `listLimit <= 0`.
 
 To disable List parsing entirely, set [DecodeOptions.parseLists] to `false`.
 
@@ -577,6 +583,10 @@ expect(
   }),
 );
 ```
+
+Note the difference between repeated keys and empty-bracket keys when `comma: true`:
+- `a=b,c&a=d` flattens into `{'a': ['b', 'c', 'd']}`
+- `a[]=b,c&a[]=d` nests the comma group inside the bracket list: `{'a': [['b', 'c'], 'd']}`
 
 (_[decode] cannot convert nested [Map]s, such as `'a={b:1},{c:d}'`_)
 
@@ -1274,10 +1284,11 @@ expect(
 );
 ```
 
-### RFC 3986 and RFC 1738 space encoding
+### RFC 3986, RFC 1738, and WHATWG encoding formats
 
 The default [EncodeOptions.format] is [Format.rfc3986] which encodes `' '` to `%20` which is backward compatible.
-You can also set the [EncodeOptions.format] to [Format.rfc1738] which encodes `' '` to `+`.
+You can also set [EncodeOptions.format] to [Format.rfc1738] (which encodes `' '` to `+` and leaves `(` / `)` unencoded)
+or [Format.whatwg] (which matches WHATWG `URLSearchParams` in UTF-8: `' '` to `+`, `*` unencoded, and `~`, `(`, `)` percent-encoded).
 
 ```dart
 expect(
@@ -1308,7 +1319,27 @@ expect(
   ),
   equals('a=b+c'),
 );
+
+expect(
+  QS.encode(
+    {
+      'a': '*~() b',
+    },
+    const EncodeOptions(format: Format.whatwg),
+  ),
+  equals('a=*%7E%28%29+b'),
+);
 ```
+
+### Node `qs` v6.17.1 parity & intentional divergences
+
+`qs_dart` targets Node [`qs`](https://github.com/ljharb/qs) **v6.17.1** parity across Dart VM and `dart2js`, with the following explicit intentional divergences:
+
+- **Safe array-index cap (`2^53 - 1`)**: Canonical numeric bracket/overflow/conflict indices are capped at `9007199254740991` (`2^53 - 1`, with exact `BigInt` overflow arithmetic across Dart VM and `dart2js`). Keys `>= 2^53` stay ordinary string map keys instead of reproducing JS IEEE-754 precision-loss overwrites at `2^53`.
+- **HTML numeric entities above `U+10FFFF`**: Out-of-range decimal entities (`> 0x10FFFF`) are preserved literally with bounded ASCII digit accumulation instead of wrapping or truncating.
+- **Structured-input cyclic merge safety**: Decoding pre-parsed `Map` inputs iteratively copies caller-owned `Map`/`List` containers without mutation and includes an active-pair cycle guard (derived from upstream `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping infinitely.
+- **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true`; `a.[b]` skips the degenerate dot before `[`; and scalar-first `a=s&a[1]=x` strips sparse `Undefined` holes before enforcing `listLimit`.
+- **Custom map key-equality fallback**: Standard maps, verified `Map.identity()` / `HashMap.identity()` types, and any map (including `SplayTreeMap` or custom `LinkedHashMap`) containing `==`-colliding keys are preserved through copy, merge, and compact; non-colliding opaque custom `Map` implementations whose custom `equals`/`hashCode`/`compare` closures cannot be introspected in Dart normalize to insertion-ordered `LinkedHashMap`.
 
 ---
 
