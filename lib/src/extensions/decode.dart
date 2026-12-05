@@ -395,6 +395,7 @@ extension _$Decode on QS {
     final DecodeOptions options,
     final bool valuesParsed, {
     final Map<Object, Object>? copyMemo,
+    final Set<Object>? copiedContainers,
   }) {
     final bool isListGrowthPath =
         chain.isNotEmpty && chain.last == '[]' && options.parseLists;
@@ -446,7 +447,7 @@ extension _$Decode on QS {
               copyMemo != null && leaf is Iterable && leaf is! List
                   ? <dynamic>[
                       for (final dynamic item in leaf)
-                        Utils.copyInputValue(item, copyMemo),
+                        Utils.copyInputValue(item, copyMemo, copiedContainers),
                     ]
                   : leaf;
           obj = options.allowEmptyLists &&
@@ -517,6 +518,7 @@ extension _$Decode on QS {
     final DecodeOptions options, [
     final bool valuesParsed = false,
     final Map<Object, Object>? copyMemo,
+    final Set<Object>? copiedContainers,
   ]) {
     if (givenKey == null || givenKey.isEmpty) return null;
 
@@ -533,6 +535,7 @@ extension _$Decode on QS {
       options,
       valuesParsed,
       copyMemo: copyMemo,
+      copiedContainers: copiedContainers,
     );
   }
 

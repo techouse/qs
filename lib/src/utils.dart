@@ -455,8 +455,9 @@ final class Utils {
   @internal
   static dynamic copyInputValue(
     final dynamic value,
-    final Map<Object, Object> memo,
-  ) {
+    final Map<Object, Object> memo, [
+    final Set<Object>? copiedContainers,
+  ]) {
     if (value is! Map && value is! List) {
       return value;
     }
@@ -469,6 +470,7 @@ final class Utils {
 
     final Object rootCopy = _allocateShallowCopy(obj);
     memo[obj] = rootCopy;
+    copiedContainers?.add(rootCopy);
 
     final List<(Object, Object)> worklist = <(Object, Object)>[(obj, rootCopy)];
     int cursor = 0;
@@ -477,12 +479,17 @@ final class Utils {
       final (Object src, Object dst) = worklist[cursor++];
       if (src is Map && dst is Map) {
         for (final MapEntry<dynamic, dynamic> entry in src.entries) {
-          dst[entry.key] = _enqueueCopy(entry.value, memo, worklist);
+          dst[entry.key] = _enqueueCopy(
+            entry.value,
+            memo,
+            worklist,
+            copiedContainers,
+          );
         }
         _copyMapMetadata(src, dst);
       } else if (src is List && dst is List) {
         for (int i = 0; i < src.length; i++) {
-          dst.add(_enqueueCopy(src[i], memo, worklist));
+          dst.add(_enqueueCopy(src[i], memo, worklist, copiedContainers));
         }
         if (isConflict(src)) {
           markConflict(dst, _getConflictIndex(src));
@@ -496,8 +503,9 @@ final class Utils {
   static dynamic _enqueueCopy(
     final dynamic rawVal,
     final Map<Object, Object> memo,
-    final List<(Object, Object)> worklist,
-  ) {
+    final List<(Object, Object)> worklist, [
+    final Set<Object>? copiedContainers,
+  ]) {
     if (rawVal is! Map && rawVal is! List) {
       return rawVal;
     }
@@ -508,6 +516,7 @@ final class Utils {
     }
     final Object childCopy = _allocateShallowCopy(childObj);
     memo[childObj] = childCopy;
+    copiedContainers?.add(childCopy);
     worklist.add((childObj, childCopy));
     return childCopy;
   }
@@ -546,7 +555,7 @@ final class Utils {
   }
 
   static bool _isMergeContainer(final dynamic value) =>
-      value is Map || value is List || value is Set;
+      value is Map || value is Iterable;
 
   static dynamic _limitedPair(
     final dynamic first,
@@ -665,6 +674,7 @@ final class Utils {
     final DecodeOptions? options = const DecodeOptions(),
     final Map<Object, Object>? copyMemo,
     final bool trackCycles = false,
+    final Set<Object>? copiedContainers,
   ]) {
     late dynamic result;
     // Named post-v6.17.1 safety exception (upstream 6b64e77 / Decision D6):
@@ -742,15 +752,22 @@ final class Utils {
               }
               final bool copyTargetElements =
                   copyMemo != null && currentTarget is! List;
+              final bool canReuseList = copiedContainers != null &&
+                  currentTarget is List &&
+                  copiedContainers.contains(currentTarget);
               final List<dynamic> targetList = copyTargetElements
                   ? <dynamic>[
                       for (final dynamic el in currentTarget)
-                        copyInputValue(el, copyMemo),
+                        copyInputValue(el, copyMemo, copiedContainers),
                     ]
-                  : List<dynamic>.of(currentTarget);
-              final List<dynamic> sourceList = currentSource is List
-                  ? currentSource
-                  : currentSource.toList(growable: false);
+                  : canReuseList
+                      ? currentTarget
+                      : List<dynamic>.of(currentTarget);
+              final List<dynamic> sourceList = canReuseList
+                  ? List<dynamic>.of(currentSource, growable: false)
+                  : currentSource is List
+                      ? currentSource
+                      : currentSource.toList(growable: false);
 
               frame.targetList = targetList;
               frame.sourceList = sourceList;
@@ -782,15 +799,22 @@ final class Utils {
                 frame.onResult(markOverflow(overflow, nextIndex));
                 continue;
               }
-              final List<dynamic> merged = List<dynamic>.of(currentTarget)
-                ..add(currentSource);
-              if (frame.options?.parseLists == false &&
-                  merged.any((final el) => el is Undefined)) {
+              final bool willPromoteSparse =
+                  frame.options?.parseLists == false &&
+                      currentTarget.any((final el) => el is Undefined);
+              if (willPromoteSparse) {
+                final List<dynamic> merged = List<dynamic>.of(currentTarget)
+                  ..add(currentSource);
                 stack.removeLast();
                 frame.onResult(_createDefinedIndexMap(merged));
                 continue;
               }
-              if (isConflict(currentTarget)) {
+              final bool canReuseList = copiedContainers != null &&
+                  copiedContainers.contains(currentTarget);
+              final List<dynamic> merged = canReuseList
+                  ? (currentTarget..add(currentSource))
+                  : (List<dynamic>.of(currentTarget)..add(currentSource));
+              if (!canReuseList && isConflict(currentTarget)) {
                 markConflict(merged, _getConflictIndex(currentTarget));
               }
               stack.removeLast();
@@ -822,7 +846,7 @@ final class Utils {
                 for (final (int i, dynamic item) in currentSource.indexed)
                   if (item is! Undefined)
                     i.toString(): copySourceElements
-                        ? copyInputValue(item, copyMemo)
+                        ? copyInputValue(item, copyMemo, copiedContainers)
                         : item,
               };
               frame.source = sourceMap;
@@ -878,6 +902,13 @@ final class Utils {
               frame.onResult(currentTarget);
               continue;
             }
+            if (copiedContainers != null &&
+                copiedContainers.contains(currentTarget)) {
+              currentTarget[key] = true;
+              stack.removeLast();
+              frame.onResult(currentTarget);
+              continue;
+            }
             final Map<dynamic, dynamic> mergeTarget = _createDestinationMap(
               _mapKeyMode(currentTarget),
               stringKeyed: currentTarget is Map<String, dynamic>,
@@ -898,7 +929,9 @@ final class Utils {
                 currentTarget,
                 for (final dynamic item in currentSource)
                   if (item is! Undefined)
-                    copySourceElements ? copyInputValue(item, copyMemo) : item,
+                    copySourceElements
+                        ? copyInputValue(item, copyMemo, copiedContainers)
+                        : item,
               ];
               stack.removeLast();
               frame.onResult(_enforceListLimit(merged, frame.options));
@@ -928,8 +961,9 @@ final class Utils {
                 copyMemo != null && currentTarget is! List;
             for (final (int i, dynamic item) in currentTarget.indexed) {
               if (item is! Undefined) {
-                mergeTarget[i.toString()] =
-                    copyTargetElements ? copyInputValue(item, copyMemo) : item;
+                mergeTarget[i.toString()] = copyTargetElements
+                    ? copyInputValue(item, copyMemo, copiedContainers)
+                    : item;
               }
             }
             if (currentTarget is List && isConflict(currentTarget)) {
@@ -1092,12 +1126,23 @@ final class Utils {
             _combineKeyModes(targetMode, sourceMode);
         final bool stringKeyed = currentTarget is Map<String, dynamic> &&
             currentSource is Map<String, dynamic>;
-        final Map<dynamic, dynamic> mergeTarget = _createDestinationMap(
-          combinedMode,
-          stringKeyed: stringKeyed,
-        );
-        for (final MapEntry<dynamic, dynamic> entry in currentTarget.entries) {
-          mergeTarget[entry.key] = entry.value;
+        final bool canReuseMap = copiedContainers != null &&
+            copiedContainers.contains(currentTarget) &&
+            targetMode == combinedMode &&
+            (currentTarget is! Map<String, dynamic> ||
+                currentSource is Map<String, dynamic> ||
+                !currentSource.keys.any((final dynamic k) => k is! String));
+        final Map<dynamic, dynamic> mergeTarget = canReuseMap
+            ? currentTarget
+            : _createDestinationMap(
+                combinedMode,
+                stringKeyed: stringKeyed,
+              );
+        if (!canReuseMap) {
+          for (final MapEntry<dynamic, dynamic> entry
+              in currentTarget.entries) {
+            mergeTarget[entry.key] = entry.value;
+          }
         }
 
         final bool destIsPureIdentity =
@@ -1140,7 +1185,9 @@ final class Utils {
         }
 
         frame.mergeTarget = mergeTarget;
-        frame.mapIterator = currentSource.entries.iterator;
+        frame.mapIterator = canReuseMap
+            ? currentSource.entries.toList(growable: false).iterator
+            : currentSource.entries.iterator;
         frame.phase = MergePhase.mapIter;
         continue;
       }
@@ -1293,7 +1340,7 @@ final class Utils {
         continue;
       }
       final dynamic item = frame.copySourceElements
-          ? copyInputValue(rawItem, copyMemo!)
+          ? copyInputValue(rawItem, copyMemo!, copiedContainers)
           : rawItem;
 
       if (idx < targetList.length && targetList[idx] is! Undefined) {
@@ -1846,7 +1893,7 @@ final class Utils {
   ///
   /// Handy when a caller may pass a single value or a collection.
   static dynamic apply<T>(dynamic val, final T Function(T) fn) =>
-      val is Iterable ? val.map((item) => fn(item)) : fn(val);
+      val is Iterable ? val.map((item) => fn(item)).toList() : fn(val);
 
   static bool _isFalsyMergeSource(final dynamic source) =>
       source == null ||

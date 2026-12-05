@@ -1289,6 +1289,7 @@ expect(
 The default [EncodeOptions.format] is [Format.rfc3986] which encodes `' '` to `%20` which is backward compatible.
 You can also set [EncodeOptions.format] to [Format.rfc1738] (which encodes `' '` to `+` and leaves `(` / `)` unencoded)
 or [Format.whatwg] (which matches WHATWG `URLSearchParams` in UTF-8: `' '` to `+`, `*` unencoded, and `~`, `(`, `)` percent-encoded).
+Note that adding [Format.whatwg] to the [Format] enum requires Dart callers with an exhaustive `switch (format)` (without a `default` branch) to handle the new value.
 
 ```dart
 expect(
