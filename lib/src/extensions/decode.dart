@@ -45,7 +45,6 @@ extension _$Decode on QS {
     final dynamic val,
     final DecodeOptions options,
     final int currentListLength,
-    final bool isListGrowthPath,
   ) {
     // Fast-path: split comma-separated scalars into a list when requested.
     if (val is String && val.isNotEmpty && options.comma && val.contains(',')) {
@@ -65,7 +64,7 @@ extension _$Decode on QS {
 
     // Guard incremental growth of an existing list as we parse additional items.
     if (options.throwOnLimitExceeded &&
-        isListGrowthPath &&
+        currentListLength > 0 &&
         currentListLength >= options.listLimit) {
       Utils.throwListLimitExceeded(options.listLimit);
     }
@@ -277,6 +276,12 @@ extension _$Decode on QS {
       final int pos =
           bracketEqualsPos == -1 ? part.indexOf('=') : bracketEqualsPos + 1;
 
+      // `[]` belongs to the key, so anchor strictly at the key/value split point
+      // (after %5B/%5D normalization) and do not gate on `options.parseLists`.
+      final bool isEmptyBracketKey = pos > 1 &&
+          part.codeUnitAt(pos - 2) == 0x5B /* '[' */ &&
+          part.codeUnitAt(pos - 1) == 0x5D /* ']' */;
+
       late final String key;
       dynamic val;
       // Decode key/value via DecodeOptions.decodeKey/decodeValue (kind-aware).
@@ -290,22 +295,19 @@ extension _$Decode on QS {
         key = options.decodeKey(rawKey, charset: charset) ?? '';
         // Decode the substring *after* '=', applying list parsing and the configured decoder.
         final bool existingKey = obj.containsKey(key);
-        final bool bracketSuffix = options.parseLists && rawKey.endsWith('[]');
-        final bool combiningDuplicates =
-            existingKey && options.duplicates == Duplicates.combine;
+        final bool combiningDuplicates = existingKey &&
+            (options.duplicates == Duplicates.combine || isEmptyBracketKey);
         final dynamic existingValue = obj[key];
         final int currentListLength =
             combiningDuplicates && existingValue is Iterable
                 ? existingValue.length
                 : 0;
-        final bool listGrowthFromKey = combiningDuplicates || bracketSuffix;
 
         val = Utils.apply<dynamic>(
           _parseListValue(
             part.substring(pos + 1),
             options,
             currentListLength,
-            listGrowthFromKey,
           ),
           (final dynamic v) =>
               options.decodeValue(v as String?, charset: charset),
@@ -314,22 +316,25 @@ extension _$Decode on QS {
       if (key.isEmpty) continue;
 
       // Optional HTML numeric entity interpretation (legacy Latin-1 queries).
-      if (val != null &&
-          !Utils.isEmpty(val) &&
+      // Map one level over comma-split elements so lists and falsy decoder
+      // outputs (null, 0, false, '') are preserved.
+      if (!_isFalsyEntityValue(val) &&
           options.interpretNumericEntities &&
           charset == latin1) {
         if (val is Iterable) {
-          val = Utils.interpretNumericEntities(_joinIterableToCommaString(val));
+          val = <dynamic>[
+            for (final dynamic item in val)
+              _isFalsyEntityValue(item)
+                  ? item
+                  : Utils.interpretNumericEntities(item.toString()),
+          ];
         } else {
           val = Utils.interpretNumericEntities(val.toString());
         }
       }
 
-      // Quirk: a key ending in `[]` forces an array container (qs behavior).
-      final bool bracketSuffix = options.parseLists &&
-          pos != -1 &&
-          part.substring(0, pos).endsWith('[]');
-      if (bracketSuffix && val is Iterable) {
+      // Quirk: a key ending in `[]=` wraps list values and always combines duplicates.
+      if (isEmptyBracketKey && val is Iterable) {
         val = [val];
       }
 
@@ -339,7 +344,7 @@ extension _$Decode on QS {
       final bool existing = obj.containsKey(key);
       switch ((existing, options.duplicates)) {
         case (true, Duplicates.combine):
-        case (true, _) when bracketSuffix:
+        case (true, _) when isEmptyBracketKey:
           // Combine by policy, and always combine bracket-notation duplicates.
           obj[key] = Utils.combine(
             obj[key],
@@ -422,7 +427,6 @@ extension _$Decode on QS {
             val,
             options,
             currentListLength,
-            isListGrowthPath,
           );
 
     for (int i = chain.length - 1; i >= 0; --i) {
@@ -736,18 +740,16 @@ extension _$Decode on QS {
     return sb.toString();
   }
 
-  /// Joins an iterable of objects into a comma-separated string.
-  static String _joinIterableToCommaString(Iterable it) {
-    final StringBuffer sb = StringBuffer();
-    bool first = true;
-
-    for (final e in it) {
-      if (!first) sb.write(',');
-      sb.write(e == null ? '' : e.toString());
-      first = false;
-    }
-    return sb.toString();
-  }
+  /// JS-compatible falsiness predicate for `interpretNumericEntities` so falsy
+  /// values (`null`, `false`, `0`, `''`, `NaN`, `Undefined`) stay untouched.
+  static bool _isFalsyEntityValue(final dynamic value) =>
+      value == null ||
+      value is Undefined ||
+      value == false ||
+      value == '' ||
+      value == 0 ||
+      value == BigInt.zero ||
+      (value is double && value.isNaN);
 
   /// Returns the earliest index in [key] that signals structured syntax.
   ///
