@@ -100,7 +100,10 @@ final class EncodeOptions with Equatable {
   /// The encoding format to use.
   /// The default [format] is [Format.rfc3986] which encodes `' '` to `%20`
   /// which is backward compatible.
-  /// You can also set [format] to [Format.rfc1738] which encodes `' '` to `+`.
+  /// You can also set [format] to [Format.rfc1738] which encodes `' '` to `+`
+  /// (leaving `(` and `)` unencoded), or [Format.whatwg] for WHATWG
+  /// `URLSearchParams` encoding (`' '` to `+`, `*` unencoded, `~`/`(`/`)`
+  /// percent-encoded).
   final Format format;
 
   /// Set to `true` to completely skip encoding keys with `null` values
