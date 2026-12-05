@@ -1,5 +1,3 @@
-import 'dart:collection' show SplayTreeMap;
-
 import 'package:meta/meta.dart' show internal;
 import 'package:qs_dart/src/models/decode_options.dart';
 import 'package:qs_dart/src/enums/merge_phase.dart';
@@ -24,12 +22,24 @@ final class MergeFrame {
 
   MergePhase phase = MergePhase.start;
 
-  Map<String, dynamic>? mergeTarget;
+  Map<dynamic, dynamic>? mergeTarget;
   Iterator<MapEntry<dynamic, dynamic>>? mapIterator;
-  int? overflowMax;
+  BigInt? overflowMax;
+  Set<BigInt>? overflowGeneratedIndices;
+  Set<String>? overflowGeneratedKeyRefs;
+  BigInt? conflictMax;
 
-  SplayTreeMap<int, dynamic>? indexedTarget;
+  bool sourceIsPureIdentity = false;
+  bool sourceIsOverflow = false;
+  Set<BigInt>? sourceGeneratedIndices;
+  Set<String>? sourceGeneratedKeyRefs;
+  int sourceMaxDigits = 0;
+  Map<String, String?>? preExistingUniqueStringKeys;
+
+  List<dynamic>? targetList;
   List<dynamic>? sourceList;
   int listIndex = 0;
   bool targetIsSet = false;
+  bool copySourceElements = false;
+  BigInt? targetConflictIndex;
 }

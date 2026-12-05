@@ -393,8 +393,9 @@ extension _$Decode on QS {
     final List<String> chain,
     final dynamic val,
     final DecodeOptions options,
-    final bool valuesParsed,
-  ) {
+    final bool valuesParsed, {
+    final Map<Object, Object>? copyMemo,
+  }) {
     final bool isListGrowthPath =
         chain.isNotEmpty && chain.last == '[]' && options.parseLists;
 
@@ -404,14 +405,14 @@ extension _$Decode on QS {
     if (isListGrowthPath && chain.length >= 2) {
       final String prev = chain[chain.length - 2];
       final bool bracketed = prev.startsWith('[') && prev.endsWith(']');
-      final int? parentIndex =
-          bracketed ? int.tryParse(prev.substring(1, prev.length - 1)) : null;
+      final BigInt? parentIndex = bracketed
+          ? Utils.parseCanonicalIndex(prev.substring(1, prev.length - 1))
+          : null;
 
       if (parentIndex != null &&
-          parentIndex >= 0 &&
           val is List &&
-          parentIndex < val.length) {
-        final dynamic parent = val[parentIndex];
+          parentIndex < BigInt.from(val.length)) {
+        final dynamic parent = val[parentIndex.toInt()];
         currentListLength = parent is List ? parent.length : 0;
       } else {
         currentListLength = 0;
@@ -441,12 +442,19 @@ extension _$Decode on QS {
           // so preserve it instead of re-wrapping into a list.
           obj = leaf;
         } else {
+          final dynamic combineLeaf =
+              copyMemo != null && leaf is Iterable && leaf is! List
+                  ? <dynamic>[
+                      for (final dynamic item in leaf)
+                        Utils.copyInputValue(item, copyMemo),
+                    ]
+                  : leaf;
           obj = options.allowEmptyLists &&
                   (leaf == '' || (options.strictNullHandling && leaf == null))
               ? List<dynamic>.empty(growable: true)
               : Utils.combine(
                   [],
-                  leaf,
+                  combineLeaf,
                   listLimit: options.listLimit,
                   throwOnLimitExceeded: options.throwOnLimitExceeded,
                 );
@@ -466,33 +474,31 @@ extension _$Decode on QS {
             options.decodeDotInKeys && cleanRoot.contains('%2')
                 ? cleanRoot.replaceAll('%2E', '.').replaceAll('%2e', '.')
                 : cleanRoot;
-        final int? index = (wasBracketed && options.parseLists)
-            ? int.tryParse(decodedRoot)
+        final BigInt? index = (wasBracketed && options.parseLists)
+            ? Utils.parseCanonicalIndex(decodedRoot)
             : null;
-        final bool isValidListIndex = index != null &&
-            index >= 0 &&
-            index.toString() == decodedRoot &&
-            options.parseLists;
+        final bool isValidListIndex = index != null && options.parseLists;
 
         if (!options.parseLists && decodedRoot == '') {
           obj = <String, dynamic>{'0': leaf};
-        } else if (isValidListIndex && index < options.listLimit) {
+        } else if (isValidListIndex && index < BigInt.from(options.listLimit)) {
           // Numeric segment treated as list index when lists are enabled and the
           // token was actually bracketed (to disambiguate bare numeric keys).
+          final int listIndex = index.toInt();
           obj = List<dynamic>.filled(
-            index + 1,
+            listIndex + 1,
             const Undefined(),
             growable: true,
           );
-          obj[index] = leaf;
+          obj[listIndex] = leaf;
         } else if (isValidListIndex && options.throwOnLimitExceeded) {
           Utils.throwListLimitExceeded(options.listLimit);
         } else if (isValidListIndex) {
-          obj[index.toString()] = leaf;
-          Utils.markOverflow(obj, index);
+          final Map<String, dynamic> overflowMap = obj as Map<String, dynamic>;
+          overflowMap[decodedRoot] = leaf;
+          Utils.markOverflowBigInt(overflowMap, index);
         } else {
-          // Normalise numeric-looking keys back to their canonical string form when not a list index
-          obj[index?.toString() ?? decodedRoot] = leaf;
+          obj[decodedRoot] = leaf;
         }
       }
 
@@ -510,6 +516,7 @@ extension _$Decode on QS {
     final dynamic val,
     final DecodeOptions options, [
     final bool valuesParsed = false,
+    final Map<Object, Object>? copyMemo,
   ]) {
     if (givenKey == null || givenKey.isEmpty) return null;
 
@@ -520,7 +527,13 @@ extension _$Decode on QS {
       strictDepth: options.strictDepth,
     );
 
-    return _parseObject(segments, val, options, valuesParsed);
+    return _parseObject(
+      segments,
+      val,
+      options,
+      valuesParsed,
+      copyMemo: copyMemo,
+    );
   }
 
   /// Splits a key like `a[b][0][c]` into `['a', '[b]', '[0]', '[c]']` with:

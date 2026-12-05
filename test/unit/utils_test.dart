@@ -1538,7 +1538,7 @@ void main() {
         );
 
         final map = result as Map<String, dynamic>;
-        expect(map, equals({'1': 'add'}));
+        expect(map, equals({'1': 'keep', '2': 'add'}));
       });
 
       test('overflow merge keeps non-numeric keys', () {

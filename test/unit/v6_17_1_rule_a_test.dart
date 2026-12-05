@@ -1,0 +1,1254 @@
+import 'dart:collection' show HashMap, LinkedHashMap, SplayTreeMap;
+
+import 'package:qs_dart/qs_dart.dart';
+import 'package:qs_dart/src/models/undefined.dart';
+import 'package:qs_dart/src/utils.dart';
+import 'package:test/test.dart';
+
+const bool _isJs = identical(0, 0.0);
+
+String _freshString(final String value) =>
+    String.fromCharCodes(value.codeUnits);
+
+final class _Box {
+  _Box(this.v, [this.order = 0]);
+
+  final String v;
+  final int order;
+
+  @override
+  bool operator ==(final Object other) => other is _Box && other.v == v;
+
+  @override
+  int get hashCode => v.hashCode;
+
+  @override
+  String toString() => 'Box($v,$order)';
+}
+
+final class _SingleItemIterable<T> extends Iterable<T> {
+  const _SingleItemIterable(this._item);
+
+  final T _item;
+
+  @override
+  Iterator<T> get iterator => <T>[_item].iterator;
+}
+
+void main() {
+  group('qs v6.17.1 Rule A: U1, U2, U21 merge & conflict lifecycle', () {
+    test('U1: bounds alternating object/primitive conflicts under strictMerge',
+        () {
+      expect(
+        QS.decode('a[z]=o&a=p&a[y]=q&[a]=r'),
+        equals({
+          'a': {
+            '0': {'z': 'o'},
+            '1': 'p',
+            'y': 'q',
+            '2': 'r',
+          },
+        }),
+      );
+
+      // Preserves conflict mark across list growth before list -> map conversion.
+      expect(
+        QS.decode('a[b]=x&a=y&a[]=z&a[c]=w&[a]=t'),
+        equals({
+          'a': {
+            '0': {'b': 'x'},
+            '1': 'y',
+            '2': 'z',
+            'c': 'w',
+            '3': 't',
+          },
+        }),
+      );
+      expect(
+        QS.decode('a[b]=x&a=y&[a]=z&a[c]=w&[a]=u'),
+        equals({
+          'a': {
+            '0': {'b': 'x'},
+            '1': 'y',
+            '2': 'z',
+            'c': 'w',
+            '3': 'u',
+          },
+        }),
+      );
+      expect(
+        QS.decode('a[b]=x&a=y&[a]=z&a[c]=w&a[0]=u'),
+        equals({
+          'a': {
+            '0': [
+              {'b': 'x'},
+              'u',
+            ],
+            '1': 'y',
+            '2': 'z',
+            'c': 'w',
+          },
+        }),
+      );
+
+      // Conflict map updates conflictMax for canonical numeric keys only.
+      expect(
+        QS.decode('a[z]=o&a=p&a[y]=q&a[10]=w&[a]=t'),
+        equals({
+          'a': {
+            '0': {'z': 'o'},
+            '1': 'p',
+            'y': 'q',
+            '10': 'w',
+            '11': 't',
+          },
+        }),
+      );
+      expect(
+        QS.decode('a[z]=o&a=p&a[01]=w&[a]=t'),
+        equals({
+          'a': {
+            '0': {'z': 'o'},
+            '1': 'p',
+            '01': 'w',
+            '2': 't',
+          },
+        }),
+      );
+    });
+
+    test(
+        'U1: conflict append respects throwOnLimitExceeded unless already overflowed',
+        () {
+      expect(
+        () => QS.decode(
+          'a[z]=o&a=p&a[y]=q&[a]=r',
+          const DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
+        ),
+        throwsA(isA<RangeError>()),
+      );
+
+      // Already-overflowed container runs overflow branch first (does not throw).
+      final conflictMap = Utils.markConflict(
+        Utils.markOverflow(<String, dynamic>{'0': 'a', '1': 'b'}, 1),
+        BigInt.one,
+      );
+      final merged = Utils.merge(
+        conflictMap,
+        'c',
+        const DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
+      );
+      expect(merged, equals({'0': 'a', '1': 'b', '2': 'c'}));
+      expect(Utils.isOverflow(merged), isTrue);
+    });
+
+    test('U1: primitive-first strictMerge is not conflict-marked in v6.17.1',
+        () {
+      expect(
+        QS.decode('a=p&a[z]=o&a[y]=q&[a]=r'),
+        equals({
+          'a': [
+            {
+              '0': 'p',
+              '1': {'z': 'o'},
+              'y': 'q',
+            },
+            'r',
+          ],
+        }),
+      );
+    });
+
+    test('U1: overflow provenance and max-index seeding on map+overflow merge',
+        () {
+      expect(
+        QS.decode('a[21]=x&a=y'),
+        equals({
+          'a': {'21': 'x', '22': 'y'},
+        }),
+      );
+      expect(
+        QS.decode('a=y&a[21]=x'),
+        equals({
+          'a': {'0': 'y', '22': 'x'},
+        }),
+      );
+      expect(
+        QS.decode('a[10]=p&a[21]=q&a=r'),
+        equals({
+          'a': {'10': 'p', '21': 'q', '22': 'r'},
+        }),
+      );
+
+      // Target plain map has higher canonical numeric key than source overflow maxIndex.
+      final plainTarget = <String, dynamic>{'30': 'p', '040': 'noncanonical'};
+      final overflowSource =
+          Utils.markOverflow(<String, dynamic>{'21': 'q'}, 21);
+      final merged = Utils.merge(plainTarget, overflowSource) as Map;
+      expect(Utils.isOverflow(merged), isTrue);
+      expect(Utils.getOverflowIndex(merged), equals(BigInt.from(30)));
+      final appended = Utils.merge(merged, 'r');
+      expect(
+        appended,
+        equals({'30': 'p', '040': 'noncanonical', '21': 'q', '31': 'r'}),
+      );
+
+      // Merging two overflow maps seeds max(tMax, sMax).
+      final ov1 = Utils.markOverflow(<String, dynamic>{'25': 'a'}, 25);
+      final ov2 = Utils.markOverflow(<String, dynamic>{'21': 'b'}, 21);
+      final both = Utils.merge(ov1, ov2) as Map;
+      expect(Utils.getOverflowIndex(both), equals(BigInt.from(25)));
+      expect(
+        Utils.merge(both, 'c'),
+        equals({'25': 'a', '21': 'b', '26': 'c'}),
+      );
+    });
+
+    test('U2: enforces listLimit on 2-element colliding pairs', () {
+      for (final limit in [0, 1]) {
+        final soft = DecodeOptions(listLimit: limit);
+        final strict = DecodeOptions(
+          listLimit: limit,
+          throwOnLimitExceeded: true,
+        );
+
+        final primSoft = QS.decode('[a]=x&a=y', soft);
+        expect(
+            primSoft,
+            equals({
+              'a': {'0': 'x', '1': 'y'}
+            }));
+        expect(Utils.isOverflow(primSoft['a']), isTrue);
+        expect(Utils.isConflict(primSoft['a']), isFalse);
+        expect(
+            () => QS.decode('[a]=x&a=y', strict), throwsA(isA<RangeError>()));
+
+        final objSoft = QS.decode('a[b]=x&a=y', soft);
+        expect(
+          objSoft,
+          equals({
+            'a': {
+              '0': {'b': 'x'},
+              '1': 'y',
+            },
+          }),
+        );
+        expect(Utils.isOverflow(objSoft['a']), isTrue);
+        expect(Utils.isConflict(objSoft['a']), isFalse);
+        expect(
+          () => QS.decode('a[b]=x&a=y', strict),
+          throwsA(isA<RangeError>()),
+        );
+      }
+
+      // When 2 <= listLimit, object-first strictMerge returns conflict-marked 2-element list.
+      final within = QS.decode('a[b]=x&a=y', const DecodeOptions(listLimit: 2));
+      expect(
+        within['a'],
+        equals([
+          {'b': 'x'},
+          'y',
+        ]),
+      );
+      expect(Utils.isConflict(within['a']), isTrue);
+      expect(Utils.isOverflow(within['a']), isFalse);
+    });
+
+    test('U21: unified sparse+dense list merge and occupied-slot counting', () {
+      expect(
+        QS.decode('a[]=x&a[2]=z&a[1]=y'),
+        equals({
+          'a': ['x', 'y', 'z'],
+        }),
+      );
+      expect(
+        QS.decode('a[]=new&a[19]=19&a[0]=0'),
+        equals({
+          'a': ['new', '19', '0'],
+        }),
+      );
+      expect(
+        QS.decode('a[19]=x&a=y'),
+        equals({
+          'a': ['x', 'y'],
+        }),
+      );
+      expect(
+        QS.decode('a[1]=x&a[]=y&a[]=z', const DecodeOptions(listLimit: 2)),
+        equals({
+          'a': {'0': 'y', '1': 'x', '2': 'z'},
+        }),
+      );
+      expect(
+        () => QS.decode(
+          'a[1]=x&a[]=y&a[]=z',
+          const DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
+        ),
+        throwsA(isA<RangeError>()),
+      );
+
+      // Colliding container elements merge recursively (both Map and List).
+      expect(
+        QS.decode('a[0][x]=1&a[0][y]=2'),
+        equals({
+          'a': [
+            {'x': '1', 'y': '2'},
+          ],
+        }),
+      );
+      expect(
+        QS.decode('a[0][0]=x&a[0][1]=y'),
+        equals({
+          'a': [
+            ['x', 'y'],
+          ],
+        }),
+      );
+      expect(
+        QS.decode('a[0][]=x&a[0][]=y'),
+        equals({
+          'a': [
+            ['x', 'y'],
+          ],
+        }),
+      );
+
+      // Overflow map conversion omits Undefined holes.
+      final sparseListScalar = Utils.merge(
+        [const Undefined(), 'x'],
+        'y',
+        const DecodeOptions(listLimit: 1),
+      );
+      expect(sparseListScalar, equals({'1': 'x', '2': 'y'}));
+      expect(Utils.isOverflow(sparseListScalar), isTrue);
+      expect(
+        Utils.getOverflowIndex(sparseListScalar as Map),
+        equals(BigInt.from(2)),
+      );
+
+      // null values are occupied (distinct from Undefined holes).
+      final withNull = Utils.merge(
+        [null, 'x'],
+        'y',
+        const DecodeOptions(listLimit: 2),
+      );
+      expect(withNull, equals({'0': null, '1': 'x', '2': 'y'}));
+      expect(Utils.isOverflow(withNull), isTrue);
+
+      // F02 documented scalar-first boundary: qs.dart's existing scalar-first path
+      // strips Undefined before limit check so a=s&a[1]=x fits listLimit=2.
+      expect(
+        QS.decode(
+          'a=s&a[1]=x',
+          const DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
+        ),
+        equals({
+          'a': ['s', 'x'],
+        }),
+      );
+    });
+  });
+
+  group('qs v6.17.1 D9 boundary acceptance matrix (VM & dart2js)', () {
+    final hugeKey = '9' * 4301;
+
+    final overflowBoundaries = <String>[
+      '2147483647',
+      '2147483648',
+      '4294967295',
+      '9007199254740991',
+    ];
+    final plainBoundaries = <String>[
+      '9007199254740992',
+      '9007199254740993',
+      '18446744073709551615',
+      hugeKey,
+    ];
+    final allBoundaries = <String>[...overflowBoundaries, ...plainBoundaries];
+
+    test('duplicate-combine matches across all 8 boundaries', () {
+      for (final n in allBoundaries) {
+        expect(
+          QS.decode('a[$n]=x&a=y&a=z'),
+          equals({
+            'a': {'0': 'y', '1': 'z', n: 'x'},
+          }),
+          reason: 'duplicate-combine at N=$n',
+        );
+      }
+    });
+
+    test(
+        'overflow boundaries <= 2^53 - 1 shift and append with BigInt precision',
+        () {
+      for (final n in overflowBoundaries) {
+        final nBig = BigInt.parse(n);
+        final nPlus1 = (nBig + BigInt.one).toString();
+        final nPlus2 = (nBig + BigInt.two).toString();
+
+        expect(
+          QS.decode('a[$n]=x&a=y'),
+          equals({
+            'a': {n: 'x', nPlus1: 'y'},
+          }),
+          reason: 'forward at N=$n',
+        );
+        expect(
+          QS.decode('a=y&a[$n]=x'),
+          equals({
+            'a': {'0': 'y', nPlus1: 'x'},
+          }),
+          reason: 'reverse at N=$n',
+        );
+        expect(
+          QS.decode('a[$n]=x&a=y&[a]=z'),
+          equals({
+            'a': {n: 'x', nPlus1: 'y', nPlus2: 'z'},
+          }),
+          reason: '2x append at N=$n',
+        );
+      }
+    });
+
+    test('plain boundaries >= 2^53 stay non-index string keys (Decision D9)',
+        () {
+      for (final n in plainBoundaries) {
+        expect(
+          QS.decode('a[$n]=x&a=y'),
+          equals({
+            'a': [
+              {n: 'x'},
+              'y',
+            ],
+          }),
+          reason: 'forward at N=${n.length > 30 ? "<4301 digits>" : n}',
+        );
+        expect(
+          QS.decode('a=y&a[$n]=x'),
+          equals({
+            'a': [
+              'y',
+              {n: 'x'},
+            ],
+          }),
+          reason: 'reverse at N=${n.length > 30 ? "<4301 digits>" : n}',
+        );
+        expect(
+          QS.decode('a[$n]=x&a=y&[a]=z'),
+          equals({
+            'a': [
+              {n: 'x'},
+              'y',
+              'z',
+            ],
+          }),
+          reason: '2x append at N=${n.length > 30 ? "<4301 digits>" : n}',
+        );
+      }
+    });
+
+    test(
+        'occupied-key, direct combine, append-then-shift, and 4301-digit fixtures',
+        () {
+      // Explicit key before append.
+      expect(
+        QS.decode('a[9007199254740991]=x&a[9007199254740992]=kept&a=y'),
+        equals({
+          'a': {
+            '9007199254740991': 'x',
+            '9007199254740992': 'kept',
+            '9007199254740993': 'y',
+          },
+        }),
+      );
+
+      // Explicit key after append.
+      expect(
+        QS.decode('a[9007199254740991]=x&a=y&a[9007199254740992]=kept'),
+        equals({
+          'a': {
+            '9007199254740991': 'x',
+            '9007199254740992': ['y', 'kept'],
+          },
+        }),
+      );
+
+      // Explicit key after shift.
+      expect(
+        QS.decode('a=y&a[9007199254740991]=x&a[9007199254740992]=kept'),
+        equals({
+          'a': {
+            '0': 'y',
+            '9007199254740992': ['x', 'kept'],
+          },
+        }),
+      );
+
+      // Direct occupied-key combine.
+      final ovCombine = Utils.markOverflowBigInt(
+        <String, dynamic>{
+          '9007199254740991': 'x',
+          '9007199254740992': 'kept',
+        },
+        BigInt.parse('9007199254740991'),
+      );
+      final combined = Utils.combine(ovCombine, 'y') as Map<String, dynamic>;
+      expect(
+        combined,
+        equals({
+          '9007199254740991': 'x',
+          '9007199254740992': 'kept',
+          '9007199254740993': 'y',
+        }),
+      );
+      expect(
+        Utils.getOverflowIndex(combined),
+        equals(BigInt.parse('9007199254740993')),
+      );
+      expect(
+        Utils.getOverflowGeneratedIndices(combined),
+        equals({BigInt.parse('9007199254740993')}),
+      );
+
+      // Direct explicit-key-before-shift.
+      final ovShift = Utils.markOverflowBigInt(
+        <String, dynamic>{
+          '9007199254740991': 'x',
+          '9007199254740992': 'kept',
+        },
+        BigInt.parse('9007199254740991'),
+      );
+      final shiftedExplicit = Utils.merge('s', ovShift) as Map<String, dynamic>;
+      expect(
+        shiftedExplicit,
+        equals({
+          '0': 's',
+          '9007199254740992': 'kept',
+          '9007199254740993': 'x',
+        }),
+      );
+      expect(
+        Utils.getOverflowIndex(shiftedExplicit),
+        equals(BigInt.parse('9007199254740993')),
+      );
+
+      // Direct append-then-shift (preserves exact order, zero swaps).
+      final ovBase = Utils.markOverflowBigInt(
+        <String, dynamic>{'9007199254740991': 'x'},
+        BigInt.parse('9007199254740991'),
+      );
+      final ovAppended = Utils.merge(ovBase, 'y') as Map<String, dynamic>;
+      expect(
+        ovAppended,
+        equals({'9007199254740991': 'x', '9007199254740992': 'y'}),
+      );
+      expect(
+        Utils.getOverflowGeneratedIndices(ovAppended),
+        equals({BigInt.parse('9007199254740992')}),
+      );
+      final ovShifted = Utils.merge('s', ovAppended) as Map<String, dynamic>;
+      expect(
+        ovShifted,
+        equals({
+          '0': 's',
+          '9007199254740992': 'x',
+          '9007199254740993': 'y',
+        }),
+      );
+      expect(
+        Utils.getOverflowIndex(ovShifted),
+        equals(BigInt.parse('9007199254740993')),
+      );
+      expect(
+        Utils.getOverflowGeneratedIndices(ovShifted),
+        equals({
+          BigInt.parse('9007199254740992'),
+          BigInt.parse('9007199254740993'),
+        }),
+      );
+
+      // Direct explicit-key + append + shift.
+      final parsedCombo =
+          QS.decode('a[9007199254740991]=x&a[9007199254740992]=kept&a=y');
+      final shiftedCombo = Utils.merge('s', parsedCombo['a']) as Map;
+      expect(
+        shiftedCombo,
+        equals({
+          '0': 's',
+          '9007199254740992': 'kept',
+          '9007199254740993': 'x',
+          '9007199254740994': 'y',
+        }),
+      );
+
+      // Direct mixed overflow map with 4,301-digit explicit key + append + shift.
+      final ovHuge = Utils.markOverflowBigInt(
+        <String, dynamic>{
+          '9007199254740991': 'x',
+          hugeKey: 'big',
+        },
+        BigInt.parse('9007199254740991'),
+      );
+      final ovHugeAppended = Utils.merge(ovHuge, 'y') as Map<String, dynamic>;
+      final ovHugeShifted =
+          Utils.merge('s', ovHugeAppended) as Map<String, dynamic>;
+      expect(
+        ovHugeShifted,
+        equals({
+          '0': 's',
+          '9007199254740992': 'x',
+          '9007199254740993': 'y',
+          hugeKey: 'big',
+        }),
+      );
+    });
+
+    test('compact-reinsert-shift invalidates generated provenance', () {
+      final ov = Utils.markOverflowBigInt(
+        <String, dynamic>{'9007199254740991': 'x'},
+        BigInt.parse('9007199254740991'),
+      );
+      Utils.combine(ov, const Undefined());
+
+      // Assert BEFORE compact: generated slot exists and is tracked.
+      expect(ov.containsKey('9007199254740992'), isTrue);
+      expect(
+        Utils.getOverflowGeneratedIndices(ov),
+        contains(BigInt.parse('9007199254740992')),
+      );
+
+      Utils.compact(ov);
+
+      // Assert AFTER compact: slot removed and provenance cleared.
+      expect(ov.containsKey('9007199254740992'), isFalse);
+      expect(
+        Utils.getOverflowGeneratedIndices(ov)
+                ?.contains(BigInt.parse('9007199254740992')) ??
+            false,
+        isFalse,
+      );
+
+      // Reinsert explicit key at 9007199254740992, then shift with 's'.
+      final reinserted =
+          Utils.merge(ov, <String, dynamic>{'9007199254740992': 'explicit'})
+              as Map<String, dynamic>;
+      final shifted = Utils.merge('s', reinserted) as Map<String, dynamic>;
+      expect(
+        shifted,
+        equals({
+          '0': 's',
+          '9007199254740992': 'explicit',
+          '9007199254740993': 'x',
+        }),
+      );
+
+      // Pure-identity compact invalidation + copyInput metadata preservation.
+      final idOv = Map<String, dynamic>.identity()..['9007199254740991'] = 'x';
+      final idCopy = Utils.copyInputValue(
+        Utils.markOverflowBigInt(idOv, BigInt.parse('9007199254740991')),
+        Map<Object, Object>.identity(),
+      ) as Map<String, dynamic>;
+      Utils.combine(idCopy, const Undefined());
+      expect(
+        Utils.getOverflowGeneratedIndices(idCopy),
+        contains(BigInt.parse('9007199254740992')),
+      );
+      expect(Utils.getOverflowGeneratedKeyRefs(idCopy), isNotEmpty);
+      Utils.compact(idCopy);
+      expect(Utils.getOverflowGeneratedIndices(idCopy), isNull);
+      expect(Utils.getOverflowGeneratedKeyRefs(idCopy), isNull);
+
+      // Pure-identity combine with iterable spreads & updates generated provenance.
+      final idMulti = Utils.copyInputValue(
+        Utils.markOverflowBigInt(
+          Map<String, dynamic>.identity()..['9007199254740991'] = 'x',
+          BigInt.parse('9007199254740991'),
+        ),
+        Map<Object, Object>.identity(),
+      ) as Map<String, dynamic>;
+      Utils.combine(idMulti, ['y', 'z']);
+      expect(
+        Utils.getOverflowIndex(idMulti),
+        equals(BigInt.parse('9007199254740993')),
+      );
+      expect(
+        Utils.getOverflowGeneratedIndices(idMulti),
+        equals({
+          BigInt.parse('9007199254740992'),
+          BigInt.parse('9007199254740993'),
+        }),
+      );
+    });
+  });
+
+  group('qs v6.17.1 U11 & F03 structured-input copy and map key-policy parity',
+      () {
+    test('F03.1: generic non-List/non-Set Iterable retained as element 0', () {
+      const iterable = _SingleItemIterable<String>('x');
+      final res = QS.decode(<String, dynamic>{'a': iterable, '[a]': 'y'});
+      final list = res['a'] as List;
+      expect(list.length, equals(2));
+      expect(list[0], same(iterable));
+      expect(list[1], equals('y'));
+    });
+
+    test('F03.2: identity-backed Set preserves equal-but-distinct instances',
+        () {
+      final b1 = _Box('k', 1);
+      final b2 = _Box('k', 2);
+      final idSet = Set<_Box>.identity()
+        ..add(b1)
+        ..add(b2);
+      final res = QS.decode(<String, dynamic>{'a': idSet});
+      final outSet = res['a'] as Set;
+      expect(outSet, same(idSet));
+      expect(outSet.length, equals(2));
+    });
+
+    test(
+        'F03.3: single-entry bracket folding copies unpacked Set and generic Iterable elements',
+        () {
+      final d1 = <String, dynamic>{'keep': 'v', 'drop': const Undefined()};
+      final resSet = QS.decode(<String, dynamic>{
+        'a[]': <dynamic>{d1},
+      });
+      expect(
+          resSet,
+          equals({
+            'a': [
+              {'keep': 'v'}
+            ]
+          }));
+      expect(d1.containsKey('drop'), isTrue);
+
+      final d2 = <String, dynamic>{'keep': 'v', 'drop': const Undefined()};
+      final resIter = QS.decode(<String, dynamic>{
+        'a[]': _SingleItemIterable<dynamic>(d2),
+      });
+      expect(
+          resIter,
+          equals({
+            'a': [
+              {'keep': 'v'}
+            ]
+          }));
+      expect(d2.containsKey('drop'), isTrue);
+    });
+
+    test(
+        'F03.4: multi-entry merge unpacking leaves Set and generic Iterable caller elements untouched',
+        () {
+      for (final makeCollection
+          in <Iterable<dynamic> Function(Map<String, dynamic>)>[
+        (d) => <dynamic>{d},
+        (d) => _SingleItemIterable<dynamic>(d),
+      ]) {
+        final dMap = <String, dynamic>{
+          'keep': 'v',
+          'drop': const Undefined(),
+        };
+        final resObj = QS.decode(<String, dynamic>{
+          'a': makeCollection(dMap),
+          '[a]': <String, dynamic>{'1': 'y'},
+        });
+        expect(
+          resObj,
+          equals({
+            'a': {
+              '0': {'keep': 'v'},
+              '1': 'y',
+            },
+          }),
+        );
+        expect(dMap.containsKey('drop'), isTrue);
+
+        final dList = <String, dynamic>{'old': 'v'};
+        final resList = QS.decode(<String, dynamic>{
+          'a': makeCollection(dList),
+          '[a]': [
+            <String, dynamic>{'new': 'x'},
+          ],
+        });
+        expect(
+          resList,
+          equals({
+            'a': [
+              {'old': 'v', 'new': 'x'},
+            ],
+          }),
+        );
+        expect(dList, equals({'old': 'v'}));
+      }
+    });
+
+    test('F03.5a: value-equality LinkedHashMap<Box, int> keeps value equality',
+        () {
+      final customBox = LinkedHashMap<_Box, int>(
+        equals: (a, b) => a.v == b.v,
+        hashCode: (a) => a.v.hashCode,
+      )..[_Box('a')] = 1;
+
+      final copied = QS.decode(<String, dynamic>{'a': customBox})['a'] as Map;
+      expect(copied, isNot(same(customBox)));
+      expect(copied[_Box('a')], equals(1));
+
+      final merged = QS.decode(<String, dynamic>{
+        'a': customBox,
+        '[a]': <String, dynamic>{'extra': 'z'},
+      })['a'] as Map;
+      expect(merged[_Box('a')], equals(1));
+      expect(merged['extra'], equals('z'));
+      expect(customBox.length, equals(1));
+    });
+
+    test(
+        'F03.5b: custom LinkedHashMap<Object, int> distinguishing int/double keeps Box value equality',
+        () {
+      final customNum = LinkedHashMap<Object, int>(
+        equals: (a, b) => a.runtimeType == b.runtimeType && a == b,
+        hashCode: (a) => Object.hash(a.runtimeType, a),
+      )
+        ..[1] = 10
+        ..[_Box('a')] = 20;
+
+      final copied = QS.decode(<String, dynamic>{'a': customNum})['a'] as Map;
+      expect(copied, isNot(same(customNum)));
+      expect(copied[_Box('a')], equals(20));
+      expect(copied[1], equals(10));
+
+      final merged = QS.decode(<String, dynamic>{
+        'a': customNum,
+        '[a]': <String, dynamic>{'extra': 'z'},
+      })['a'] as Map;
+      expect(merged[_Box('a')], equals(20));
+      expect(merged[1], equals(10));
+      expect(merged['extra'], equals('z'));
+      expect(customNum.length, equals(2));
+    });
+
+    test(
+        'F03.5c: two-entry SplayTreeMap<Box, dynamic> with equal-value keys preserves both across all merge paths',
+        () {
+      final b1 = _Box('k', 1);
+      final b2 = _Box('k', 2);
+      final splay = SplayTreeMap<_Box, dynamic>(
+        (a, b) => a.order.compareTo(b.order),
+      )
+        ..[b1] = 'first'
+        ..[b2] = 'second';
+
+      // Copy
+      final copied = QS.decode(<String, dynamic>{'a': splay})['a'] as Map;
+      expect(copied, isNot(same(splay)));
+      expect(copied.length, equals(2));
+      expect(copied[b1], equals('first'));
+      expect(copied[b2], equals('second'));
+      expect(copied[_Box('k')], isNull);
+
+      // Left-operand merge
+      final leftMerge = QS.decode(<String, dynamic>{
+        'a': splay,
+        '[a]': <String, dynamic>{'extra': 'z'},
+      })['a'] as Map;
+      expect(leftMerge.length, equals(3));
+      expect(leftMerge[b1], equals('first'));
+      expect(leftMerge[b2], equals('second'));
+      expect(leftMerge['extra'], equals('z'));
+
+      // Right-operand plain merge
+      final rightMerge = QS.decode(<String, dynamic>{
+        'a': <String, dynamic>{'extra': 'z'},
+        '[a]': splay,
+      })['a'] as Map;
+      expect(rightMerge.length, equals(3));
+      expect(rightMerge[b1], equals('first'));
+      expect(rightMerge[b2], equals('second'));
+      expect(rightMerge['extra'], equals('z'));
+
+      // Overflow-left merge + append
+      final ovRes = QS.decode(<String, dynamic>{
+        'a[21]': 'x',
+        '[a]': splay,
+        'a': 'y',
+      })['a'] as Map;
+      expect(ovRes.length, equals(4));
+      expect(ovRes['21'], equals('x'));
+      expect(ovRes['22'], equals('y'));
+      expect(ovRes[b1], equals('first'));
+      expect(ovRes[b2], equals('second'));
+
+      // Conflict-list conversion (Iterable/ConflictList + Map)
+      final conflictRes = QS.decode(<String, dynamic>{
+        'a[b]': 'x',
+        'a': 'y',
+        '[a]': splay,
+      })['a'] as Map;
+      expect(conflictRes.length, equals(4));
+      expect(conflictRes['0'], equals({'b': 'x'}));
+      expect(conflictRes['1'], equals('y'));
+      expect(conflictRes[b1], equals('first'));
+      expect(conflictRes[b2], equals('second'));
+      expect(splay.length, equals(2));
+    });
+
+    test(
+        'F03.5d: singleton Map<Object, int>.identity() preserves identity & literal String lookup across all merge paths',
+        () {
+      final idObjInt = Map<Object, int>.identity()..[1] = 10;
+
+      final copied = QS.decode(<String, dynamic>{'a': idObjInt})['a'] as Map;
+      expect(copied, isNot(same(idObjInt)));
+      expect(copied[1], equals(10));
+      if (!_isJs) {
+        expect(copied[1.0], isNull);
+      }
+
+      final leftMerge = QS.decode(<String, dynamic>{
+        'a': idObjInt,
+        '[a]': <String, dynamic>{'extra': 'z'},
+      })['a'] as Map;
+      expect(leftMerge[1], equals(10));
+      expect(leftMerge['extra'], equals('z'));
+
+      final rightMerge = QS.decode(<String, dynamic>{
+        'a': <String, dynamic>{'extra': 'z'},
+        '[a]': idObjInt,
+      })['a'] as Map;
+      expect(rightMerge[1], equals(10));
+      expect(rightMerge['extra'], equals('z'));
+
+      final ovRes = QS.decode(<String, dynamic>{
+        'a[21]': 'x',
+        '[a]': idObjInt,
+        'a': 'y',
+      })['a'] as Map;
+      expect(ovRes[1], equals(10));
+      if (!_isJs) {
+        expect(ovRes[1.0], isNull);
+      }
+      expect(ovRes['21'], equals('x'));
+      expect(ovRes['22'], equals('y'));
+
+      final conflictRes = QS.decode(<String, dynamic>{
+        'a[b]': 'x',
+        'a': 'y',
+        '[a]': idObjInt,
+      })['a'] as Map;
+      expect(conflictRes[1], equals(10));
+      expect(conflictRes['0'], equals({'b': 'x'}));
+      expect(conflictRes['1'], equals('y'));
+    });
+
+    test(
+        'F03.5e: singleton Map<dynamic, dynamic>.identity() and Map<String, dynamic>.identity()',
+        () {
+      final b1 = _Box('k', 1);
+      final idDyn = Map<dynamic, dynamic>.identity()..[b1] = 1;
+      for (final input in [
+        <String, dynamic>{'a': idDyn},
+        <String, dynamic>{
+          'a': idDyn,
+          '[a]': <String, dynamic>{'extra': 'z'}
+        },
+        <String, dynamic>{
+          'a': <String, dynamic>{'extra': 'z'},
+          '[a]': idDyn
+        },
+      ]) {
+        final out = QS.decode(input)['a'] as Map;
+        expect(out, isNot(same(idDyn)));
+        expect(out[b1], equals(1));
+        expect(out[_Box('k')], isNull);
+      }
+
+      final s1 = _freshString('key_one');
+      final s2 = _freshString('key_one');
+      final idStr = Map<String, dynamic>.identity()..[s1] = 1;
+      for (final input in [
+        <String, dynamic>{'a': idStr},
+        <String, dynamic>{
+          'a': idStr,
+          '[a]': <String, dynamic>{'extra': 'z'}
+        },
+        <String, dynamic>{
+          'a': <String, dynamic>{'extra': 'z'},
+          '[a]': idStr
+        },
+      ]) {
+        final out = QS.decode(input)['a'] as Map;
+        expect(out, isNot(same(idStr)));
+        expect(out[s1], equals(1));
+        if (!_isJs) {
+          expect(identical(s1, s2), isFalse);
+          expect(out[s2], isNull);
+        }
+      }
+
+      // HashMap.identity() verified type coverage as well.
+      final hashId = HashMap<Object, int>.identity()..[1] = 42;
+      final outHash = QS.decode(<String, dynamic>{'a': hashId})['a'] as Map;
+      expect(outHash[1], equals(42));
+      if (!_isJs) {
+        expect(outHash[1.0], isNull);
+      }
+    });
+
+    test(
+        'F03.6a: two-entry Map<Box, dynamic>.identity() across all merge paths and targeted key update',
+        () {
+      final b1 = _Box('k', 1);
+      final b2 = _Box('k', 2);
+      final idBox = Map<_Box, dynamic>.identity()
+        ..[b1] = 'first'
+        ..[b2] = 'second';
+
+      expect((QS.decode(<String, dynamic>{'a': idBox})['a'] as Map).length, 2);
+      expect(
+        (QS.decode(<String, dynamic>{
+          'a': idBox,
+          '[a]': <String, dynamic>{'extra': 'z'},
+        })['a'] as Map)
+            .length,
+        3,
+      );
+      expect(
+        (QS.decode(<String, dynamic>{
+          'a': <String, dynamic>{'extra': 'z'},
+          '[a]': idBox,
+        })['a'] as Map)
+            .length,
+        3,
+      );
+      expect(
+        (QS.decode(<String, dynamic>{
+          'a[21]': 'x',
+          '[a]': idBox,
+          'a': 'y',
+        })['a'] as Map)
+            .length,
+        4,
+      );
+      expect(
+        (QS.decode(<String, dynamic>{
+          'a': idBox,
+          'a[21]': 'x',
+          '[a]': 'y',
+        })['a'] as Map)
+            .length,
+        4,
+      );
+      expect(
+        (QS.decode(<String, dynamic>{
+          'a[b]': 'x',
+          'a': 'y',
+          '[a]': idBox,
+        })['a'] as Map)
+            .length,
+        4,
+      );
+
+      // Merging map with exact b1 key updates ONLY b1, leaving b2 untouched.
+      final updated = QS.decode(<String, dynamic>{
+        'a': idBox,
+        '[a]': <dynamic, dynamic>{b1: 'updated'},
+      })['a'] as Map;
+      expect(updated.length, equals(2));
+      expect(updated[b1], equals(['first', 'updated']));
+      expect(updated[b2], equals('second'));
+    });
+
+    test(
+        'F03.6b: pure String identity map occupied-slot skip, later explicit slot merge, two 555s, and two-shift provenance',
+        () {
+      // Later explicit synthesized numeric key merges cleanly into ONE entry on both VM & dart2js.
+      final kBase = _freshString('keep_key');
+      final idStr = Map<String, dynamic>.identity()..[kBase] = 'v';
+      final mergedExplicit = QS.decode(<String, dynamic>{
+        'a[9007199254740991]': 'x',
+        '[a]': idStr,
+        'a': 'y',
+        'a[9007199254740992]': 'kept',
+      })['a'] as Map;
+      final entries992 = mergedExplicit.entries
+          .where((e) => e.key == '9007199254740992')
+          .toList();
+      expect(entries992.length, equals(1));
+      expect(entries992.single.value, equals(['y', 'kept']));
+
+      // Occupied numeric-slot skip on pure identity map.
+      final k992 = _freshString('9007199254740992');
+      final pureWith992 = Map<String, dynamic>.identity()..[k992] = 'kept';
+      final skipped = QS.decode(<String, dynamic>{
+        'a[9007199254740991]': 'x',
+        '[a]': pureWith992,
+        'a': 'y',
+      })['a'] as Map;
+      expect(
+        skipped.entries.where((e) => e.key == '9007199254740992').length,
+        equals(1),
+      );
+      expect(
+        skipped.entries.singleWhere((e) => e.key == '9007199254740992').value,
+        equals('kept'),
+      );
+      expect(
+        skipped.entries.singleWhere((e) => e.key == '9007199254740993').value,
+        equals('y'),
+      );
+
+      // Per-reference generated provenance across TWO consecutive shifts.
+      final ov0 = Utils.markOverflowBigInt(
+        <String, dynamic>{'9007199254740991': 'x'},
+        BigInt.parse('9007199254740991'),
+      );
+      final ovAppended = Utils.merge(ov0, 'y') as Map;
+      final explicitKey = _freshString('9007199254740992');
+      final explicitIdMap = Map<String, dynamic>.identity()
+        ..[explicitKey] = 'kept';
+      final combined = Utils.merge(ovAppended, explicitIdMap) as Map;
+      final shift1 = Utils.merge('s1', combined) as Map;
+      final shift2 = Utils.merge('s2', shift1) as Map;
+
+      if (!_isJs) {
+        // VM: separately-allocated explicit '9007199254740992' stays verbatim across BOTH shifts,
+        // while generated 'x' and 'y' advance cleanly.
+        expect(
+          shift1.entries.singleWhere((e) => e.key == '0').value,
+          equals('s1'),
+        );
+        expect(
+          shift1.entries.singleWhere((e) => e.key == '9007199254740992').value,
+          equals('kept'),
+        );
+        expect(
+          shift1.entries.singleWhere((e) => e.key == '9007199254740993').value,
+          equals('x'),
+        );
+        expect(
+          shift1.entries.singleWhere((e) => e.key == '9007199254740994').value,
+          equals('y'),
+        );
+
+        expect(
+          shift2.entries.singleWhere((e) => e.key == '0').value,
+          equals('s2'),
+        );
+        expect(
+          shift2.entries.singleWhere((e) => e.key == '1').value,
+          equals('s1'),
+        );
+        expect(
+          shift2.entries.singleWhere((e) => e.key == '9007199254740992').value,
+          equals('kept'),
+        );
+        expect(
+          shift2.entries.singleWhere((e) => e.key == '9007199254740994').value,
+          equals('x'),
+        );
+        expect(
+          shift2.entries.singleWhere((e) => e.key == '9007199254740995').value,
+          equals('y'),
+        );
+
+        // Two distinct "555" caller keys in pure identity map survive overflow merge and shift!
+        final k555a = _freshString('555');
+        final k555b = _freshString('555');
+        expect(identical(k555a, k555b), isFalse);
+        final idTwo555 = Map<String, dynamic>.identity()
+          ..[k555a] = 'first'
+          ..[k555b] = 'second';
+        final merged555 = QS.decode(<String, dynamic>{
+          'a[21]': 'x',
+          '[a]': idTwo555,
+        })['a'] as Map;
+        expect(merged555.length, equals(3));
+        expect(merged555[k555a], equals('first'));
+        expect(merged555[k555b], equals('second'));
+
+        final shifted555 = Utils.merge('s', merged555) as Map;
+        expect(shifted555.length, equals(4));
+        expect(
+          shifted555.entries.singleWhere((e) => e.key == '0').value,
+          equals('s'),
+        );
+        expect(
+          shifted555.entries.singleWhere((e) => e.key == '22').value,
+          equals('x'),
+        );
+        expect(
+          shifted555.entries.singleWhere((e) => e.key == '556').value,
+          equals('first'),
+        );
+        expect(
+          shifted555.entries.singleWhere((e) => e.key == '557').value,
+          equals('second'),
+        );
+
+        // Exact reference key update on pure String identity map merges ONLY k1.
+        final k1 = _freshString('same_key');
+        final k2 = _freshString('same_key');
+        final idTwoSame = Map<String, dynamic>.identity()
+          ..[k1] = 'first'
+          ..[k2] = 'second';
+        final targeted = QS.decode(<String, dynamic>{
+          'a': idTwoSame,
+          '[a]': <String, dynamic>{k1: 'updated'},
+        })['a'] as Map;
+        expect(targeted.length, equals(2));
+        expect(targeted[k1], equals(['first', 'updated']));
+        expect(targeted[k2], equals('second'));
+      } else {
+        // dart2js: JS strings are value primitives so equal '9007199254740992' merges
+        // into ['y', 'kept'] and shifts cleanly across both shifts.
+        expect(
+          shift1,
+          equals({
+            '0': 's1',
+            '9007199254740992': 'x',
+            '9007199254740993': ['y', 'kept'],
+          }),
+        );
+        expect(
+          shift2,
+          equals({
+            '0': 's2',
+            '1': 's1',
+            '9007199254740993': 'x',
+            '9007199254740994': ['y', 'kept'],
+          }),
+        );
+      }
+    });
+
+    test(
+        'F03.8a: caller containers are never mutated and isolated self-cycle is preserved',
+        () {
+      final nestedList = <dynamic>[const Undefined(), 'kept'];
+      final nestedMap = <String, dynamic>{'x': '1', 'drop': const Undefined()};
+      final input = <String, dynamic>{
+        'a': nestedMap,
+        '[a][y]': '2',
+        'b': nestedList,
+      };
+      final out = QS.decode(input);
+      expect(
+        out,
+        equals({
+          'a': {'x': '1', 'y': '2'},
+          'b': ['kept'],
+        }),
+      );
+      expect(nestedMap, equals({'x': '1', 'drop': const Undefined()}));
+      expect(nestedList, equals([const Undefined(), 'kept']));
+
+      // Isolated map self-cycle copied & preserved without aliasing.
+      final cyclic = <String, dynamic>{};
+      cyclic['self'] = cyclic;
+      final res = QS.decode(<String, dynamic>{'a': cyclic});
+      final copied = res['a'] as Map;
+      expect(copied, isNot(same(cyclic)));
+      expect(copied['self'], same(copied));
+      expect(cyclic['self'], same(cyclic));
+    });
+  });
+}

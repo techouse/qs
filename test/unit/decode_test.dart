@@ -1776,7 +1776,10 @@ void main() {
       expect(parsed['foo']!.containsKey('bar'), isTrue);
       expect(parsed['foo']!.containsKey('baz'), isTrue);
       expect(parsed['foo']!['bar'], 'baz');
-      expect(parsed['foo']!['baz'], a);
+      final copied = parsed['foo']!['baz'] as Map;
+      expect(copied, isNot(same(a)));
+      expect(copied['b'], same(copied));
+      expect(a['b'], same(a));
     });
 
     test('does not crash when parsing deep maps', () {
@@ -3038,7 +3041,7 @@ void main() {
           QS.decode('a[]=b&a[0]=c', const DecodeOptions(listLimit: 0));
       expect(resultZero['a'], isA<Map<String, dynamic>>());
       expect(resultZero['a'], {
-        '0': ['b', 'c']
+        '0': {'0': 'b', '1': 'c'}
       });
       expect(Utils.isOverflow(resultZero['a']), isTrue);
 
@@ -3053,7 +3056,7 @@ void main() {
           QS.decode('a[0]=b&a[]=c', const DecodeOptions(listLimit: 0));
       expect(resultZero['a'], isA<Map<String, dynamic>>());
       expect(resultZero['a'], {
-        '0': ['b', 'c']
+        '0': {'0': 'b', '1': 'c'}
       });
       expect(Utils.isOverflow(resultZero['a']), isTrue);
 

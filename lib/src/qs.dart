@@ -66,25 +66,28 @@ final class QS {
       return <String, dynamic>{};
     }
 
-    final Map<String, dynamic>? tempObj = input is String
-        ? _$Decode._parseQueryStringValues(input, options)
-        : input;
-
     final bool decodeFromString = input is String;
+    final Map<Object, Object>? copyMemo =
+        decodeFromString ? null : Map<Object, Object>.identity();
+
+    final Map<String, dynamic> tempObj = decodeFromString
+        ? _$Decode._parseQueryStringValues(input, options)
+        : Utils.copyInputValue(input, copyMemo!) as Map<String, dynamic>;
+
     final StructuredKeyScan structuredKeyScan =
-        decodeFromString && (tempObj?.isNotEmpty ?? false)
-            ? _$Decode._scanStructuredKeys(tempObj!, options)
+        decodeFromString && tempObj.isNotEmpty
+            ? _$Decode._scanStructuredKeys(tempObj, options)
             : const StructuredKeyScan.empty();
 
     if (decodeFromString && !structuredKeyScan.hasAnyStructuredSyntax) {
-      return Utils.compact(tempObj!);
+      return Utils.compact(tempObj);
     }
 
     Map<String, dynamic> obj = {};
 
     // Merge each parsed key into the accumulator using the same rules as Node `qs`.
-    if (tempObj?.isNotEmpty ?? false) {
-      for (final MapEntry<String, dynamic> entry in tempObj!.entries) {
+    if (tempObj.isNotEmpty) {
+      for (final MapEntry<String, dynamic> entry in tempObj.entries) {
         if (decodeFromString) {
           final String key = entry.key;
           if (!structuredKeyScan.structuredKeys.contains(key) &&
@@ -95,12 +98,18 @@ final class QS {
         }
 
         final dynamic parsed = _$Decode._parseKeys(
-            entry.key, entry.value, options, decodeFromString);
+          entry.key,
+          entry.value,
+          options,
+          decodeFromString,
+          copyMemo,
+        );
 
         if (obj.isEmpty && parsed is Map<String, dynamic>) {
           obj = parsed;
         } else {
-          obj = Utils.merge(obj, parsed, options) as Map<String, dynamic>;
+          obj = Utils.merge(obj, parsed, options, copyMemo)
+              as Map<String, dynamic>;
         }
       }
     }
