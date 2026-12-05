@@ -1,13 +1,12 @@
 // ignore_for_file: deprecated_member_use_from_same_package
 
-import 'dart:collection' show SplayTreeMap, HashSet;
+import 'dart:collection' show HashMap, HashSet, LinkedHashMap, SplayTreeMap;
 import 'dart:convert' show latin1, utf8, Encoding;
 import 'dart:typed_data' show ByteBuffer;
 
 import 'package:meta/meta.dart' show internal, visibleForTesting;
 import 'package:qs_dart/src/enums/format.dart';
 import 'package:qs_dart/src/enums/merge_phase.dart';
-import 'package:qs_dart/src/extensions/extensions.dart';
 import 'package:qs_dart/src/models/decode_options.dart';
 import 'package:qs_dart/src/models/merge_frame.dart';
 import 'package:qs_dart/src/models/undefined.dart';
@@ -30,16 +29,151 @@ part 'constants/hex_table.dart';
 final class Utils {
   static const int _segmentLimit = 1024;
 
-  /// Tracks array-overflow objects (from listLimit) without mutating user data.
-  static final Expando<int> _overflowIndex = Expando<int>('qsOverflowIndex');
-
-  /// Marks a map as an overflow container with the given max index.
+  /// Maximum safe canonical array index (`2^53 - 1`, Decision D9).
+  ///
+  /// Matches the exact lossless integer domain of IEEE-754 doubles across
+  /// Dart VM, `dart2js`, Rust, Kotlin, and Python. Numeric-looking keys above
+  /// this bound stay ordinary string map keys.
   @internal
-  static Map<String, dynamic> markOverflow(
-    final Map<String, dynamic> obj,
-    final int maxIndex,
+  static final BigInt maxSafeArrayIndex = BigInt.parse('9007199254740991');
+
+  static final Type _plainStringMapType = <String, dynamic>{}.runtimeType;
+  static final Type _plainDynamicMapType = <dynamic, dynamic>{}.runtimeType;
+
+  /// Verified `String`-keyed identity map runtime types (VM & `dart2js`).
+  static final Set<Type> _stringIdentityMapTypes = <Type>{
+    Map<String, dynamic>.identity().runtimeType,
+    Map<String, Object?>.identity().runtimeType,
+    Map<String, Object>.identity().runtimeType,
+    Map<String, String>.identity().runtimeType,
+    Map<String, int>.identity().runtimeType,
+    HashMap<String, dynamic>.identity().runtimeType,
+    HashMap<String, Object?>.identity().runtimeType,
+    HashMap<String, Object>.identity().runtimeType,
+    HashMap<String, String>.identity().runtimeType,
+    HashMap<String, int>.identity().runtimeType,
+  };
+
+  /// Verified broad-key identity map runtime types (VM & `dart2js`).
+  static final Set<Type> _broadIdentityMapTypes = <Type>{
+    Map<dynamic, dynamic>.identity().runtimeType,
+    Map<dynamic, Object?>.identity().runtimeType,
+    Map<dynamic, Object>.identity().runtimeType,
+    Map<dynamic, String>.identity().runtimeType,
+    Map<dynamic, int>.identity().runtimeType,
+    Map<Object, dynamic>.identity().runtimeType,
+    Map<Object, Object?>.identity().runtimeType,
+    Map<Object, Object>.identity().runtimeType,
+    Map<Object, String>.identity().runtimeType,
+    Map<Object, int>.identity().runtimeType,
+    Map<Object?, dynamic>.identity().runtimeType,
+    Map<Object?, Object?>.identity().runtimeType,
+    Map<Object?, Object>.identity().runtimeType,
+    Map<Object?, String>.identity().runtimeType,
+    Map<Object?, int>.identity().runtimeType,
+    HashMap<dynamic, dynamic>.identity().runtimeType,
+    HashMap<dynamic, Object?>.identity().runtimeType,
+    HashMap<dynamic, Object>.identity().runtimeType,
+    HashMap<dynamic, String>.identity().runtimeType,
+    HashMap<dynamic, int>.identity().runtimeType,
+    HashMap<Object, dynamic>.identity().runtimeType,
+    HashMap<Object, Object?>.identity().runtimeType,
+    HashMap<Object, Object>.identity().runtimeType,
+    HashMap<Object, String>.identity().runtimeType,
+    HashMap<Object, int>.identity().runtimeType,
+    HashMap<Object?, dynamic>.identity().runtimeType,
+    HashMap<Object?, Object?>.identity().runtimeType,
+    HashMap<Object?, Object>.identity().runtimeType,
+    HashMap<Object?, String>.identity().runtimeType,
+    HashMap<Object?, int>.identity().runtimeType,
+  };
+
+  /// Tracks array-overflow objects (from listLimit) without mutating user data.
+  static final Expando<BigInt> _overflowIndex =
+      Expando<BigInt>('qsOverflowIndex');
+
+  /// Tracks generated overflow indices above [maxSafeArrayIndex].
+  static final Expando<Set<BigInt>> _overflowGeneratedIndices =
+      Expando<Set<BigInt>>('qsOverflowGeneratedIndices');
+
+  /// Tracks exact generated `String` key references on pure identity maps.
+  static final Expando<Set<String>> _overflowGeneratedKeyRefs =
+      Expando<Set<String>>('qsOverflowGeneratedKeyRefs');
+
+  /// Tracks containers created by `strictMerge` object/primitive conflicts.
+  static final Expando<BigInt> _conflictIndex =
+      Expando<BigInt>('qsConflictIndex');
+
+  /// Tracks maps allocated with pure reference-identity key equality.
+  static final Expando<bool> _pureIdentityMaps =
+      Expando<bool>('qsPureIdentityMaps');
+
+  /// Tracks maps allocated with hybrid equality (`String` by value, non-`String` by identity).
+  static final Expando<bool> _hybridIdentityMaps =
+      Expando<bool>('qsHybridIdentityMaps');
+
+  /// Parses [key] as a canonical ASCII non-negative decimal integer in
+  /// `0..=maxSafeArrayIndex` without leading zeros.
+  @internal
+  static BigInt? parseCanonicalIndex(final String key) {
+    final int len = key.length;
+    if (len == 0 || len > 16) return null;
+    if (len == 1) {
+      final int cu = key.codeUnitAt(0);
+      return (cu >= 0x30 && cu <= 0x39) ? BigInt.from(cu - 0x30) : null;
+    }
+    if (key.codeUnitAt(0) == 0x30 /* '0' */) return null;
+    for (int i = 0; i < len; i++) {
+      final int cu = key.codeUnitAt(i);
+      if (cu < 0x30 || cu > 0x39) return null;
+    }
+    final BigInt? parsed = BigInt.tryParse(key);
+    if (parsed == null || parsed > maxSafeArrayIndex) return null;
+    return parsed;
+  }
+
+  /// Bounded canonical decimal parser used only for checking keys against
+  /// generated overflow indices (`> maxSafeArrayIndex`).
+  static BigInt? _parseBoundedGeneratedIndex(
+    final String key,
+    final int maxDigits,
   ) {
+    final int len = key.length;
+    if (len < 16 || len > maxDigits) return null;
+    if (key.codeUnitAt(0) == 0x30 /* '0' */) return null;
+    for (int i = 0; i < len; i++) {
+      final int cu = key.codeUnitAt(i);
+      if (cu < 0x30 || cu > 0x39) return null;
+    }
+    return BigInt.tryParse(key);
+  }
+
+  /// Marks a map as an overflow container with the given `int` max index.
+  @internal
+  static T markOverflow<T extends Map<dynamic, dynamic>>(
+    final T obj,
+    final int maxIndex,
+  ) =>
+      markOverflowBigInt(obj, BigInt.from(maxIndex));
+
+  /// Marks a map as an overflow container with a [BigInt] max index and
+  /// optional generated-index provenance.
+  @internal
+  static T markOverflowBigInt<T extends Map<dynamic, dynamic>>(
+    final T obj,
+    final BigInt maxIndex, {
+    final Set<BigInt>? generatedIndices,
+    final Set<String>? generatedKeyRefs,
+  }) {
     _overflowIndex[obj] = maxIndex;
+    _overflowGeneratedIndices[obj] =
+        (generatedIndices != null && generatedIndices.isNotEmpty)
+            ? generatedIndices
+            : null;
+    _overflowGeneratedKeyRefs[obj] =
+        (generatedKeyRefs != null && generatedKeyRefs.isNotEmpty)
+            ? generatedKeyRefs
+            : null;
     return obj;
   }
 
@@ -48,20 +182,385 @@ final class Utils {
   static bool isOverflow(final dynamic obj) =>
       obj is Map && _overflowIndex[obj] != null;
 
-  /// Returns the tracked max numeric index for an overflow map, or -1 if absent.
-  static int _getOverflowIndex(final Map obj) => _overflowIndex[obj] ?? -1;
+  /// Returns the tracked max numeric index for an overflow map, or `null`.
+  @internal
+  static BigInt? getOverflowIndex(final Map<dynamic, dynamic> obj) =>
+      _overflowIndex[obj];
+
+  /// Returns the tracked generated overflow indices (`> maxSafeArrayIndex`), or `null`.
+  @internal
+  static Set<BigInt>? getOverflowGeneratedIndices(
+    final Map<dynamic, dynamic> obj,
+  ) =>
+      _overflowGeneratedIndices[obj];
+
+  /// Returns the tracked generated key references on pure identity maps, or `null`.
+  @internal
+  static Set<String>? getOverflowGeneratedKeyRefs(
+    final Map<dynamic, dynamic> obj,
+  ) =>
+      _overflowGeneratedKeyRefs[obj];
+
+  /// Returns the tracked max numeric index for an overflow map, or `-1`.
+  static BigInt _getOverflowIndex(final Map<dynamic, dynamic> obj) =>
+      _overflowIndex[obj] ?? -BigInt.one;
 
   /// Updates the tracked max numeric index for an overflow map.
-  static void _setOverflowIndex(final Map obj, final int maxIndex) =>
+  static void _setOverflowIndex(
+    final Map<dynamic, dynamic> obj,
+    final BigInt maxIndex,
+  ) =>
       _overflowIndex[obj] = maxIndex;
 
-  /// Returns the larger of the current max and the parsed numeric key (if any).
-  static int _updateOverflowMax(final int current, final String key) {
-    final int? parsed = int.tryParse(key);
-    if (parsed == null || parsed < 0) {
+  /// Marks a container (`List` or `Map`) as produced by a `strictMerge` conflict.
+  @internal
+  static T markConflict<T extends Object>(
+    final T obj,
+    final BigInt maxIndex,
+  ) {
+    _conflictIndex[obj] = maxIndex;
+    return obj;
+  }
+
+  /// Returns `true` if [obj] is marked as a `strictMerge` conflict container.
+  @internal
+  static bool isConflict(final dynamic obj) =>
+      (obj is Map || obj is List) && _conflictIndex[obj] != null;
+
+  /// Returns the tracked conflict max index, or `-1`.
+  static BigInt _getConflictIndex(final Object obj) =>
+      _conflictIndex[obj] ?? -BigInt.one;
+
+  /// Returns the larger of [current] and [parseCanonicalIndex(key)] (if valid).
+  static BigInt _updateCanonicalMax(final BigInt current, final String key) {
+    final BigInt? parsed = parseCanonicalIndex(key);
+    if (parsed == null) {
       return current;
     }
     return parsed > current ? parsed : current;
+  }
+
+  /// Returns the max of [min] and every canonical numeric `String` key in [map].
+  static BigInt _maxCanonicalNumericIndex(
+    final Map<dynamic, dynamic> map,
+    final BigInt min,
+  ) {
+    BigInt max = min;
+    for (final dynamic key in map.keys) {
+      if (key is String) {
+        max = _updateCanonicalMax(max, key);
+      }
+    }
+    return max;
+  }
+
+  static bool _isPureIdentityMap(final Map<dynamic, dynamic> map) =>
+      _pureIdentityMaps[map] == true;
+
+  static bool _hasEqualDistinctStringKeys(final Map<dynamic, dynamic> source) {
+    if (source.length < 2) return false;
+    final Set<String> seen = HashSet<String>();
+    for (final dynamic key in source.keys) {
+      if (key is String && !seen.add(key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _hasEqualDistinctKeys(final Map<dynamic, dynamic> source) {
+    if (source.length < 2) return false;
+    final Set<dynamic> seen = HashSet<dynamic>();
+    for (final dynamic key in source.keys) {
+      if (!seen.add(key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Zero-heuristic verified-type key-mode classification (Decision F03b).
+  static _MapKeyMode _mapKeyMode(final Map<dynamic, dynamic> source) {
+    final Type type = source.runtimeType;
+    if (type == _plainStringMapType || type == _plainDynamicMapType) {
+      return _MapKeyMode.standard;
+    }
+    if (_pureIdentityMaps[source] == true) return _MapKeyMode.pureIdentity;
+    if (_hybridIdentityMaps[source] == true) return _MapKeyMode.hybrid;
+
+    if (_stringIdentityMapTypes.contains(type)) {
+      return _MapKeyMode.pureIdentity;
+    }
+    if (_broadIdentityMapTypes.contains(type)) {
+      for (final dynamic key in source.keys) {
+        if (key is String) {
+          return _MapKeyMode.pureIdentity;
+        }
+      }
+      return _MapKeyMode.hybrid;
+    }
+    if (_hasEqualDistinctStringKeys(source)) {
+      return _MapKeyMode.pureIdentity;
+    }
+    if (_hasEqualDistinctKeys(source)) {
+      return _MapKeyMode.hybrid;
+    }
+    return _MapKeyMode.standard;
+  }
+
+  static _MapKeyMode _combineKeyModes(
+    final _MapKeyMode a,
+    final _MapKeyMode b,
+  ) =>
+      a.index >= b.index ? a : b;
+
+  static Map<dynamic, dynamic> _createDestinationMap(
+    final _MapKeyMode mode, {
+    required final bool stringKeyed,
+  }) {
+    switch (mode) {
+      case _MapKeyMode.pureIdentity:
+        final Map<dynamic, dynamic> dest = stringKeyed
+            ? LinkedHashMap<String, dynamic>.identity()
+            : LinkedHashMap<dynamic, dynamic>.identity();
+        _pureIdentityMaps[dest] = true;
+        return dest;
+      case _MapKeyMode.hybrid:
+        final Map<dynamic, dynamic> dest = LinkedHashMap<dynamic, dynamic>(
+          equals: (final dynamic a, final dynamic b) =>
+              (a is String && b is String) ? a == b : identical(a, b),
+          hashCode: (final dynamic k) =>
+              k is String ? k.hashCode : identityHashCode(k),
+        );
+        _hybridIdentityMaps[dest] = true;
+        return dest;
+      case _MapKeyMode.standard:
+        return stringKeyed ? <String, dynamic>{} : <dynamic, dynamic>{};
+    }
+  }
+
+  static Set<String> _collectExactStringKeys(
+    final Map<dynamic, dynamic> target,
+  ) {
+    final Set<String> keys = HashSet<String>();
+    for (final dynamic key in target.keys) {
+      if (key is String) {
+        keys.add(key);
+      }
+    }
+    return keys;
+  }
+
+  static Map<String, String?> _buildPreExistingUniqueStringKeys(
+    final Map<dynamic, dynamic> map,
+  ) {
+    final Map<String, String?> unique = <String, String?>{};
+    for (final dynamic key in map.keys) {
+      if (key is String) {
+        if (unique.containsKey(key)) {
+          unique[key] = null;
+        } else {
+          unique[key] = key;
+        }
+      }
+    }
+    return unique;
+  }
+
+  static (BigInt, String) _nextFreeIndex(
+    final Map<dynamic, dynamic> target,
+    final BigInt currentMax, {
+    final Set<String>? cachedExactStringKeys,
+  }) {
+    BigInt candidate = currentMax + BigInt.one;
+    if (_isPureIdentityMap(target) || target is SplayTreeMap) {
+      final Set<String> exactKeys =
+          cachedExactStringKeys ?? _collectExactStringKeys(target);
+      String candidateStr = candidate.toString();
+      while (exactKeys.contains(candidateStr)) {
+        candidate += BigInt.one;
+        candidateStr = candidate.toString();
+      }
+      return (candidate, candidateStr);
+    }
+
+    String candidateStr = candidate.toString();
+    while (target.containsKey(candidateStr)) {
+      candidate += BigInt.one;
+      candidateStr = candidate.toString();
+    }
+    return (candidate, candidateStr);
+  }
+
+  static void _recordOverflowGenerated(
+    final Map<dynamic, dynamic> map,
+    final BigInt index,
+    final String keyStr,
+  ) {
+    if (index <= maxSafeArrayIndex) return;
+    final Set<BigInt> indices = _overflowGeneratedIndices[map] ??= <BigInt>{};
+    indices.add(index);
+    if (_isPureIdentityMap(map)) {
+      final Set<String> refs =
+          _overflowGeneratedKeyRefs[map] ??= Set<String>.identity();
+      refs.add(keyStr);
+    }
+  }
+
+  static void _copyMapMetadata(
+    final Map<dynamic, dynamic> src,
+    final Map<dynamic, dynamic> dst,
+  ) {
+    if (isOverflow(src)) {
+      final BigInt maxIndex = _getOverflowIndex(src);
+      final Set<BigInt>? srcGen = _overflowGeneratedIndices[src];
+      Set<BigInt>? dstGen;
+      Set<String>? dstRefs;
+      if (srcGen != null && srcGen.isNotEmpty) {
+        final int maxDigits = maxIndex.toString().length;
+        final bool srcWasPure = _isPureIdentityMap(src);
+        final bool dstIsPure = _isPureIdentityMap(dst);
+        final Set<String>? srcRefs =
+            srcWasPure ? _overflowGeneratedKeyRefs[src] : null;
+        for (final dynamic k in src.keys) {
+          if (k is! String) continue;
+          if (srcWasPure && (srcRefs == null || !srcRefs.contains(k))) {
+            continue;
+          }
+          final BigInt? idx = _parseBoundedGeneratedIndex(k, maxDigits);
+          if (idx != null && srcGen.contains(idx)) {
+            (dstGen ??= <BigInt>{}).add(idx);
+            if (dstIsPure) {
+              (dstRefs ??= Set<String>.identity()).add(k);
+            }
+          }
+        }
+      }
+      markOverflowBigInt(
+        dst,
+        maxIndex,
+        generatedIndices: dstGen,
+        generatedKeyRefs: dstRefs,
+      );
+    }
+    if (isConflict(src)) {
+      markConflict(dst, _getConflictIndex(src));
+    }
+  }
+
+  /// Iteratively copies structured input containers (`Map` and `List`),
+  /// preserving shared references, cycles, overflow/conflict metadata, and
+  /// key-equality semantics while leaving `Set`, generic non-`List` `Iterable`,
+  /// and opaque objects intact by reference.
+  @internal
+  static dynamic copyInputValue(
+    final dynamic value,
+    final Map<Object, Object> memo,
+  ) {
+    if (value is! Map && value is! List) {
+      return value;
+    }
+
+    final Object obj = value as Object;
+    final Object? existing = memo[obj];
+    if (existing != null) {
+      return existing;
+    }
+
+    final Object rootCopy = _allocateShallowCopy(obj);
+    memo[obj] = rootCopy;
+
+    final List<(Object, Object)> worklist = <(Object, Object)>[(obj, rootCopy)];
+    int cursor = 0;
+
+    while (cursor < worklist.length) {
+      final (Object src, Object dst) = worklist[cursor++];
+      if (src is Map && dst is Map) {
+        for (final MapEntry<dynamic, dynamic> entry in src.entries) {
+          dst[entry.key] = _enqueueCopy(entry.value, memo, worklist);
+        }
+        _copyMapMetadata(src, dst);
+      } else if (src is List && dst is List) {
+        for (int i = 0; i < src.length; i++) {
+          dst.add(_enqueueCopy(src[i], memo, worklist));
+        }
+        if (isConflict(src)) {
+          markConflict(dst, _getConflictIndex(src));
+        }
+      }
+    }
+
+    return rootCopy;
+  }
+
+  static dynamic _enqueueCopy(
+    final dynamic rawVal,
+    final Map<Object, Object> memo,
+    final List<(Object, Object)> worklist,
+  ) {
+    if (rawVal is! Map && rawVal is! List) {
+      return rawVal;
+    }
+    final Object childObj = rawVal as Object;
+    final Object? existing = memo[childObj];
+    if (existing != null) {
+      return existing;
+    }
+    final Object childCopy = _allocateShallowCopy(childObj);
+    memo[childObj] = childCopy;
+    worklist.add((childObj, childCopy));
+    return childCopy;
+  }
+
+  static Object _allocateShallowCopy(final Object obj) {
+    if (obj is List) {
+      return <dynamic>[];
+    }
+    final Map<dynamic, dynamic> map = obj as Map<dynamic, dynamic>;
+    final _MapKeyMode mode = _mapKeyMode(map);
+    return _createDestinationMap(
+      mode,
+      stringKeyed: map is Map<String, dynamic>,
+    );
+  }
+
+  static int _countDefinedElements(final List<dynamic> list) {
+    int count = 0;
+    for (int i = 0; i < list.length; i++) {
+      if (list[i] is! Undefined) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  static Map<String, dynamic> _createDefinedIndexMap(final List<dynamic> list) {
+    final Map<String, dynamic> map = <String, dynamic>{};
+    for (int i = 0; i < list.length; i++) {
+      final dynamic value = list[i];
+      if (value is! Undefined) {
+        map[i.toString()] = value;
+      }
+    }
+    return map;
+  }
+
+  static bool _isMergeContainer(final dynamic value) =>
+      value is Map || value is List || value is Set;
+
+  static dynamic _limitedPair(
+    final dynamic first,
+    final dynamic second,
+    final DecodeOptions? options,
+  ) {
+    final List<dynamic> pair = <dynamic>[first, second];
+    if (options != null && pair.length > options.listLimit) {
+      if (options.throwOnLimitExceeded) {
+        throwListLimitExceeded(options.listLimit);
+      }
+      return markOverflow(createIndexMap(pair), 1);
+    }
+    return pair;
   }
 
   @internal
@@ -82,7 +581,59 @@ final class Utils {
     if (options.throwOnLimitExceeded) {
       throwListLimitExceeded(options.listLimit);
     }
-    return markOverflow(createIndexMap(result), result.length - 1);
+    return markOverflow(_createDefinedIndexMap(result), result.length - 1);
+  }
+
+  static void _seedFrameGeneratedFromTarget(
+    final MergeFrame frame,
+    final Map<dynamic, dynamic> currentTarget,
+    final bool destIsPureIdentity,
+  ) {
+    final Set<BigInt>? targetGen = _overflowGeneratedIndices[currentTarget];
+    if (targetGen == null || targetGen.isEmpty) return;
+
+    final int maxDigits = _getOverflowIndex(currentTarget).toString().length;
+    final bool targetWasPure = _isPureIdentityMap(currentTarget);
+    final Set<String>? targetRefs =
+        targetWasPure ? _overflowGeneratedKeyRefs[currentTarget] : null;
+    final Set<BigInt> liveGen = <BigInt>{};
+    final Set<String>? liveRefs =
+        destIsPureIdentity ? Set<String>.identity() : null;
+
+    for (final dynamic k in currentTarget.keys) {
+      if (k is! String) continue;
+      if (targetWasPure && (targetRefs == null || !targetRefs.contains(k))) {
+        continue;
+      }
+      final BigInt? idx = _parseBoundedGeneratedIndex(k, maxDigits);
+      if (idx != null && targetGen.contains(idx)) {
+        liveGen.add(idx);
+        liveRefs?.add(k);
+      }
+    }
+
+    if (liveGen.isNotEmpty) {
+      frame.overflowGeneratedIndices = liveGen;
+      if (liveRefs != null && liveRefs.isNotEmpty) {
+        frame.overflowGeneratedKeyRefs = liveRefs;
+      }
+    }
+  }
+
+  static void _configureSourceOverflowTracking(
+    final MergeFrame frame,
+    final Map<dynamic, dynamic> currentSource,
+  ) {
+    frame.sourceIsOverflow = true;
+    final Set<BigInt>? srcGen = _overflowGeneratedIndices[currentSource];
+    if (srcGen != null && srcGen.isNotEmpty) {
+      frame.sourceGeneratedIndices = srcGen;
+      frame.sourceMaxDigits =
+          _getOverflowIndex(currentSource).toString().length;
+      if (_isPureIdentityMap(currentSource)) {
+        frame.sourceGeneratedKeyRefs = _overflowGeneratedKeyRefs[currentSource];
+      }
+    }
   }
 
   /// Deeply merges `source` into `target` while preserving insertion order
@@ -112,6 +663,7 @@ final class Utils {
     final dynamic target,
     final dynamic source, [
     final DecodeOptions? options = const DecodeOptions(),
+    final Map<Object, Object>? copyMemo,
   ]) {
     late dynamic result;
     final List<MergeFrame> stack = [
@@ -138,108 +690,62 @@ final class Utils {
 
         if (currentSource is! Map) {
           if (currentTarget is Iterable) {
-            final bool sourceIsIterable = currentSource is Iterable;
-            bool hasHoles = false;
-            bool targetMaps = true;
-            bool targetHasMap = false;
-            for (final el in currentTarget) {
-              if (el is Undefined) {
-                hasHoles = true;
-                continue;
-              }
-              if (el is Map) {
-                targetHasMap = true;
-                continue;
-              }
-              targetMaps = false;
-            }
+            if (currentSource is Iterable) {
+              final bool copyTargetElements =
+                  copyMemo != null && currentTarget is! List;
+              final List<dynamic> targetList = copyTargetElements
+                  ? <dynamic>[
+                      for (final dynamic el in currentTarget)
+                        copyInputValue(el, copyMemo),
+                    ]
+                  : List<dynamic>.of(currentTarget);
+              final List<dynamic> sourceList = currentSource is List
+                  ? currentSource
+                  : currentSource.toList(growable: false);
 
-            bool sourceMaps = false;
-            bool sourceHasMap = false;
-            if (sourceIsIterable) {
-              sourceMaps = true;
-              for (final dynamic el in currentSource) {
-                if (el is Undefined) {
-                  continue;
-                }
-                if (el is Map) {
-                  sourceHasMap = true;
-                  continue;
-                }
-                sourceMaps = false;
-              }
-            }
-
-            final bool canMergeMapLists =
-                sourceIsIterable && targetMaps && sourceMaps;
-            final bool hasAnyMap = targetHasMap || sourceHasMap;
-
-            if (hasHoles && !(canMergeMapLists && hasAnyMap)) {
-              final SplayTreeMap<int, dynamic> indexedTarget =
-                  _toIndexedTreeMap(currentTarget);
-
-              if (sourceIsIterable) {
-                for (final (int i, dynamic item) in currentSource.indexed) {
-                  if (item is! Undefined) {
-                    indexedTarget[i] = item;
-                  }
-                }
-              } else {
-                indexedTarget[indexedTarget.length] = currentSource;
-              }
-
-              if (frame.options?.parseLists == false &&
-                  indexedTarget.values.any((final el) => el is Undefined)) {
-                final Map<String, dynamic> normalized = {
-                  for (final MapEntry<int, dynamic> entry
-                      in indexedTarget.entries)
-                    if (entry.value is! Undefined)
-                      entry.key.toString(): entry.value,
-                };
-                stack.removeLast();
-                frame.onResult(normalized);
-                continue;
-              }
-
-              stack.removeLast();
-              frame.onResult(currentTarget is Set
-                  ? indexedTarget.values.toSet()
-                  : _enforceListLimit(
-                      indexedTarget.values.toList(),
-                      frame.options,
-                    ));
-              continue;
-            }
-
-            if (sourceIsIterable) {
-              if (canMergeMapLists && hasAnyMap) {
-                frame.indexedTarget = _toIndexedTreeMap(currentTarget);
-                frame.sourceList = currentSource is List
-                    ? currentSource
-                    : currentSource.toList(growable: false);
-                frame.targetIsSet = currentTarget is Set;
-                frame.listIndex = 0;
-                frame.phase = MergePhase.listIter;
-                continue;
-              }
-
-              stack.removeLast();
-              frame.onResult(currentTarget is Set
-                  ? (Set.of(currentTarget)
-                    ..addAll(currentSource.whereNotType<Undefined>()))
-                  : _enforceListLimit(
-                      List.of(currentTarget)
-                        ..addAll(currentSource.whereNotType<Undefined>()),
-                      frame.options,
-                    ));
+              frame.targetList = targetList;
+              frame.sourceList = sourceList;
+              frame.targetIsSet = currentTarget is Set;
+              frame.copySourceElements =
+                  copyMemo != null && currentSource is! List;
+              frame.targetConflictIndex =
+                  (currentTarget is List && isConflict(currentTarget))
+                      ? _getConflictIndex(currentTarget)
+                      : null;
+              frame.listIndex = 0;
+              frame.phase = MergePhase.listIter;
               continue;
             }
 
             if (currentTarget is List) {
+              final int nextIndex = currentTarget.length;
+              if (frame.options != null &&
+                  nextIndex >= frame.options!.listLimit &&
+                  _countDefinedElements(currentTarget) >=
+                      frame.options!.listLimit) {
+                if (frame.options!.throwOnLimitExceeded) {
+                  throwListLimitExceeded(frame.options!.listLimit);
+                }
+                final Map<String, dynamic> overflow =
+                    _createDefinedIndexMap(currentTarget);
+                overflow[nextIndex.toString()] = currentSource;
+                stack.removeLast();
+                frame.onResult(markOverflow(overflow, nextIndex));
+                continue;
+              }
               final List<dynamic> merged = List<dynamic>.of(currentTarget)
                 ..add(currentSource);
+              if (frame.options?.parseLists == false &&
+                  merged.any((final el) => el is Undefined)) {
+                stack.removeLast();
+                frame.onResult(_createDefinedIndexMap(merged));
+                continue;
+              }
+              if (isConflict(currentTarget)) {
+                markConflict(merged, _getConflictIndex(currentTarget));
+              }
               stack.removeLast();
-              frame.onResult(_enforceListLimit(merged, frame.options));
+              frame.onResult(merged);
               continue;
             }
             if (currentTarget is Set) {
@@ -250,29 +756,66 @@ final class Utils {
               continue;
             }
             stack.removeLast();
-            frame.onResult([currentTarget, currentSource]);
+            frame.onResult(
+              _limitedPair(currentTarget, currentSource, frame.options),
+            );
             continue;
           } else if (currentTarget is Map) {
             if (currentSource is Iterable) {
-              final Map<String, dynamic> sourceMap = {
+              final bool copySourceElements =
+                  copyMemo != null && currentSource is! List;
+              final Map<String, dynamic> sourceMap = <String, dynamic>{
                 for (final (int i, dynamic item) in currentSource.indexed)
-                  if (item is! Undefined) i.toString(): item,
+                  if (item is! Undefined)
+                    i.toString(): copySourceElements
+                        ? copyInputValue(item, copyMemo)
+                        : item,
               };
               frame.source = sourceMap;
               frame.phase = MergePhase.start;
               continue;
             }
             if (isOverflow(currentTarget)) {
-              final int newIndex = _getOverflowIndex(currentTarget) + 1;
-              currentTarget[newIndex.toString()] = currentSource;
+              final (BigInt newIndex, String newKeyStr) = _nextFreeIndex(
+                currentTarget,
+                _getOverflowIndex(currentTarget),
+              );
+              currentTarget[newKeyStr] = currentSource;
               _setOverflowIndex(currentTarget, newIndex);
+              _recordOverflowGenerated(currentTarget, newIndex, newKeyStr);
+              stack.removeLast();
+              frame.onResult(currentTarget);
+              continue;
+            }
+            if ((frame.options?.strictMerge ?? true) &&
+                isConflict(currentTarget)) {
+              final (BigInt nextConflict, String nextKeyStr) = _nextFreeIndex(
+                currentTarget,
+                _getConflictIndex(currentTarget),
+              );
+              if (frame.options != null &&
+                  frame.options!.throwOnLimitExceeded &&
+                  nextConflict >= BigInt.from(frame.options!.listLimit)) {
+                throwListLimitExceeded(frame.options!.listLimit);
+              }
+              currentTarget[nextKeyStr] = currentSource;
+              markConflict(currentTarget, nextConflict);
               stack.removeLast();
               frame.onResult(currentTarget);
               continue;
             }
             if (frame.options?.strictMerge ?? true) {
+              final dynamic conflict = _limitedPair(
+                currentTarget,
+                currentSource,
+                frame.options,
+              );
               stack.removeLast();
-              frame.onResult([currentTarget, currentSource]);
+              frame.onResult(
+                conflict is List
+                    ? markConflict(conflict, BigInt.one)
+                    : conflict,
+              );
               continue;
             }
             final String? key = _legacyScalarMergeKey(currentSource);
@@ -281,74 +824,196 @@ final class Utils {
               frame.onResult(currentTarget);
               continue;
             }
-            final Map<String, dynamic> mergeTarget = {
-              for (final MapEntry entry in currentTarget.entries)
-                entry.key.toString(): entry.value,
-            };
+            final Map<dynamic, dynamic> mergeTarget = _createDestinationMap(
+              _mapKeyMode(currentTarget),
+              stringKeyed: currentTarget is Map<String, dynamic>,
+            );
+            for (final MapEntry<dynamic, dynamic> entry
+                in currentTarget.entries) {
+              mergeTarget[entry.key] = entry.value;
+            }
             mergeTarget[key] = true;
             stack.removeLast();
             frame.onResult(mergeTarget);
             continue;
           } else {
-            if (currentTarget is! Iterable && currentSource is Iterable) {
-              final List<dynamic> merged = [
+            if (currentSource is Iterable) {
+              final bool copySourceElements =
+                  copyMemo != null && currentSource is! List;
+              final List<dynamic> merged = <dynamic>[
                 currentTarget,
-                ...currentSource.whereNotType<Undefined>(),
+                for (final dynamic item in currentSource)
+                  if (item is! Undefined)
+                    copySourceElements ? copyInputValue(item, copyMemo) : item,
               ];
               stack.removeLast();
               frame.onResult(_enforceListLimit(merged, frame.options));
               continue;
             }
             stack.removeLast();
-            frame.onResult([currentTarget, currentSource]);
+            frame.onResult(
+              _limitedPair(currentTarget, currentSource, frame.options),
+            );
             continue;
           }
         }
 
         if (currentTarget == null || currentTarget is! Map) {
           if (currentTarget is Iterable) {
-            final Map<String, dynamic> mergeTarget = {
-              for (final (int i, dynamic item) in currentTarget.indexed)
-                if (item is! Undefined) i.toString(): item,
-            };
+            final _MapKeyMode sourceMode = _mapKeyMode(currentSource);
+            final Map<dynamic, dynamic> mergeTarget = _createDestinationMap(
+              sourceMode,
+              stringKeyed: currentSource is Map<String, dynamic>,
+            );
+            final bool copyTargetElements =
+                copyMemo != null && currentTarget is! List;
+            for (final (int i, dynamic item) in currentTarget.indexed) {
+              if (item is! Undefined) {
+                mergeTarget[i.toString()] =
+                    copyTargetElements ? copyInputValue(item, copyMemo) : item;
+              }
+            }
+            if (currentTarget is List && isConflict(currentTarget)) {
+              frame.conflictMax = BigInt.from(currentTarget.length - 1);
+            }
+            if (isOverflow(currentSource)) {
+              frame.overflowMax = _maxCanonicalNumericIndex(
+                mergeTarget,
+                _getOverflowIndex(currentSource),
+              );
+              _configureSourceOverflowTracking(frame, currentSource);
+            }
+            frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
+            if (_isPureIdentityMap(mergeTarget) &&
+                !frame.sourceIsPureIdentity &&
+                (frame.overflowMax != null || frame.conflictMax != null)) {
+              frame.preExistingUniqueStringKeys =
+                  _buildPreExistingUniqueStringKeys(mergeTarget);
+            }
             frame.mergeTarget = mergeTarget;
             frame.mapIterator = currentSource.entries.iterator;
-            frame.overflowMax = isOverflow(currentSource)
-                ? _getOverflowIndex(currentSource)
-                : null;
             frame.phase = MergePhase.mapIter;
             continue;
           }
 
           if (isOverflow(currentSource)) {
-            final int sourceMax = _getOverflowIndex(currentSource);
-            final Map<String, dynamic> resultMap = {
-              if (currentTarget != null) '0': currentTarget,
-            };
-            for (final MapEntry entry in currentSource.entries) {
-              final String key = entry.key.toString();
-              final int? oldIndex = int.tryParse(key);
-              if (oldIndex == null) {
-                resultMap[key] = entry.value;
-              } else {
-                resultMap[(oldIndex + 1).toString()] = entry.value;
+            final BigInt sourceMax = _getOverflowIndex(currentSource);
+            final _MapKeyMode mode = _mapKeyMode(currentSource);
+            final bool isPureIdentity = mode == _MapKeyMode.pureIdentity;
+            final bool sourceWasPureIdentity =
+                _isPureIdentityMap(currentSource);
+            final Map<dynamic, dynamic> resultMap = _createDestinationMap(
+              mode,
+              stringKeyed: currentSource is Map<String, dynamic>,
+            );
+
+            final Set<BigInt>? sourceGenIndices =
+                _overflowGeneratedIndices[currentSource];
+            final bool hasSourceGen =
+                sourceGenIndices != null && sourceGenIndices.isNotEmpty;
+            final int sourceMaxDigits =
+                hasSourceGen ? sourceMax.toString().length : 0;
+            final Set<String>? sourceGenRefs =
+                (hasSourceGen && sourceWasPureIdentity)
+                    ? _overflowGeneratedKeyRefs[currentSource]
+                    : null;
+
+            final List<MapEntry<dynamic, dynamic>> entries =
+                currentSource.entries.toList(growable: false);
+            final Set<String> explicitStringKeys = HashSet<String>();
+            if (currentTarget != null) {
+              explicitStringKeys.add('0');
+            }
+            final List<(BigInt, int)> shiftable = <(BigInt, int)>[];
+
+            for (int entryPos = 0; entryPos < entries.length; entryPos++) {
+              final dynamic k = entries[entryPos].key;
+              if (k is String) {
+                final BigInt? canonical = parseCanonicalIndex(k);
+                if (canonical != null) {
+                  shiftable.add((canonical, entryPos));
+                  continue;
+                }
+                if (hasSourceGen) {
+                  final bool refMatches = !sourceWasPureIdentity ||
+                      (sourceGenRefs != null && sourceGenRefs.contains(k));
+                  if (refMatches) {
+                    final BigInt? genIdx =
+                        _parseBoundedGeneratedIndex(k, sourceMaxDigits);
+                    if (genIdx != null && sourceGenIndices.contains(genIdx)) {
+                      shiftable.add((genIdx, entryPos));
+                      continue;
+                    }
+                  }
+                }
+                explicitStringKeys.add(k);
               }
             }
+
+            shiftable.sort((final (BigInt, int) a, final (BigInt, int) b) {
+              final int cmp = a.$1.compareTo(b.$1);
+              return cmp != 0 ? cmp : a.$2.compareTo(b.$2);
+            });
+
+            final Map<int, String> destKeyByEntryPos = <int, String>{};
+            Set<BigInt>? resultGeneratedIndices;
+            Set<String>? resultGeneratedKeyRefs;
+            BigInt resultMax = sourceMax + BigInt.one;
+            BigInt? lastAssignedDest;
+
+            for (final (BigInt oldIdx, int entryPos) in shiftable) {
+              final BigInt base = oldIdx + BigInt.one;
+              BigInt dest;
+              if (lastAssignedDest != null) {
+                final BigInt minNext = lastAssignedDest + BigInt.one;
+                dest = base >= minNext ? base : minNext;
+              } else {
+                dest = base;
+              }
+              String destStr = dest.toString();
+              while (explicitStringKeys.contains(destStr)) {
+                dest += BigInt.one;
+                destStr = dest.toString();
+              }
+              destKeyByEntryPos[entryPos] = destStr;
+              lastAssignedDest = dest;
+              if (dest > maxSafeArrayIndex) {
+                (resultGeneratedIndices ??= <BigInt>{}).add(dest);
+                if (isPureIdentity) {
+                  (resultGeneratedKeyRefs ??= Set<String>.identity())
+                      .add(destStr);
+                }
+              }
+              if (dest > resultMax) {
+                resultMax = dest;
+              }
+            }
+
+            if (currentTarget != null) {
+              resultMap['0'] = currentTarget;
+            }
+            for (int entryPos = 0; entryPos < entries.length; entryPos++) {
+              final MapEntry<dynamic, dynamic> entry = entries[entryPos];
+              final String? shiftedKey = destKeyByEntryPos[entryPos];
+              resultMap[shiftedKey ?? entry.key] = entry.value;
+            }
+
             stack.removeLast();
-            frame.onResult(markOverflow(resultMap, sourceMax + 1));
+            frame.onResult(
+              markOverflowBigInt(
+                resultMap,
+                resultMax,
+                generatedIndices: resultGeneratedIndices,
+                generatedKeyRefs: resultGeneratedKeyRefs,
+              ),
+            );
             continue;
           }
 
           stack.removeLast();
-          final List<dynamic> combined = [
-            if (currentTarget is Iterable)
-              ...currentTarget.whereNotType<Undefined>()
-            else if (currentTarget != null)
-              currentTarget,
-            if (currentSource is Iterable)
-              ...(currentSource as Iterable).whereNotType<Undefined>()
-            else
-              currentSource,
+          final List<dynamic> combined = <dynamic>[
+            if (currentTarget != null) currentTarget,
+            currentSource,
           ];
           frame.onResult(_enforceListLimit(combined, frame.options));
           continue;
@@ -356,65 +1021,162 @@ final class Utils {
 
         final bool targetOverflow = isOverflow(currentTarget);
         final bool sourceOverflow = isOverflow(currentSource);
-        final int? overflowMax = targetOverflow
-            ? _getOverflowIndex(currentTarget)
-            : sourceOverflow
-                ? _getOverflowIndex(currentSource)
-                : null;
+        final _MapKeyMode targetMode = _mapKeyMode(currentTarget);
+        final _MapKeyMode sourceMode = _mapKeyMode(currentSource);
+        final _MapKeyMode combinedMode =
+            _combineKeyModes(targetMode, sourceMode);
+        final bool stringKeyed = currentTarget is Map<String, dynamic> &&
+            currentSource is Map<String, dynamic>;
+        final Map<dynamic, dynamic> mergeTarget = _createDestinationMap(
+          combinedMode,
+          stringKeyed: stringKeyed,
+        );
+        for (final MapEntry<dynamic, dynamic> entry in currentTarget.entries) {
+          mergeTarget[entry.key] = entry.value;
+        }
 
-        final Map<String, dynamic> mergeTarget =
-            currentTarget is Iterable && currentSource is! Iterable
-                ? {
-                    for (final (int i, dynamic item)
-                        in (currentTarget as Iterable).indexed)
-                      if (item is! Undefined) i.toString(): item,
-                  }
-                : {
-                    for (final MapEntry entry in currentTarget.entries)
-                      entry.key.toString(): entry.value,
-                  };
+        final bool destIsPureIdentity =
+            combinedMode == _MapKeyMode.pureIdentity;
+        if (targetOverflow && sourceOverflow) {
+          final BigInt tMax = _getOverflowIndex(currentTarget);
+          final BigInt sMax = _getOverflowIndex(currentSource);
+          frame.overflowMax = tMax >= sMax ? tMax : sMax;
+          _seedFrameGeneratedFromTarget(
+            frame,
+            currentTarget,
+            destIsPureIdentity,
+          );
+          _configureSourceOverflowTracking(frame, currentSource);
+        } else if (targetOverflow) {
+          frame.overflowMax = _getOverflowIndex(currentTarget);
+          _seedFrameGeneratedFromTarget(
+            frame,
+            currentTarget,
+            destIsPureIdentity,
+          );
+        } else if (sourceOverflow) {
+          frame.overflowMax = _maxCanonicalNumericIndex(
+            currentTarget,
+            _getOverflowIndex(currentSource),
+          );
+          _configureSourceOverflowTracking(frame, currentSource);
+        }
+
+        if (isConflict(currentTarget)) {
+          frame.conflictMax = _getConflictIndex(currentTarget);
+        }
+
+        frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
+        if (destIsPureIdentity &&
+            !frame.sourceIsPureIdentity &&
+            (frame.overflowMax != null || frame.conflictMax != null)) {
+          frame.preExistingUniqueStringKeys =
+              _buildPreExistingUniqueStringKeys(mergeTarget);
+        }
 
         frame.mergeTarget = mergeTarget;
         frame.mapIterator = currentSource.entries.iterator;
-        frame.overflowMax = overflowMax;
         frame.phase = MergePhase.mapIter;
         continue;
       }
 
       if (frame.phase == MergePhase.mapIter) {
         if (frame.mapIterator!.moveNext()) {
-          final MapEntry entry = frame.mapIterator!.current;
-          final String key = entry.key.toString();
+          final MapEntry<dynamic, dynamic> entry = frame.mapIterator!.current;
+          final dynamic rawKey = entry.key;
+          final Map<dynamic, dynamic> mergeTarget = frame.mergeTarget!;
+          dynamic targetKey = rawKey;
 
-          if (frame.overflowMax != null) {
-            frame.overflowMax = _updateOverflowMax(frame.overflowMax!, key);
+          if (rawKey is String &&
+              !mergeTarget.containsKey(rawKey) &&
+              frame.preExistingUniqueStringKeys != null) {
+            bool isSynthesizedSlot = parseCanonicalIndex(rawKey) != null;
+            if (!isSynthesizedSlot &&
+                frame.overflowGeneratedIndices != null &&
+                frame.overflowGeneratedIndices!.isNotEmpty) {
+              final int maxDigits = frame.overflowMax!.toString().length;
+              final BigInt? genIdx =
+                  _parseBoundedGeneratedIndex(rawKey, maxDigits);
+              if (genIdx != null &&
+                  frame.overflowGeneratedIndices!.contains(genIdx)) {
+                isSynthesizedSlot = true;
+              }
+            }
+            if (isSynthesizedSlot) {
+              final String? existingRef =
+                  frame.preExistingUniqueStringKeys![rawKey];
+              if (existingRef != null) {
+                targetKey = existingRef;
+              }
+            }
           }
 
-          if (frame.mergeTarget!.containsKey(key)) {
-            final dynamic childTarget = frame.mergeTarget![key];
+          if (targetKey is String) {
+            if (frame.overflowMax != null) {
+              frame.overflowMax =
+                  _updateCanonicalMax(frame.overflowMax!, targetKey);
+            }
+            if (frame.conflictMax != null) {
+              frame.conflictMax =
+                  _updateCanonicalMax(frame.conflictMax!, targetKey);
+            }
+          }
+
+          if (frame.sourceIsOverflow &&
+              rawKey is String &&
+              frame.sourceGeneratedIndices != null &&
+              frame.sourceGeneratedIndices!.isNotEmpty) {
+            final bool refMatches = !frame.sourceIsPureIdentity ||
+                (frame.sourceGeneratedKeyRefs != null &&
+                    frame.sourceGeneratedKeyRefs!.contains(rawKey));
+            if (refMatches) {
+              final BigInt? genIdx =
+                  _parseBoundedGeneratedIndex(rawKey, frame.sourceMaxDigits);
+              if (genIdx != null &&
+                  frame.sourceGeneratedIndices!.contains(genIdx)) {
+                (frame.overflowGeneratedIndices ??= <BigInt>{}).add(genIdx);
+                if (_isPureIdentityMap(mergeTarget) && targetKey is String) {
+                  (frame.overflowGeneratedKeyRefs ??= Set<String>.identity())
+                      .add(targetKey);
+                }
+              }
+            }
+          }
+
+          if (mergeTarget.containsKey(targetKey)) {
+            final dynamic childTarget = mergeTarget[targetKey];
             stack.add(
               MergeFrame(
                 target: childTarget,
                 source: entry.value,
                 options: frame.options,
-                onResult: (dynamic value) {
-                  frame.mergeTarget![key] = value;
+                onResult: (final dynamic value) {
+                  mergeTarget[targetKey] = value;
                 },
               ),
             );
             continue;
           }
 
-          frame.mergeTarget![key] = entry.value;
+          mergeTarget[targetKey] = entry.value;
           continue;
         }
 
+        final Map<dynamic, dynamic> mergeTarget = frame.mergeTarget!;
         if (frame.overflowMax != null) {
-          markOverflow(frame.mergeTarget!, frame.overflowMax!);
+          markOverflowBigInt(
+            mergeTarget,
+            frame.overflowMax!,
+            generatedIndices: frame.overflowGeneratedIndices,
+            generatedKeyRefs: frame.overflowGeneratedKeyRefs,
+          );
+        }
+        if (frame.conflictMax != null) {
+          markConflict(mergeTarget, frame.conflictMax!);
         }
 
         stack.removeLast();
-        frame.onResult(frame.mergeTarget!);
+        frame.onResult(mergeTarget);
         continue;
       }
 
@@ -422,70 +1184,81 @@ final class Utils {
         throw StateError('Invalid merge phase: ${frame.phase}');
       }
 
+      final List<dynamic> targetList = frame.targetList!;
       if (frame.listIndex >= frame.sourceList!.length) {
-        if (frame.options?.parseLists == false &&
-            frame.indexedTarget!.values.any((final el) => el is Undefined)) {
-          final Map<String, dynamic> normalized = {
-            for (final MapEntry<int, dynamic> entry
-                in frame.indexedTarget!.entries)
-              if (entry.value is! Undefined) entry.key.toString(): entry.value,
-          };
+        if (!frame.targetIsSet &&
+            frame.options?.parseLists == false &&
+            targetList.any((final el) => el is Undefined)) {
           stack.removeLast();
-          frame.onResult(normalized);
+          frame.onResult(_createDefinedIndexMap(targetList));
           continue;
         }
-        final resultList = frame.targetIsSet
-            ? frame.indexedTarget!.values.toSet()
-            : _enforceListLimit(
-                frame.indexedTarget!.values.toList(),
-                frame.options,
-              );
+        if (frame.targetIsSet) {
+          stack.removeLast();
+          frame.onResult(targetList.toSet());
+          continue;
+        }
+        if (frame.options != null &&
+            targetList.length > frame.options!.listLimit &&
+            _countDefinedElements(targetList) > frame.options!.listLimit) {
+          if (frame.options!.throwOnLimitExceeded) {
+            throwListLimitExceeded(frame.options!.listLimit);
+          }
+          final Map<String, dynamic> overflow = markOverflow(
+            _createDefinedIndexMap(targetList),
+            targetList.length - 1,
+          );
+          stack.removeLast();
+          frame.onResult(overflow);
+          continue;
+        }
+        if (frame.targetConflictIndex != null) {
+          markConflict(targetList, frame.targetConflictIndex!);
+        }
         stack.removeLast();
-        frame.onResult(resultList);
+        frame.onResult(targetList);
         continue;
       }
 
       final int idx = frame.listIndex++;
-      final dynamic item = frame.sourceList![idx];
+      final dynamic rawItem = frame.sourceList![idx];
+      if (rawItem is Undefined) {
+        continue;
+      }
+      final dynamic item = frame.copySourceElements
+          ? copyInputValue(rawItem, copyMemo!)
+          : rawItem;
 
-      if (frame.indexedTarget!.containsKey(idx)) {
-        final dynamic childTarget = frame.indexedTarget![idx];
-        if (childTarget is Undefined) {
-          if (item is! Undefined) {
-            frame.indexedTarget![idx] = item;
-          }
+      if (idx < targetList.length && targetList[idx] is! Undefined) {
+        final dynamic childTarget = targetList[idx];
+        if (_isMergeContainer(childTarget) && _isMergeContainer(item)) {
+          stack.add(
+            MergeFrame(
+              target: childTarget,
+              source: item,
+              options: frame.options,
+              onResult: (final dynamic value) {
+                targetList[idx] = value;
+              },
+            ),
+          );
           continue;
         }
-        if (item is Undefined) {
-          continue;
-        }
-        stack.add(
-          MergeFrame(
-            target: childTarget,
-            source: item,
-            options: frame.options,
-            onResult: (dynamic value) {
-              frame.indexedTarget![idx] = value;
-            },
-          ),
-        );
+        targetList.add(item);
         continue;
       }
 
-      frame.indexedTarget![idx] = item;
+      while (targetList.length < idx) {
+        targetList.add(const Undefined());
+      }
+      if (targetList.length == idx) {
+        targetList.add(item);
+      } else {
+        targetList[idx] = item;
+      }
     }
 
     return result;
-  }
-
-  /// Converts an iterable to a zero-indexed [SplayTreeMap].
-  static SplayTreeMap<int, dynamic> _toIndexedTreeMap(final Iterable iterable) {
-    final SplayTreeMap<int, dynamic> map = SplayTreeMap<int, dynamic>();
-    int i = 0;
-    for (final v in iterable) {
-      map[i++] = v;
-    }
-    return map;
   }
 
   /// Dart representation of JavaScript’s deprecated `escape` function.
@@ -859,11 +1632,52 @@ final class Utils {
       final Object node = stack.removeLast();
 
       if (node is Map) {
-        for (final key in List<String>.from(node.keys)) {
+        final Set<BigInt>? genIndices = _overflowGeneratedIndices[node];
+        final bool trackGenerated = genIndices != null && genIndices.isNotEmpty;
+        final bool isPureIdentity = trackGenerated && _isPureIdentityMap(node);
+        final Set<String>? genKeyRefs =
+            isPureIdentity ? _overflowGeneratedKeyRefs[node] : null;
+        final int maxDigits =
+            trackGenerated ? _getOverflowIndex(node).toString().length : 0;
+
+        for (final dynamic key in List<dynamic>.of(node.keys)) {
           final value = node[key];
           switch (value) {
             case Undefined():
               node.remove(key);
+              if (trackGenerated && key is String) {
+                if (isPureIdentity) {
+                  if (genKeyRefs != null && genKeyRefs.remove(key)) {
+                    final BigInt? idx =
+                        _parseBoundedGeneratedIndex(key, maxDigits);
+                    if (idx != null) {
+                      bool stillHasRef = false;
+                      for (final String ref in genKeyRefs) {
+                        if (_parseBoundedGeneratedIndex(ref, maxDigits) ==
+                            idx) {
+                          stillHasRef = true;
+                          break;
+                        }
+                      }
+                      if (!stillHasRef) {
+                        genIndices.remove(idx);
+                      }
+                    }
+                    if (genKeyRefs.isEmpty) {
+                      _overflowGeneratedKeyRefs[node] = null;
+                    }
+                  }
+                } else {
+                  final BigInt? idx =
+                      _parseBoundedGeneratedIndex(key, maxDigits);
+                  if (idx != null) {
+                    genIndices.remove(idx);
+                  }
+                }
+                if (genIndices.isEmpty) {
+                  _overflowGeneratedIndices[node] = null;
+                }
+              }
             case Map() || List() when visited.add(value):
               stack.add(value);
             default:
@@ -913,18 +1727,36 @@ final class Utils {
       if (throwOnLimitExceeded && listLimit != null) {
         throwListLimitExceeded(listLimit);
       }
-      int newIndex = _getOverflowIndex(a);
+      final Map<dynamic, dynamic> overflowMap = a as Map<dynamic, dynamic>;
+      BigInt currentMax = _getOverflowIndex(overflowMap);
+      final Set<String>? exactKeys =
+          (_isPureIdentityMap(overflowMap) || overflowMap is SplayTreeMap)
+              ? _collectExactStringKeys(overflowMap)
+              : null;
       if (b is Iterable) {
         for (final dynamic item in b) {
-          newIndex++;
-          a[newIndex.toString()] = item;
+          final (BigInt nextIdx, String nextKey) = _nextFreeIndex(
+            overflowMap,
+            currentMax,
+            cachedExactStringKeys: exactKeys,
+          );
+          overflowMap[nextKey] = item;
+          exactKeys?.add(nextKey);
+          currentMax = nextIdx;
+          _recordOverflowGenerated(overflowMap, nextIdx, nextKey);
         }
       } else {
-        newIndex++;
-        a[newIndex.toString()] = b;
+        final (BigInt nextIdx, String nextKey) = _nextFreeIndex(
+          overflowMap,
+          currentMax,
+          cachedExactStringKeys: exactKeys,
+        );
+        overflowMap[nextKey] = b;
+        currentMax = nextIdx;
+        _recordOverflowGenerated(overflowMap, nextIdx, nextKey);
       }
-      _setOverflowIndex(a, newIndex);
-      return a;
+      _setOverflowIndex(overflowMap, currentMax);
+      return overflowMap;
     }
 
     final List<dynamic> result = <dynamic>[
@@ -1105,4 +1937,10 @@ final class Utils {
       : <String, dynamic>{
           for (final (int i, dynamic value) in it.indexed) i.toString(): value,
         };
+}
+
+enum _MapKeyMode {
+  standard,
+  hybrid,
+  pureIdentity,
 }
