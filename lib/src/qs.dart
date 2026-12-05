@@ -108,7 +108,7 @@ final class QS {
         if (obj.isEmpty && parsed is Map<String, dynamic>) {
           obj = parsed;
         } else {
-          obj = Utils.merge(obj, parsed, options, copyMemo)
+          obj = Utils.merge(obj, parsed, options, copyMemo, !decodeFromString)
               as Map<String, dynamic>;
         }
       }
