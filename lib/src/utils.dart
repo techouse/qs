@@ -664,8 +664,52 @@ final class Utils {
     final dynamic source, [
     final DecodeOptions? options = const DecodeOptions(),
     final Map<Object, Object>? copyMemo,
+    final bool trackCycles = false,
   ]) {
     late dynamic result;
+    // Named post-v6.17.1 safety exception (upstream 6b64e77 / Decision D6):
+    // track active (target, source) container pairs on structured-input merges
+    // so meeting cyclic containers terminate cleanly in the iterative stack.
+    final Map<Object, Set<Object>>? activePairs =
+        trackCycles ? Map<Object, Set<Object>>.identity() : null;
+
+    bool enterActivePair(
+      final MergeFrame frame,
+      final dynamic targetContainer,
+      final dynamic sourceContainer,
+    ) {
+      if (activePairs == null || frame.activePairTarget != null) {
+        return true;
+      }
+      if (!_isMergeContainer(targetContainer) ||
+          !_isMergeContainer(sourceContainer)) {
+        return true;
+      }
+      final Object tObj = targetContainer as Object;
+      final Object sObj = sourceContainer as Object;
+      final Set<Object> seenSources =
+          activePairs.putIfAbsent(tObj, Set<Object>.identity);
+      if (!seenSources.add(sObj)) {
+        return false;
+      }
+      frame.activePairTarget = tObj;
+      frame.activePairSource = sObj;
+      return true;
+    }
+
+    void releaseActivePair(final MergeFrame frame) {
+      final Object? tObj = frame.activePairTarget;
+      final Object? sObj = frame.activePairSource;
+      if (tObj == null || sObj == null || activePairs == null) return;
+      final Set<Object>? seenSources = activePairs[tObj];
+      seenSources?.remove(sObj);
+      if (seenSources != null && seenSources.isEmpty) {
+        activePairs.remove(tObj);
+      }
+      frame.activePairTarget = null;
+      frame.activePairSource = null;
+    }
+
     final List<MergeFrame> stack = [
       MergeFrame(
         target: target,
@@ -691,6 +735,11 @@ final class Utils {
         if (currentSource is! Map) {
           if (currentTarget is Iterable) {
             if (currentSource is Iterable) {
+              if (!enterActivePair(frame, currentTarget, currentSource)) {
+                stack.removeLast();
+                frame.onResult(currentTarget);
+                continue;
+              }
               final bool copyTargetElements =
                   copyMemo != null && currentTarget is! List;
               final List<dynamic> targetList = copyTargetElements
@@ -762,6 +811,11 @@ final class Utils {
             continue;
           } else if (currentTarget is Map) {
             if (currentSource is Iterable) {
+              if (!enterActivePair(frame, currentTarget, currentSource)) {
+                stack.removeLast();
+                frame.onResult(currentTarget);
+                continue;
+              }
               final bool copySourceElements =
                   copyMemo != null && currentSource is! List;
               final Map<String, dynamic> sourceMap = <String, dynamic>{
@@ -860,6 +914,11 @@ final class Utils {
 
         if (currentTarget == null || currentTarget is! Map) {
           if (currentTarget is Iterable) {
+            if (!enterActivePair(frame, currentTarget, currentSource)) {
+              stack.removeLast();
+              frame.onResult(currentTarget);
+              continue;
+            }
             final _MapKeyMode sourceMode = _mapKeyMode(currentSource);
             final Map<dynamic, dynamic> mergeTarget = _createDestinationMap(
               sourceMode,
@@ -1019,6 +1078,12 @@ final class Utils {
           continue;
         }
 
+        if (!enterActivePair(frame, currentTarget, currentSource)) {
+          stack.removeLast();
+          frame.onResult(currentTarget);
+          continue;
+        }
+
         final bool targetOverflow = isOverflow(currentTarget);
         final bool sourceOverflow = isOverflow(currentSource);
         final _MapKeyMode targetMode = _mapKeyMode(currentTarget);
@@ -1175,6 +1240,7 @@ final class Utils {
           markConflict(mergeTarget, frame.conflictMax!);
         }
 
+        releaseActivePair(frame);
         stack.removeLast();
         frame.onResult(mergeTarget);
         continue;
@@ -1186,6 +1252,7 @@ final class Utils {
 
       final List<dynamic> targetList = frame.targetList!;
       if (frame.listIndex >= frame.sourceList!.length) {
+        releaseActivePair(frame);
         if (!frame.targetIsSet &&
             frame.options?.parseLists == false &&
             targetList.any((final el) => el is Undefined)) {

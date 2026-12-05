@@ -1250,5 +1250,78 @@ void main() {
       expect(copied['self'], same(copied));
       expect(cyclic['self'], same(cyclic));
     });
+
+    test(
+        'D6 (6b64e77 safety exception): meeting cycles terminate cleanly without mutating inputs while DAG shared refs still merge',
+        () {
+      // Meeting map self-cycles.
+      final c1 = <String, dynamic>{'x': '1'};
+      c1['self'] = c1;
+      final c2 = <String, dynamic>{'y': '2'};
+      c2['self'] = c2;
+
+      final mergedMaps = QS.decode(<String, dynamic>{'a': c1, '[a]': c2});
+      final mergedA = mergedMaps['a'] as Map;
+      expect(mergedA['x'], equals('1'));
+      expect(mergedA['y'], equals('2'));
+      expect(mergedA['self'], isA<Map>());
+      expect(c1.keys.toList(), equals(['x', 'self']));
+      expect(c2.keys.toList(), equals(['y', 'self']));
+
+      // Mutual 2-step cycles meeting.
+      final a1 = <String, dynamic>{'k': '1'};
+      final b1 = <String, dynamic>{'m': '1'};
+      a1['next'] = b1;
+      b1['next'] = a1;
+      final a2 = <String, dynamic>{'k': '2'};
+      final b2 = <String, dynamic>{'m': '2'};
+      a2['next'] = b2;
+      b2['next'] = a2;
+      final mergedMutual = QS.decode(<String, dynamic>{'a': a1, '[a]': a2});
+      expect((mergedMutual['a'] as Map)['k'], equals(['1', '2']));
+      expect(
+          ((mergedMutual['a'] as Map)['next'] as Map)['m'], equals(['1', '2']));
+
+      // Meeting cyclic lists.
+      final l1 = <dynamic>[];
+      l1.add(l1);
+      final l2 = <dynamic>[];
+      l2.add(l2);
+      final mergedLists = QS.decode(<String, dynamic>{'a': l1, '[a]': l2});
+      expect(mergedLists['a'], isA<List>());
+      expect(l1.length, equals(1));
+      expect(l2.length, equals(1));
+
+      // Cross-type cyclic Map + List and List + Map meeting.
+      final mCycle = <String, dynamic>{};
+      mCycle['0'] = mCycle;
+      final lCycle = <dynamic>[];
+      lCycle.add(lCycle);
+      final mapPlusList =
+          QS.decode(<String, dynamic>{'a': mCycle, '[a]': lCycle});
+      expect(mapPlusList['a'], isA<Map>());
+      final listPlusMap =
+          QS.decode(<String, dynamic>{'a': lCycle, '[a]': mCycle});
+      expect(listPlusMap['a'], isA<Map>());
+
+      // Non-cyclic shared-reference DAG diamond merges both branches normally.
+      final shared1 = <String, dynamic>{'x': '1'};
+      final shared2 = <String, dynamic>{'y': '2'};
+      final dag = QS.decode(<String, dynamic>{
+        'a': <String, dynamic>{'p': shared1, 'q': shared1},
+        '[a]': <String, dynamic>{'p': shared2, 'q': shared2},
+      });
+      expect(
+        dag,
+        equals({
+          'a': {
+            'p': {'x': '1', 'y': '2'},
+            'q': {'x': '1', 'y': '2'},
+          },
+        }),
+      );
+      expect(shared1, equals({'x': '1'}));
+      expect(shared2, equals({'y': '2'}));
+    });
   });
 }

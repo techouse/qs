@@ -42,4 +42,7 @@ final class MergeFrame {
   bool targetIsSet = false;
   bool copySourceElements = false;
   BigInt? targetConflictIndex;
+
+  Object? activePairTarget;
+  Object? activePairSource;
 }
