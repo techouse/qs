@@ -1621,12 +1621,20 @@ void main() {
         expect(Utils.merge('left', 'right'), equals(['left', 'right']));
       });
 
-      test('combines scalar and iterable respecting Undefined stripping', () {
-        final result = Utils.merge(
+      test(
+          'combines scalar and list preserving sparse Undefined holes while stripping non-list iterables',
+          () {
+        final listResult = Utils.merge(
           'seed',
           ['tail', const Undefined()],
         );
-        expect(result, equals(['seed', 'tail']));
+        expect(listResult, equals(['seed', 'tail', const Undefined()]));
+
+        final setResult = Utils.merge(
+          'seed',
+          <dynamic>{'tail', const Undefined()},
+        );
+        expect(setResult, equals(['seed', 'tail']));
       });
 
       test('wraps custom iterables in a list when merging scalar sources', () {

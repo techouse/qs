@@ -1277,14 +1277,16 @@ final class Utils {
             if (currentSource is Iterable) {
               final bool copySourceElements =
                   copyMemo != null && currentSource is! List;
-              final List<dynamic> merged = <dynamic>[
-                currentTarget,
-                for (final dynamic item in currentSource)
-                  if (item is! Undefined)
-                    copySourceElements
-                        ? copyInputValue(item, copyMemo, copiedContainers)
-                        : item,
-              ];
+              final List<dynamic> merged = currentSource is List
+                  ? <dynamic>[currentTarget, ...currentSource]
+                  : <dynamic>[
+                      currentTarget,
+                      for (final dynamic item in currentSource)
+                        if (item is! Undefined)
+                          copySourceElements
+                              ? copyInputValue(item, copyMemo, copiedContainers)
+                              : item,
+                    ];
               stack.removeLast();
               frame.onResult(_enforceListLimit(merged, frame.options));
               continue;
@@ -2317,7 +2319,7 @@ final class Utils {
       if (throwOnLimitExceeded) {
         throwListLimitExceeded(listLimit);
       }
-      final Map<String, dynamic> overflow = createIndexMap(result);
+      final Map<String, dynamic> overflow = _createDefinedIndexMap(result);
       return markOverflow(overflow, result.length - 1);
     }
 
