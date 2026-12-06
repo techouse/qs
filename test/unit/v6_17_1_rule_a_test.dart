@@ -1925,6 +1925,30 @@ void main() {
         expect(entries21.length, equals(1));
         expect(entries21.single.value, equals(['fromTarget', 'fromSource']));
       }
+
+      // 5. Deeply nested suspended frames sharing one pure-identity target stay O(n)
+      // for both non-numeric and numeric String keys.
+      for (final bool numeric in [false, true]) {
+        const int depth = 2000;
+        final sharedPure = Map<String, dynamic>.identity();
+        final keys = List<String>.generate(
+          depth,
+          (final int i) => numeric ? '$i' : 'k$i',
+        );
+        dynamic nestedSrc = <String, dynamic>{'end': 'value'};
+        for (final String key in keys.reversed) {
+          sharedPure[key] = sharedPure;
+          nestedSrc = <String, dynamic>{key: nestedSrc};
+        }
+        final sharedOut = QS.decode(<String, dynamic>{
+          'a': sharedPure,
+          '[a]': nestedSrc,
+        })['a'] as Map<dynamic, dynamic>;
+        expect(sharedOut.length, equals(depth + 1));
+        expect(sharedOut['end'], equals('value'));
+        expect(identical(sharedOut[keys.first], sharedOut), isTrue);
+        expect(identical(sharedOut[keys.last], sharedOut), isTrue);
+      }
     });
 
     test(

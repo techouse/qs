@@ -24,6 +24,7 @@ final class MergeFrame {
 
   Map<dynamic, dynamic>? mergeTarget;
   Map<dynamic, dynamic>? sourceMap;
+  Map<dynamic, dynamic>? lastCheckedSourceMap;
   List<dynamic>? sourceKeys;
   List<int>? sourceListIndices;
   int sourceKeyIndex = 0;
