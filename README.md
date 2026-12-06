@@ -1341,6 +1341,8 @@ expect(
 - **Structured-input cyclic merge safety**: Decoding pre-parsed `Map` inputs iteratively copies caller-owned `Map`/`List` containers without mutation and includes an active-pair cycle guard (derived from upstream `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping infinitely.
 - **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true`; `a.[b]` skips the degenerate dot before `[`; and scalar-first `a=s&a[1]=x` strips sparse `Undefined` holes before enforcing `listLimit`.
 - **Custom map key-equality fallback**: Standard maps, verified `Map.identity()` / `HashMap.identity()` types, and any map (including `SplayTreeMap` or custom `LinkedHashMap`) containing `==`-colliding keys are preserved through copy, merge, and compact; non-colliding opaque custom `Map` implementations whose custom `equals`/`hashCode`/`compare` closures cannot be introspected in Dart normalize to insertion-ordered `LinkedHashMap`.
+- **`dart2js` JS-string identity in `Map.identity()`**: On the Dart VM, `Map.identity()` keeps distinct `String` object instances with equal text separate (for example, an explicit string key colliding with a generated overflow key across consecutive shifts); under `dart2js`, JavaScript strings are primitives compared by value, so equal-text `String` keys merge by value.
+- **Latin-1 `Format.rfc1738` parentheses**: When encoding with `charset: latin1` and `format: Format.rfc1738`, `Utils.escape` leaves `(` and `)` unescaped (for example `{'a': '()'}` encodes as `a=()`, whereas Node `qs` emits `a=%28%29` under `iso-8859-1` + `RFC1738`).
 
 ---
 

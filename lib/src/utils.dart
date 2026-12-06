@@ -448,6 +448,41 @@ final class Utils {
     }
   }
 
+  /// Copies the top-level structured input map without aliasing [input] into
+  /// [memo] or [copiedContainers] (matching Node `qs`'s `copyInput`), so a
+  /// self-referential top-level map (`input['a'] = input`) produces a separate
+  /// copied container for `tempObj['a']` and never invalidates outer iteration.
+  @internal
+  static Map<String, dynamic> copyTopLevelInput(
+    final Map<String, dynamic> input,
+    final Map<Object, Object> memo,
+    final Set<Object> copiedContainers,
+  ) {
+    final Map<String, dynamic> result = <String, dynamic>{};
+    for (final MapEntry<String, dynamic> entry in input.entries) {
+      result[entry.key] = copyInputValue(entry.value, memo, copiedContainers);
+    }
+    return result;
+  }
+
+  static dynamic _resolveReplacement(
+    final dynamic value,
+    final Map<Object, Object>? replacements,
+  ) {
+    if (replacements == null || replacements.isEmpty || value is! Object) {
+      return value;
+    }
+    Object cur = value;
+    Object? next = replacements[cur];
+    if (next == null) return cur;
+    while (next != null) {
+      cur = next;
+      next = replacements[cur];
+    }
+    replacements[value] = cur;
+    return cur;
+  }
+
   /// Iteratively copies structured input containers (`Map` and `List`),
   /// preserving shared references, cycles, overflow/conflict metadata, and
   /// key-equality semantics while leaving `Set`, generic non-`List` `Iterable`,
@@ -675,6 +710,7 @@ final class Utils {
     final Map<Object, Object>? copyMemo,
     final bool trackCycles = false,
     final Set<Object>? copiedContainers,
+    final Map<Object, Object>? widenedReplacements,
   ]) {
     late dynamic result;
     // Named post-v6.17.1 safety exception (upstream 6b64e77 / Decision D6):
@@ -733,8 +769,10 @@ final class Utils {
       final MergeFrame frame = stack.last;
 
       if (frame.phase == MergePhase.start) {
-        final dynamic currentTarget = frame.target;
-        final dynamic currentSource = frame.source;
+        final dynamic currentTarget =
+            _resolveReplacement(frame.target, widenedReplacements);
+        final dynamic currentSource =
+            _resolveReplacement(frame.source, widenedReplacements);
 
         if (_isFalsyMergeSource(currentSource)) {
           stack.removeLast();
@@ -763,14 +801,13 @@ final class Utils {
                   : canReuseList
                       ? currentTarget
                       : List<dynamic>.of(currentTarget);
-              final List<dynamic> sourceList = canReuseList
-                  ? List<dynamic>.of(currentSource, growable: false)
-                  : currentSource is List
-                      ? currentSource
-                      : currentSource.toList(growable: false);
+              final List<dynamic> sourceList = currentSource is List
+                  ? currentSource
+                  : currentSource.toList(growable: false);
 
               frame.targetList = targetList;
               frame.sourceList = sourceList;
+              frame.sourceListLength = sourceList.length;
               frame.targetIsSet = currentTarget is Set;
               frame.copySourceElements =
                   copyMemo != null && currentSource is! List;
@@ -984,13 +1021,17 @@ final class Utils {
                   _buildPreExistingUniqueStringKeys(mergeTarget);
             }
             frame.mergeTarget = mergeTarget;
-            frame.mapIterator = currentSource.entries.iterator;
+            frame.sourceMap = currentSource;
+            frame.sourceKeys = currentSource.keys.toList(growable: false);
+            frame.sourceKeyIndex = 0;
             frame.phase = MergePhase.mapIter;
             continue;
           }
 
           if (isOverflow(currentSource)) {
             final BigInt sourceMax = _getOverflowIndex(currentSource);
+            final BigInt shift =
+                currentTarget is Undefined ? BigInt.zero : BigInt.one;
             final _MapKeyMode mode = _mapKeyMode(currentSource);
             final bool isPureIdentity = mode == _MapKeyMode.pureIdentity;
             final bool sourceWasPureIdentity =
@@ -1014,7 +1055,7 @@ final class Utils {
             final List<MapEntry<dynamic, dynamic>> entries =
                 currentSource.entries.toList(growable: false);
             final Set<String> explicitStringKeys = HashSet<String>();
-            if (currentTarget != null) {
+            if (currentTarget is! Undefined) {
               explicitStringKeys.add('0');
             }
             final List<(BigInt, int)> shiftable = <(BigInt, int)>[];
@@ -1051,11 +1092,11 @@ final class Utils {
             final Map<int, String> destKeyByEntryPos = <int, String>{};
             Set<BigInt>? resultGeneratedIndices;
             Set<String>? resultGeneratedKeyRefs;
-            BigInt resultMax = sourceMax + BigInt.one;
+            BigInt resultMax = sourceMax + shift;
             BigInt? lastAssignedDest;
 
             for (final (BigInt oldIdx, int entryPos) in shiftable) {
-              final BigInt base = oldIdx + BigInt.one;
+              final BigInt base = oldIdx + shift;
               BigInt dest;
               if (lastAssignedDest != null) {
                 final BigInt minNext = lastAssignedDest + BigInt.one;
@@ -1082,7 +1123,7 @@ final class Utils {
               }
             }
 
-            if (currentTarget != null) {
+            if (currentTarget is! Undefined) {
               resultMap['0'] = currentTarget;
             }
             for (int entryPos = 0; entryPos < entries.length; entryPos++) {
@@ -1105,7 +1146,7 @@ final class Utils {
 
           stack.removeLast();
           final List<dynamic> combined = <dynamic>[
-            if (currentTarget != null) currentTarget,
+            if (currentTarget is! Undefined) currentTarget,
             currentSource,
           ];
           frame.onResult(_enforceListLimit(combined, frame.options));
@@ -1126,8 +1167,9 @@ final class Utils {
             _combineKeyModes(targetMode, sourceMode);
         final bool stringKeyed = currentTarget is Map<String, dynamic> &&
             currentSource is Map<String, dynamic>;
-        final bool canReuseMap = copiedContainers != null &&
-            copiedContainers.contains(currentTarget) &&
+        final bool targetIsCopied = copiedContainers != null &&
+            copiedContainers.contains(currentTarget);
+        final bool canReuseMap = targetIsCopied &&
             targetMode == combinedMode &&
             (currentTarget is! Map<String, dynamic> ||
                 currentSource is Map<String, dynamic> ||
@@ -1142,6 +1184,17 @@ final class Utils {
           for (final MapEntry<dynamic, dynamic> entry
               in currentTarget.entries) {
             mergeTarget[entry.key] = entry.value;
+          }
+          if (targetIsCopied) {
+            copiedContainers.add(mergeTarget);
+            if (widenedReplacements != null) {
+              widenedReplacements[currentTarget] = mergeTarget;
+            }
+            if (frame.activePairTarget != null &&
+                identical(frame.activePairTarget, currentTarget)) {
+              releaseActivePair(frame);
+              enterActivePair(frame, mergeTarget, currentSource);
+            }
           }
         }
 
@@ -1185,18 +1238,25 @@ final class Utils {
         }
 
         frame.mergeTarget = mergeTarget;
-        frame.mapIterator = canReuseMap
-            ? currentSource.entries.toList(growable: false).iterator
-            : currentSource.entries.iterator;
+        frame.sourceMap = currentSource;
+        frame.sourceKeys = currentSource.keys.toList(growable: false);
+        frame.sourceKeyIndex = 0;
         frame.phase = MergePhase.mapIter;
         continue;
       }
 
       if (frame.phase == MergePhase.mapIter) {
-        if (frame.mapIterator!.moveNext()) {
-          final MapEntry<dynamic, dynamic> entry = frame.mapIterator!.current;
-          final dynamic rawKey = entry.key;
-          final Map<dynamic, dynamic> mergeTarget = frame.mergeTarget!;
+        final Map<dynamic, dynamic> mergeTarget =
+            _resolveReplacement(frame.mergeTarget!, widenedReplacements)
+                as Map<dynamic, dynamic>;
+        frame.mergeTarget = mergeTarget;
+        if (frame.sourceKeyIndex < frame.sourceKeys!.length) {
+          final dynamic rawKey = frame.sourceKeys![frame.sourceKeyIndex++];
+          final Map<dynamic, dynamic> liveSource =
+              _resolveReplacement(frame.sourceMap!, widenedReplacements)
+                  as Map<dynamic, dynamic>;
+          final dynamic entryValue =
+              _resolveReplacement(liveSource[rawKey], widenedReplacements);
           dynamic targetKey = rawKey;
 
           if (rawKey is String &&
@@ -1260,21 +1320,26 @@ final class Utils {
             stack.add(
               MergeFrame(
                 target: childTarget,
-                source: entry.value,
+                source: entryValue,
                 options: frame.options,
                 onResult: (final dynamic value) {
-                  mergeTarget[targetKey] = value;
+                  final Map<dynamic, dynamic> activeTarget =
+                      _resolveReplacement(
+                    frame.mergeTarget!,
+                    widenedReplacements,
+                  ) as Map<dynamic, dynamic>;
+                  frame.mergeTarget = activeTarget;
+                  activeTarget[targetKey] = value;
                 },
               ),
             );
             continue;
           }
 
-          mergeTarget[targetKey] = entry.value;
+          mergeTarget[targetKey] = entryValue;
           continue;
         }
 
-        final Map<dynamic, dynamic> mergeTarget = frame.mergeTarget!;
         if (frame.overflowMax != null) {
           markOverflowBigInt(
             mergeTarget,
@@ -1298,7 +1363,7 @@ final class Utils {
       }
 
       final List<dynamic> targetList = frame.targetList!;
-      if (frame.listIndex >= frame.sourceList!.length) {
+      if (frame.listIndex >= frame.sourceListLength) {
         releaseActivePair(frame);
         if (!frame.targetIsSet &&
             frame.options?.parseLists == false &&
@@ -1335,7 +1400,8 @@ final class Utils {
       }
 
       final int idx = frame.listIndex++;
-      final dynamic rawItem = frame.sourceList![idx];
+      final dynamic rawItem =
+          _resolveReplacement(frame.sourceList![idx], widenedReplacements);
       if (rawItem is Undefined) {
         continue;
       }
@@ -1736,7 +1802,12 @@ final class Utils {
   ///   when calling with shared objects because this mutates them.
   ///
   /// Returns the same `root` instance for chaining.
-  static Map<String, dynamic> compact(final Map<String, dynamic> root) {
+  static Map<String, dynamic> compact(
+    final Map<String, dynamic> root, [
+    final Map<Object, Object>? widenedReplacements,
+  ]) {
+    final bool hasReplacements =
+        widenedReplacements != null && widenedReplacements.isNotEmpty;
     final List<Object> stack = [root];
 
     // Identity-based visited set: ensures each concrete object is processed once
@@ -1755,7 +1826,15 @@ final class Utils {
             trackGenerated ? _getOverflowIndex(node).toString().length : 0;
 
         for (final dynamic key in List<dynamic>.of(node.keys)) {
-          final value = node[key];
+          dynamic value = node[key];
+          if (hasReplacements) {
+            final dynamic resolved =
+                _resolveReplacement(value, widenedReplacements);
+            if (!identical(resolved, value)) {
+              node[key] = resolved;
+              value = resolved;
+            }
+          }
           switch (value) {
             case Undefined():
               node.remove(key);
@@ -1800,7 +1879,15 @@ final class Utils {
         }
       } else if (node is List) {
         for (int i = node.length - 1; i >= 0; i--) {
-          final v = node[i];
+          dynamic v = node[i];
+          if (hasReplacements) {
+            final dynamic resolved =
+                _resolveReplacement(v, widenedReplacements);
+            if (!identical(resolved, v)) {
+              node[i] = resolved;
+              v = resolved;
+            }
+          }
           switch (v) {
             case Undefined():
               node.removeAt(i);

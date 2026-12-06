@@ -1479,6 +1479,190 @@ void main() {
       );
       expect(selfMap, equals({'k': '1'}));
     });
+
+    test('aliased map/list merges, live source reads, and key-policy widening',
+        () {
+      // 1. Self-referential top-level input must not invalidate outer iteration.
+      final topSelf = <String, dynamic>{};
+      topSelf['a'] = topSelf;
+      topSelf['a[x]'] = 'y';
+      final outTopSelf = QS.decode(topSelf);
+      expect(outTopSelf.keys.toList(), equals(['a']));
+      final topA = outTopSelf['a'] as Map<dynamic, dynamic>;
+      expect(topA['x'], equals('y'));
+      expect(topA['a[x]'], equals('y'));
+      expect(identical(topA['a'], topA), isTrue);
+      expect(topSelf.containsKey('x'), isFalse);
+
+      // 2. Acyclic aliased map merge must not throw ConcurrentModificationError.
+      final sharedNested = <String, dynamic>{
+        'x': <String, dynamic>{'added': 'v'},
+      };
+      final outNested = QS.decode(<String, dynamic>{
+        'a[x]': sharedNested,
+        '[a]': sharedNested,
+      });
+      expect(
+        outNested,
+        equals({
+          'a': {
+            'x': {
+              'x': {'added': 'v'},
+              'added': 'v',
+            },
+          },
+        }),
+      );
+      expect(
+        sharedNested,
+        equals({
+          'x': {'added': 'v'},
+        }),
+      );
+
+      // 3. Aliased map merge reads live updates to later source entries (matching Node).
+      final liveShared = <String, dynamic>{
+        'first': <String, dynamic>{'second': 'mutated'},
+        'second': 'old',
+      };
+      final outLive = QS.decode(<String, dynamic>{
+        'a[first]': liveShared,
+        '[a]': liveShared,
+      });
+      expect(
+        outLive,
+        equals({
+          'a': {
+            'first': {
+              'first': {'second': 'mutated'},
+              'second': ['old', 'mutated'],
+            },
+            'second': ['old', 'mutated'],
+          },
+        }),
+      );
+      expect(liveShared['second'], equals('old'));
+
+      // 4. Aliased source list growth does not visit newly appended elements.
+      final sharedList = <dynamic>[
+        <dynamic>['v'],
+      ];
+      final outList = QS.decode(<String, dynamic>{
+        'a[0]': sharedList,
+        '[a]': sharedList,
+      });
+      expect(
+        outList,
+        equals({
+          'a': [
+            [
+              ['v'],
+              'v',
+            ],
+          ],
+        }),
+      );
+      expect(
+        sharedList,
+        equals([
+          ['v'],
+        ]),
+      );
+
+      // 5. Widening a copied map's key policy preserves aliases and self-cycles.
+      final wideningShared = <String, dynamic>{'k': '1'};
+      wideningShared['self'] = wideningShared;
+      final markerKey = Object();
+      final right = Map<Object, dynamic>.identity()..[markerKey] = 'z';
+      final outWidened = QS.decode(<String, dynamic>{
+        'a': wideningShared,
+        'b': wideningShared,
+        '[a]': right,
+      });
+      final widenedA = outWidened['a'] as Map<dynamic, dynamic>;
+      final widenedB = outWidened['b'] as Map<dynamic, dynamic>;
+      expect(identical(widenedA, widenedB), isTrue);
+      expect(identical(widenedA, widenedA['self']), isTrue);
+      expect(widenedA['k'], equals('1'));
+      expect(widenedA[markerKey], equals('z'));
+      expect(wideningShared.containsKey(markerKey), isFalse);
+
+      // Chained widening (standard -> hybrid -> pureIdentity) also preserves aliases.
+      final chainShared = <String, dynamic>{'k': '1'};
+      chainShared['self'] = chainShared;
+      final objKey = Object();
+      final hybridRight = Map<Object, dynamic>.identity()..[objKey] = 'h';
+      final pureRight = Map<String, dynamic>.identity()..['p'] = 'id';
+      final outChained = QS.decode(<String, dynamic>{
+        'a': chainShared,
+        'b': chainShared,
+        '[a]': hybridRight,
+        '[b]': pureRight,
+      });
+      final chainedA = outChained['a'] as Map<dynamic, dynamic>;
+      expect(identical(chainedA, outChained['b']), isTrue);
+      expect(identical(chainedA, chainedA['self']), isTrue);
+      expect(chainedA[objKey], equals('h'));
+      expect(chainedA['p'], equals('id'));
+    });
+
+    test(
+        'scalar-first map merges preserve explicit null and enforce strict listLimit',
+        () {
+      expect(
+        QS.decode(
+          'a&a[20]=b',
+          const DecodeOptions(strictNullHandling: true),
+        ),
+        equals({
+          'a': {'0': null, '21': 'b'},
+        }),
+      );
+      expect(
+        QS.decode(
+          'a&a[9007199254740991]=x',
+          const DecodeOptions(strictNullHandling: true),
+        ),
+        equals({
+          'a': {'0': null, '9007199254740992': 'x'},
+        }),
+      );
+      expect(
+        QS.decode(
+          'a&a[b]=x',
+          const DecodeOptions(strictNullHandling: true),
+        ),
+        equals({
+          'a': [
+            null,
+            {'b': 'x'},
+          ],
+        }),
+      );
+      expect(
+        QS.decode(
+          'a&a[b]=x',
+          const DecodeOptions(strictNullHandling: true, listLimit: 1),
+        ),
+        equals({
+          'a': {
+            '0': null,
+            '1': {'b': 'x'},
+          },
+        }),
+      );
+      expect(
+        () => QS.decode(
+          'a&a[b]=x',
+          const DecodeOptions(
+            strictNullHandling: true,
+            listLimit: 1,
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsA(isA<RangeError>()),
+      );
+    });
   });
 }
 
