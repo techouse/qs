@@ -29,10 +29,8 @@ final class MergeFrame {
   int sourceKeyIndex = 0;
 
   bool sourceIsPureIdentity = false;
-  bool sourceIsOverflow = false;
-  Set<BigInt>? sourceGeneratedIndices;
-  Set<String>? sourceGeneratedKeyRefs;
-  int sourceMaxDigits = 0;
+  bool hasPendingWriteKey = false;
+  dynamic pendingWriteKey;
   Map<String, String?>? preExistingUniqueStringKeys;
 
   List<dynamic>? targetList;
