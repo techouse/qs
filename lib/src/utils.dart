@@ -764,6 +764,54 @@ final class Utils {
     // avoiding O(depth) stack scans during map widening on deep graphs.
     final Map<Object, List<MergeFrame>>? framesByActiveObj =
         trackCycles ? Map<Object, List<MergeFrame>>.identity() : null;
+    // Per-merge cache of immutable unique-String-key snapshots for unmodified
+    // pure-identity maps, invalidated on any write/widening to that map so
+    // deeply nested frames sharing one target stay O(n) in time and memory.
+    final Map<Map<dynamic, dynamic>, Map<String, String?>>
+        uniqueStringKeyCache =
+        Map<Map<dynamic, dynamic>, Map<String, String?>>.identity();
+
+    bool isNumericStartingString(final dynamic key) {
+      if (key is! String || key.isEmpty) return false;
+      final int cu = key.codeUnitAt(0);
+      return cu >= 0x30 && cu <= 0x39;
+    }
+
+    Map<String, String?> buildUniqueNumericStringKeys(
+      final Map<dynamic, dynamic> map,
+    ) {
+      final Map<String, String?> unique = <String, String?>{};
+      for (final dynamic key in map.keys) {
+        if (isNumericStartingString(key)) {
+          final String strKey = key as String;
+          if (unique.containsKey(strKey)) {
+            unique[strKey] = null;
+          } else {
+            unique[strKey] = strKey;
+          }
+        }
+      }
+      return unique;
+    }
+
+    Map<String, String?> getUniqueStringKeys(final Map<dynamic, dynamic> map) =>
+        uniqueStringKeyCache[map] ??= buildUniqueNumericStringKeys(map);
+
+    void invalidateUniqueStringKeys(
+      final Map<dynamic, dynamic> map, [
+      final dynamic key,
+    ]) {
+      if (key == null || isNumericStartingString(key)) {
+        uniqueStringKeyCache.remove(map);
+      }
+    }
+
+    bool hasNumericStringKey(final List<dynamic> keys) {
+      for (final dynamic k in keys) {
+        if (isNumericStartingString(k)) return true;
+      }
+      return false;
+    }
 
     void indexActiveFrame(final Object obj, final MergeFrame frame) {
       final List<MergeFrame> bucket =
@@ -846,6 +894,7 @@ final class Utils {
       final Map<dynamic, dynamic> oldMap,
       final Map<dynamic, dynamic> newMap,
     ) {
+      invalidateUniqueStringKeys(oldMap);
       if (framesByActiveObj == null || identical(oldMap, newMap)) return;
       final List<MergeFrame>? affected = framesByActiveObj.remove(oldMap);
       if (affected == null || affected.isEmpty) return;
@@ -1042,13 +1091,6 @@ final class Utils {
                   }
                   _copyMapMetadata(currentTarget, mergeTarget);
                 }
-                final bool destIsPureIdentity =
-                    targetMode == _MapKeyMode.pureIdentity;
-                frame.sourceIsPureIdentity = false;
-                if (destIsPureIdentity) {
-                  frame.preExistingUniqueStringKeys =
-                      _buildPreExistingUniqueStringKeys(mergeTarget);
-                }
                 final List<int> definedIndices = <int>[];
                 final List<String> definedKeys = <String>[];
                 for (int i = 0; i < currentSource.length; i++) {
@@ -1057,8 +1099,16 @@ final class Utils {
                     definedKeys.add(i.toString());
                   }
                 }
+                final bool destIsPureIdentity =
+                    targetMode == _MapKeyMode.pureIdentity;
+                frame.sourceIsPureIdentity = false;
+                if (destIsPureIdentity && definedKeys.isNotEmpty) {
+                  frame.preExistingUniqueStringKeys =
+                      getUniqueStringKeys(mergeTarget);
+                }
                 frame.mergeTarget = mergeTarget;
                 frame.sourceMap = null;
+                frame.lastCheckedSourceMap = null;
                 frame.sourceList = currentSource;
                 frame.sourceListIndices = definedIndices;
                 frame.sourceKeys = definedKeys;
@@ -1084,6 +1134,7 @@ final class Utils {
                 _getOverflowIndex(currentTarget),
               );
               currentTarget[newKeyStr] = currentSource;
+              invalidateUniqueStringKeys(currentTarget);
               _setOverflowIndex(currentTarget, newIndex);
               _recordOverflowGenerated(currentTarget, newIndex, newKeyStr);
               stack.removeLast();
@@ -1102,6 +1153,7 @@ final class Utils {
                 throwListLimitExceeded(frame.options!.listLimit);
               }
               currentTarget[nextKeyStr] = currentSource;
+              invalidateUniqueStringKeys(currentTarget);
               markConflict(currentTarget, nextConflict);
               stack.removeLast();
               frame.onResult(currentTarget);
@@ -1130,6 +1182,7 @@ final class Utils {
             if (copiedContainers != null &&
                 copiedContainers.contains(currentTarget)) {
               currentTarget[key] = true;
+              invalidateUniqueStringKeys(currentTarget, key);
               stack.removeLast();
               frame.onResult(currentTarget);
               continue;
@@ -1194,15 +1247,19 @@ final class Utils {
             if (currentTarget is List && isConflict(currentTarget)) {
               markConflict(mergeTarget, BigInt.from(currentTarget.length - 1));
             }
+            final List<dynamic> snapshotKeys =
+                currentSource.keys.toList(growable: false);
             frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
             if (_isPureIdentityMap(mergeTarget) &&
-                !frame.sourceIsPureIdentity) {
+                !frame.sourceIsPureIdentity &&
+                hasNumericStringKey(snapshotKeys)) {
               frame.preExistingUniqueStringKeys =
-                  _buildPreExistingUniqueStringKeys(mergeTarget);
+                  getUniqueStringKeys(mergeTarget);
             }
             frame.mergeTarget = mergeTarget;
             frame.sourceMap = currentSource;
-            frame.sourceKeys = currentSource.keys.toList(growable: false);
+            frame.lastCheckedSourceMap = currentSource;
+            frame.sourceKeys = snapshotKeys;
             frame.sourceKeyIndex = 0;
             frame.phase = MergePhase.mapIter;
             continue;
@@ -1391,15 +1448,19 @@ final class Utils {
           }
         }
 
+        final List<dynamic> snapshotKeys =
+            currentSource.keys.toList(growable: false);
         frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
-        if (destIsPureIdentity && !frame.sourceIsPureIdentity) {
-          frame.preExistingUniqueStringKeys =
-              _buildPreExistingUniqueStringKeys(mergeTarget);
+        if (destIsPureIdentity &&
+            !frame.sourceIsPureIdentity &&
+            hasNumericStringKey(snapshotKeys)) {
+          frame.preExistingUniqueStringKeys = getUniqueStringKeys(mergeTarget);
         }
 
         frame.mergeTarget = mergeTarget;
         frame.sourceMap = currentSource;
-        frame.sourceKeys = currentSource.keys.toList(growable: false);
+        frame.lastCheckedSourceMap = currentSource;
+        frame.sourceKeys = snapshotKeys;
         frame.sourceKeyIndex = 0;
         frame.phase = MergePhase.mapIter;
         continue;
@@ -1419,7 +1480,9 @@ final class Utils {
         if (liveSourceIsPure) {
           frame.sourceIsPureIdentity = true;
         }
-        if (liveSourceMap != null) {
+        if (liveSourceMap != null &&
+            !identical(liveSourceMap, frame.lastCheckedSourceMap)) {
+          frame.lastCheckedSourceMap = liveSourceMap;
           final _MapKeyMode liveTargetMode = _mapKeyMode(mergeTarget);
           final _MapKeyMode liveSourceMode = _mapKeyMode(liveSourceMap);
           final _MapKeyMode combinedLiveMode =
@@ -1519,6 +1582,7 @@ final class Utils {
                   ) as Map<dynamic, dynamic>;
                   frame.mergeTarget = activeTarget;
                   activeTarget[writeKey] = value;
+                  invalidateUniqueStringKeys(activeTarget, writeKey);
                   final Map<dynamic, dynamic>? activeSource =
                       frame.sourceMap != null
                           ? _resolveReplacement(
@@ -1539,6 +1603,7 @@ final class Utils {
           }
 
           mergeTarget[targetKey] = entryValue;
+          invalidateUniqueStringKeys(mergeTarget, targetKey);
           _applyPostKeyMetadata(
             mergeTarget,
             liveSourceMap,
