@@ -32,7 +32,7 @@ final class MergeFrame {
   bool sourceIsPureIdentity = false;
   bool hasPendingWriteKey = false;
   dynamic pendingWriteKey;
-  Map<String, String?>? preExistingUniqueStringKeys;
+  Map<String, String>? preExistingUniqueStringKeys;
 
   List<dynamic>? targetList;
   List<dynamic>? sourceList;
