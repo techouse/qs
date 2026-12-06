@@ -1697,6 +1697,134 @@ void main() {
     });
 
     test(
+        'deferred overflow promotion, pre-widening key snapshot, writeback key, and live source provenance',
+        () {
+      // 1. Plain target with self-cycle at '20' merged with 'a[20]=tail' must not
+      // pre-mark target as overflow before merging the colliding entry (matches Node).
+      final self20 = <String, dynamic>{};
+      self20['20'] = self20;
+      final outSelf20 = QS.decode(<String, dynamic>{
+        'a': self20,
+        'a[20]': 'tail',
+      });
+      final aSelf20 = outSelf20['a'] as Map<dynamic, dynamic>;
+      expect(aSelf20.keys.toList(), equals(['20']));
+      final slot20 = aSelf20['20'] as List<dynamic>;
+      expect(slot20.length, equals(2));
+      expect(identical(slot20[0], aSelf20), isTrue);
+      expect(slot20[1], equals('tail'));
+      expect(Utils.isOverflow(aSelf20), isTrue);
+
+      // 2a. Pre-widening key snapshot keeps generated 9007199254740992 slot merged with
+      // later non-identity key without splitting into 3 entries on VM.
+      final genTarget = QS.decode('a[9007199254740991]=cap&a=generated')['a']
+          as Map<String, dynamic>;
+      genTarget['w'] = genTarget;
+      final expKey = String.fromCharCodes('9007199254740992'.codeUnits);
+      final laterKey = String.fromCharCodes('9007199254740992'.codeUnits);
+      final rhsPure = Map<String, dynamic>.identity()..[expKey] = 'explicit';
+      final srcWithWiden = <String, dynamic>{
+        'w': rhsPure,
+        laterKey: 'later',
+      };
+      final outGenSplit = QS.decode(<String, dynamic>{
+        'a': genTarget,
+        '[a]': srcWithWiden,
+      });
+      final aGenSplit = outGenSplit['a'] as Map<dynamic, dynamic>;
+      final matchingEntries = aGenSplit.entries
+          .where((final e) => e.key == '9007199254740992')
+          .toList();
+      if (!identical(expKey, laterKey)) {
+        // Dart VM: distinct String objects produce exactly 2 entries ([generated, later] and explicit).
+        expect(matchingEntries.length, equals(2));
+        expect(
+          matchingEntries.map((final e) => e.value).toList(),
+          unorderedEquals([
+            ['generated', 'later'],
+            'explicit',
+          ]),
+        );
+      } else {
+        // dart2js: JS strings share primitive identity.
+        expect(matchingEntries.length, equals(1));
+      }
+
+      // 2b. Map+List merge with child widening to pure identity merges canonical key '1'
+      // into the pre-existing slot instead of creating a 3rd entry on VM.
+      final kOrig1 = String.fromCharCodes('1'.codeUnits);
+      final kExp1 = String.fromCharCodes('1'.codeUnits);
+      final mapListTarget = <String, dynamic>{kOrig1: 'left'};
+      mapListTarget['0'] = mapListTarget;
+      final listSrcWiden = <dynamic>[
+        Map<String, dynamic>.identity()..[kExp1] = 'explicit',
+        'later',
+      ];
+      final outMapListWiden = QS.decode(<String, dynamic>{
+        'a': mapListTarget,
+        '[a]': listSrcWiden,
+      });
+      final aMapListWiden = outMapListWiden['a'] as Map<dynamic, dynamic>;
+      final ones =
+          aMapListWiden.entries.where((final e) => e.key == '1').toList();
+      if (!identical(kOrig1, kExp1)) {
+        expect(ones.length, equals(2));
+        expect(
+          ones.map((final e) => e.value).toList(),
+          unorderedEquals([
+            ['left', 'later'],
+            'explicit',
+          ]),
+        );
+      } else {
+        expect(ones.length, equals(1));
+      }
+
+      // 3. Suspended child writeback keeps original stored key ref on pure-identity widening.
+      final sk1 = String.fromCharCodes('self'.codeUnits);
+      final sk2 = String.fromCharCodes('self'.codeUnits);
+      final wbTarget = <String, dynamic>{};
+      wbTarget[sk1] = wbTarget;
+      final wbChildRhs = Map<String, dynamic>.identity()..[sk2] = 'retained';
+      final outWb = QS.decode(<String, dynamic>{
+        'a': wbTarget,
+        '[a]': <String, dynamic>{sk2: wbChildRhs},
+      });
+      final aWb = outWb['a'] as Map<dynamic, dynamic>;
+      if (!identical(sk1, sk2)) {
+        expect(aWb.length, equals(2));
+        expect(identical(aWb[sk1], aWb), isTrue);
+        expect(aWb[sk2], equals('retained'));
+      } else {
+        expect(aWb.length, equals(1));
+      }
+
+      // 4. Live source reads carry generated overflow provenance updated by a child merge.
+      final capOv = QS.decode('a[9007199254740991]=cap&a=generated')['a']
+          as Map<String, dynamic>;
+      final liveProvSrc = Utils.markOverflow(
+        <String, dynamic>{
+          'first': capOv,
+          '9007199254740992': 'old',
+        },
+        21,
+      );
+      final liveProvTarget = Utils.markOverflow(
+        <String, dynamic>{'first': liveProvSrc},
+        21,
+      );
+      final outLiveProv = QS.decode(<String, dynamic>{
+        'a': liveProvTarget,
+        '[a]': liveProvSrc,
+      });
+      final liveProvA = outLiveProv['a'] as Map<dynamic, dynamic>;
+      expect(liveProvA['9007199254740992'], equals(['old', 'generated']));
+      final shifted = Utils.merge('s', liveProvA) as Map<dynamic, dynamic>;
+      expect(shifted['0'], equals('s'));
+      expect(shifted['9007199254740993'], equals(['old', 'generated']));
+    });
+
+    test(
         'scalar-first map merges preserve explicit null and enforce strict listLimit',
         () {
       expect(
