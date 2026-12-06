@@ -1607,6 +1607,96 @@ void main() {
     });
 
     test(
+        'top-level identity maps, active-cycle widening, live overflow metadata, and map+list live reads',
+        () {
+      // 1. Top-level identity map with equal-text distinct keys retains all entries on VM.
+      final k1 = String.fromCharCodes('a[leaf]'.codeUnits);
+      final k2 = String.fromCharCodes('a[leaf]'.codeUnits);
+      final idInput = Map<String, dynamic>.identity()
+        ..[k1] = 'one'
+        ..[k2] = 'two';
+      final idOut = QS.decode(idInput);
+      if (idInput.length == 2) {
+        expect(
+          idOut,
+          equals({
+            'a': {
+              'leaf': ['one', 'two'],
+            },
+          }),
+        );
+      } else {
+        // Under dart2js, JS strings share primitive identity so idInput has 1 entry.
+        expect(
+          idOut,
+          equals({
+            'a': {'leaf': 'two'},
+          }),
+        );
+      }
+
+      // 2. Widening inside an active meeting cycle migrates ancestor active pairs too.
+      final tCycle = <String, dynamic>{'v': 'left'};
+      tCycle['w'] = tCycle;
+      tCycle['self'] = tCycle;
+      final marker = Object();
+      final sCycle = <String, dynamic>{
+        'w': Map<Object, dynamic>.identity()..[marker] = 'z',
+        'v': 'right',
+      };
+      sCycle['self'] = sCycle;
+      final outCycle = QS.decode(<String, dynamic>{'a': tCycle, '[a]': sCycle});
+      final aCycle = outCycle['a'] as Map<dynamic, dynamic>;
+      expect(aCycle['v'], equals(['left', 'right']));
+      expect(aCycle[marker], equals('z'));
+      expect(identical(aCycle['self'], aCycle), isTrue);
+      expect(identical(aCycle['w'], aCycle), isTrue);
+
+      // 3. Resumed ancestor merge preserves live overflow maxIndex updated during widening.
+      final tOv = QS.decode('a[20]=x')['a'] as Map<String, dynamic>;
+      tOv['self'] = tOv;
+      final objKey = Object();
+      final rhs = Map<Object, dynamic>.identity()
+        ..[objKey] = 'm'
+        ..['100'] = 'y';
+      final outOv = QS.decode(<String, dynamic>{
+        'a': tOv,
+        '[a]': <String, dynamic>{'self': rhs},
+        'alias': tOv,
+        '[alias]': 'tail',
+      });
+      final aOv = outOv['a'] as Map<dynamic, dynamic>;
+      expect(identical(aOv, outOv['alias']), isTrue);
+      expect(identical(aOv['self'], aOv), isTrue);
+      final Map<dynamic, dynamic> byValue = Map<dynamic, dynamic>.of(aOv);
+      expect(byValue['20'], equals('x'));
+      expect(byValue['100'], equals('y'));
+      expect(byValue[objKey], equals('m'));
+      expect(byValue['101'], equals('tail'));
+      expect(byValue.containsKey('21'), isFalse);
+
+      // 4. Map-target / list-source merge reads live list updates (matching Node v6.17.1).
+      final listSource = <dynamic>[
+        <String, dynamic>{
+          'm': <dynamic>[
+            null,
+            <String, dynamic>{'x': 'new'},
+          ],
+        },
+        <dynamic>['old'],
+      ];
+      final outMixed = QS.decode(<String, dynamic>{
+        'a': <String, dynamic>{
+          '0': <String, dynamic>{'m': listSource},
+        },
+        '[a]': listSource,
+      });
+      final mixedA = outMixed['a'] as Map<dynamic, dynamic>;
+      expect(mixedA['1'], equals({'0': 'old', 'x': 'new'}));
+      expect(listSource[1], equals(['old']));
+    });
+
+    test(
         'scalar-first map merges preserve explicit null and enforce strict listLimit',
         () {
       expect(

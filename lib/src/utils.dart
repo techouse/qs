@@ -448,22 +448,22 @@ final class Utils {
     }
   }
 
-  /// Copies the top-level structured input map without aliasing [input] into
-  /// [memo] or [copiedContainers] (matching Node `qs`'s `copyInput`), so a
-  /// self-referential top-level map (`input['a'] = input`) produces a separate
-  /// copied container for `tempObj['a']` and never invalidates outer iteration.
+  /// Copies the entries of the top-level structured input map in iteration order
+  /// without aliasing [input] into [memo] or [copiedContainers] and without
+  /// collapsing distinct keys from identity or custom-equality top-level maps.
   @internal
-  static Map<String, dynamic> copyTopLevelInput(
+  static List<MapEntry<String, dynamic>> copyTopLevelInputEntries(
     final Map<String, dynamic> input,
     final Map<Object, Object> memo,
     final Set<Object> copiedContainers,
-  ) {
-    final Map<String, dynamic> result = <String, dynamic>{};
-    for (final MapEntry<String, dynamic> entry in input.entries) {
-      result[entry.key] = copyInputValue(entry.value, memo, copiedContainers);
-    }
-    return result;
-  }
+  ) =>
+      <MapEntry<String, dynamic>>[
+        for (final MapEntry<String, dynamic> entry in input.entries)
+          MapEntry<String, dynamic>(
+            entry.key,
+            copyInputValue(entry.value, memo, copiedContainers),
+          ),
+      ];
 
   static dynamic _resolveReplacement(
     final dynamic value,
@@ -628,13 +628,12 @@ final class Utils {
     return markOverflow(_createDefinedIndexMap(result), result.length - 1);
   }
 
-  static void _seedFrameGeneratedFromTarget(
-    final MergeFrame frame,
+  static (Set<BigInt>?, Set<String>?) _extractLiveGeneratedFromTarget(
     final Map<dynamic, dynamic> currentTarget,
     final bool destIsPureIdentity,
   ) {
     final Set<BigInt>? targetGen = _overflowGeneratedIndices[currentTarget];
-    if (targetGen == null || targetGen.isEmpty) return;
+    if (targetGen == null || targetGen.isEmpty) return (null, null);
 
     final int maxDigits = _getOverflowIndex(currentTarget).toString().length;
     final bool targetWasPure = _isPureIdentityMap(currentTarget);
@@ -656,12 +655,10 @@ final class Utils {
       }
     }
 
-    if (liveGen.isNotEmpty) {
-      frame.overflowGeneratedIndices = liveGen;
-      if (liveRefs != null && liveRefs.isNotEmpty) {
-        frame.overflowGeneratedKeyRefs = liveRefs;
-      }
-    }
+    return (
+      liveGen.isNotEmpty ? liveGen : null,
+      (liveRefs != null && liveRefs.isNotEmpty) ? liveRefs : null,
+    );
   }
 
   static void _configureSourceOverflowTracking(
@@ -764,6 +761,25 @@ final class Utils {
         onResult: (final dynamic value) => result = value,
       ),
     ];
+
+    void migrateActivePairs(final Object oldObj, final Object newObj) {
+      if (activePairs == null || identical(oldObj, newObj)) return;
+      for (final MergeFrame f in stack) {
+        final Object? t = f.activePairTarget;
+        final Object? s = f.activePairSource;
+        if (t == null || s == null) continue;
+        if (identical(t, oldObj) || identical(s, oldObj)) {
+          releaseActivePair(f);
+          final Object nextT = identical(t, oldObj) ? newObj : t;
+          final Object nextS = identical(s, oldObj) ? newObj : s;
+          final Set<Object> seenSources =
+              activePairs.putIfAbsent(nextT, Set<Object>.identity);
+          seenSources.add(nextS);
+          f.activePairTarget = nextT;
+          f.activePairSource = nextS;
+        }
+      }
+    }
 
     while (stack.isNotEmpty) {
       final MergeFrame frame = stack.last;
@@ -877,8 +893,49 @@ final class Utils {
                 frame.onResult(currentTarget);
                 continue;
               }
-              final bool copySourceElements =
-                  copyMemo != null && currentSource is! List;
+              if (currentSource is List) {
+                final _MapKeyMode targetMode = _mapKeyMode(currentTarget);
+                final bool targetIsCopied = copiedContainers != null &&
+                    copiedContainers.contains(currentTarget);
+                final Map<dynamic, dynamic> mergeTarget = targetIsCopied
+                    ? currentTarget
+                    : _createDestinationMap(
+                        targetMode,
+                        stringKeyed: currentTarget is Map<String, dynamic>,
+                      );
+                if (!targetIsCopied) {
+                  for (final MapEntry<dynamic, dynamic> entry
+                      in currentTarget.entries) {
+                    mergeTarget[entry.key] = entry.value;
+                  }
+                  _copyMapMetadata(currentTarget, mergeTarget);
+                }
+                final bool destIsPureIdentity =
+                    targetMode == _MapKeyMode.pureIdentity;
+                frame.sourceIsPureIdentity = false;
+                if (destIsPureIdentity &&
+                    (isOverflow(mergeTarget) || isConflict(mergeTarget))) {
+                  frame.preExistingUniqueStringKeys =
+                      _buildPreExistingUniqueStringKeys(mergeTarget);
+                }
+                final List<int> definedIndices = <int>[];
+                final List<String> definedKeys = <String>[];
+                for (int i = 0; i < currentSource.length; i++) {
+                  if (currentSource[i] is! Undefined) {
+                    definedIndices.add(i);
+                    definedKeys.add(i.toString());
+                  }
+                }
+                frame.mergeTarget = mergeTarget;
+                frame.sourceMap = null;
+                frame.sourceList = currentSource;
+                frame.sourceListIndices = definedIndices;
+                frame.sourceKeys = definedKeys;
+                frame.sourceKeyIndex = 0;
+                frame.phase = MergePhase.mapIter;
+                continue;
+              }
+              final bool copySourceElements = copyMemo != null;
               final Map<String, dynamic> sourceMap = <String, dynamic>{
                 for (final (int i, dynamic item) in currentSource.indexed)
                   if (item is! Undefined)
@@ -1004,19 +1061,22 @@ final class Utils {
               }
             }
             if (currentTarget is List && isConflict(currentTarget)) {
-              frame.conflictMax = BigInt.from(currentTarget.length - 1);
+              markConflict(mergeTarget, BigInt.from(currentTarget.length - 1));
             }
             if (isOverflow(currentSource)) {
-              frame.overflowMax = _maxCanonicalNumericIndex(
+              markOverflowBigInt(
                 mergeTarget,
-                _getOverflowIndex(currentSource),
+                _maxCanonicalNumericIndex(
+                  mergeTarget,
+                  _getOverflowIndex(currentSource),
+                ),
               );
               _configureSourceOverflowTracking(frame, currentSource);
             }
             frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
             if (_isPureIdentityMap(mergeTarget) &&
                 !frame.sourceIsPureIdentity &&
-                (frame.overflowMax != null || frame.conflictMax != null)) {
+                (isOverflow(mergeTarget) || isConflict(mergeTarget))) {
               frame.preExistingUniqueStringKeys =
                   _buildPreExistingUniqueStringKeys(mergeTarget);
             }
@@ -1190,11 +1250,7 @@ final class Utils {
             if (widenedReplacements != null) {
               widenedReplacements[currentTarget] = mergeTarget;
             }
-            if (frame.activePairTarget != null &&
-                identical(frame.activePairTarget, currentTarget)) {
-              releaseActivePair(frame);
-              enterActivePair(frame, mergeTarget, currentSource);
-            }
+            migrateActivePairs(currentTarget, mergeTarget);
           }
         }
 
@@ -1203,36 +1259,49 @@ final class Utils {
         if (targetOverflow && sourceOverflow) {
           final BigInt tMax = _getOverflowIndex(currentTarget);
           final BigInt sMax = _getOverflowIndex(currentSource);
-          frame.overflowMax = tMax >= sMax ? tMax : sMax;
-          _seedFrameGeneratedFromTarget(
-            frame,
+          final (Set<BigInt>? liveGen, Set<String>? liveRefs) =
+              _extractLiveGeneratedFromTarget(
             currentTarget,
             destIsPureIdentity,
+          );
+          markOverflowBigInt(
+            mergeTarget,
+            tMax >= sMax ? tMax : sMax,
+            generatedIndices: liveGen,
+            generatedKeyRefs: liveRefs,
           );
           _configureSourceOverflowTracking(frame, currentSource);
         } else if (targetOverflow) {
-          frame.overflowMax = _getOverflowIndex(currentTarget);
-          _seedFrameGeneratedFromTarget(
-            frame,
+          final (Set<BigInt>? liveGen, Set<String>? liveRefs) =
+              _extractLiveGeneratedFromTarget(
             currentTarget,
             destIsPureIdentity,
           );
+          markOverflowBigInt(
+            mergeTarget,
+            _getOverflowIndex(currentTarget),
+            generatedIndices: liveGen,
+            generatedKeyRefs: liveRefs,
+          );
         } else if (sourceOverflow) {
-          frame.overflowMax = _maxCanonicalNumericIndex(
-            currentTarget,
-            _getOverflowIndex(currentSource),
+          markOverflowBigInt(
+            mergeTarget,
+            _maxCanonicalNumericIndex(
+              currentTarget,
+              _getOverflowIndex(currentSource),
+            ),
           );
           _configureSourceOverflowTracking(frame, currentSource);
         }
 
         if (isConflict(currentTarget)) {
-          frame.conflictMax = _getConflictIndex(currentTarget);
+          markConflict(mergeTarget, _getConflictIndex(currentTarget));
         }
 
         frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
         if (destIsPureIdentity &&
             !frame.sourceIsPureIdentity &&
-            (frame.overflowMax != null || frame.conflictMax != null)) {
+            (isOverflow(mergeTarget) || isConflict(mergeTarget))) {
           frame.preExistingUniqueStringKeys =
               _buildPreExistingUniqueStringKeys(mergeTarget);
         }
@@ -1250,28 +1319,39 @@ final class Utils {
             _resolveReplacement(frame.mergeTarget!, widenedReplacements)
                 as Map<dynamic, dynamic>;
         frame.mergeTarget = mergeTarget;
+        if (_isPureIdentityMap(mergeTarget) &&
+            !frame.sourceIsPureIdentity &&
+            (isOverflow(mergeTarget) || isConflict(mergeTarget)) &&
+            frame.preExistingUniqueStringKeys == null) {
+          frame.preExistingUniqueStringKeys =
+              _buildPreExistingUniqueStringKeys(mergeTarget);
+        }
         if (frame.sourceKeyIndex < frame.sourceKeys!.length) {
-          final dynamic rawKey = frame.sourceKeys![frame.sourceKeyIndex++];
-          final Map<dynamic, dynamic> liveSource =
-              _resolveReplacement(frame.sourceMap!, widenedReplacements)
-                  as Map<dynamic, dynamic>;
+          final int keyPos = frame.sourceKeyIndex++;
+          final dynamic rawKey = frame.sourceKeys![keyPos];
+          final dynamic rawEntryValue = frame.sourceMap != null
+              ? (_resolveReplacement(frame.sourceMap!, widenedReplacements)
+                  as Map<dynamic, dynamic>)[rawKey]
+              : frame.sourceList![frame.sourceListIndices![keyPos]];
           final dynamic entryValue =
-              _resolveReplacement(liveSource[rawKey], widenedReplacements);
+              _resolveReplacement(rawEntryValue, widenedReplacements);
           dynamic targetKey = rawKey;
 
           if (rawKey is String &&
               !mergeTarget.containsKey(rawKey) &&
               frame.preExistingUniqueStringKeys != null) {
             bool isSynthesizedSlot = parseCanonicalIndex(rawKey) != null;
-            if (!isSynthesizedSlot &&
-                frame.overflowGeneratedIndices != null &&
-                frame.overflowGeneratedIndices!.isNotEmpty) {
-              final int maxDigits = frame.overflowMax!.toString().length;
-              final BigInt? genIdx =
-                  _parseBoundedGeneratedIndex(rawKey, maxDigits);
-              if (genIdx != null &&
-                  frame.overflowGeneratedIndices!.contains(genIdx)) {
-                isSynthesizedSlot = true;
+            if (!isSynthesizedSlot && isOverflow(mergeTarget)) {
+              final Set<BigInt>? liveGen =
+                  _overflowGeneratedIndices[mergeTarget];
+              if (liveGen != null && liveGen.isNotEmpty) {
+                final int maxDigits =
+                    _getOverflowIndex(mergeTarget).toString().length;
+                final BigInt? genIdx =
+                    _parseBoundedGeneratedIndex(rawKey, maxDigits);
+                if (genIdx != null && liveGen.contains(genIdx)) {
+                  isSynthesizedSlot = true;
+                }
               }
             }
             if (isSynthesizedSlot) {
@@ -1284,13 +1364,20 @@ final class Utils {
           }
 
           if (targetKey is String) {
-            if (frame.overflowMax != null) {
-              frame.overflowMax =
-                  _updateCanonicalMax(frame.overflowMax!, targetKey);
+            if (isOverflow(mergeTarget)) {
+              final BigInt curMax = _getOverflowIndex(mergeTarget);
+              final BigInt nextMax = _updateCanonicalMax(curMax, targetKey);
+              if (nextMax > curMax) {
+                _setOverflowIndex(mergeTarget, nextMax);
+              }
             }
-            if (frame.conflictMax != null) {
-              frame.conflictMax =
-                  _updateCanonicalMax(frame.conflictMax!, targetKey);
+            if (isConflict(mergeTarget)) {
+              final BigInt curConflict = _getConflictIndex(mergeTarget);
+              final BigInt nextConflict =
+                  _updateCanonicalMax(curConflict, targetKey);
+              if (nextConflict > curConflict) {
+                markConflict(mergeTarget, nextConflict);
+              }
             }
           }
 
@@ -1305,11 +1392,12 @@ final class Utils {
               final BigInt? genIdx =
                   _parseBoundedGeneratedIndex(rawKey, frame.sourceMaxDigits);
               if (genIdx != null &&
-                  frame.sourceGeneratedIndices!.contains(genIdx)) {
-                (frame.overflowGeneratedIndices ??= <BigInt>{}).add(genIdx);
-                if (_isPureIdentityMap(mergeTarget) && targetKey is String) {
-                  (frame.overflowGeneratedKeyRefs ??= Set<String>.identity())
-                      .add(targetKey);
+                  frame.sourceGeneratedIndices!.contains(genIdx) &&
+                  targetKey is String) {
+                _recordOverflowGenerated(mergeTarget, genIdx, targetKey);
+                if (isOverflow(mergeTarget) &&
+                    genIdx > _getOverflowIndex(mergeTarget)) {
+                  _setOverflowIndex(mergeTarget, genIdx);
                 }
               }
             }
@@ -1329,7 +1417,19 @@ final class Utils {
                     widenedReplacements,
                   ) as Map<dynamic, dynamic>;
                   frame.mergeTarget = activeTarget;
-                  activeTarget[targetKey] = value;
+                  dynamic writeKey = targetKey;
+                  if (!identical(activeTarget, mergeTarget) &&
+                      _isPureIdentityMap(activeTarget) &&
+                      writeKey is String &&
+                      !activeTarget.containsKey(writeKey)) {
+                    for (final dynamic k in activeTarget.keys) {
+                      if (k is String && k == writeKey) {
+                        writeKey = k;
+                        break;
+                      }
+                    }
+                  }
+                  activeTarget[writeKey] = value;
                 },
               ),
             );
@@ -1338,18 +1438,6 @@ final class Utils {
 
           mergeTarget[targetKey] = entryValue;
           continue;
-        }
-
-        if (frame.overflowMax != null) {
-          markOverflowBigInt(
-            mergeTarget,
-            frame.overflowMax!,
-            generatedIndices: frame.overflowGeneratedIndices,
-            generatedKeyRefs: frame.overflowGeneratedKeyRefs,
-          );
-        }
-        if (frame.conflictMax != null) {
-          markConflict(mergeTarget, frame.conflictMax!);
         }
 
         releaseActivePair(frame);
