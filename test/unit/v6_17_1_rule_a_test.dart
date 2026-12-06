@@ -336,15 +336,64 @@ void main() {
       expect(withNull, equals({'0': null, '1': 'x', '2': 'y'}));
       expect(Utils.isOverflow(withNull), isTrue);
 
-      // F02 documented scalar-first boundary: qs.dart's existing scalar-first path
-      // strips Undefined before limit check so a=s&a[1]=x fits listLimit=2.
+      // Scalar-first sparse list merges preserve Undefined holes before listLimit
+      // enforcement, matching Node qs v6.17.1.
       expect(
-        QS.decode(
+        () => QS.decode(
           'a=s&a[1]=x',
           const DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
         ),
+        throwsA(isA<RangeError>()),
+      );
+      expect(
+        QS.decode(
+          'a=s&a[1]=x',
+          const DecodeOptions(listLimit: 2),
+        ),
         equals({
-          'a': ['s', 'x'],
+          'a': {'0': 's', '2': 'x'},
+        }),
+      );
+      expect(
+        () => QS.decode(
+          'a[q][1]=v&a[0]=x&a[0][1]=z&a[][1]=',
+          const DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
+        ),
+        throwsA(isA<RangeError>()),
+      );
+      expect(
+        QS.decode(
+          'a[q][1]=v&a[0]=x&a[0][1]=z&a[][1]=',
+          const DecodeOptions(listLimit: 2),
+        ),
+        equals({
+          'a': {
+            'q': ['v'],
+            '0': {'0': 'x', '2': 'z'},
+            '1': '',
+          },
+        }),
+      );
+      expect(
+        QS.decode('a[][1]=w&a[2]=x&a[1]=z'),
+        equals({
+          'a': ['w', 'x', 'z'],
+        }),
+      );
+      expect(
+        QS.decode(
+          'a=&a[1][1]=q,x,y&[a]=q,x,y',
+          const DecodeOptions(comma: true, listLimit: 2),
+        ),
+        equals({
+          'a': {
+            '0': ['', 'q'],
+            '1': 'x',
+            '2': [
+              {'0': 'q', '1': 'x', '2': 'y'},
+              'y',
+            ],
+          },
         }),
       );
     });
