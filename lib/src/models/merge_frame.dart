@@ -25,11 +25,8 @@ final class MergeFrame {
   Map<dynamic, dynamic>? mergeTarget;
   Map<dynamic, dynamic>? sourceMap;
   List<dynamic>? sourceKeys;
+  List<int>? sourceListIndices;
   int sourceKeyIndex = 0;
-  BigInt? overflowMax;
-  Set<BigInt>? overflowGeneratedIndices;
-  Set<String>? overflowGeneratedKeyRefs;
-  BigInt? conflictMax;
 
   bool sourceIsPureIdentity = false;
   bool sourceIsOverflow = false;

@@ -75,59 +75,62 @@ final class QS {
     final Map<Object, Object>? widenedReplacements =
         decodeFromString ? null : Map<Object, Object>.identity();
 
-    final Map<String, dynamic> tempObj = decodeFromString
+    final Map<String, dynamic>? tempObj = decodeFromString
         ? _$Decode._parseQueryStringValues(input, options)
-        : Utils.copyTopLevelInput(
+        : null;
+    final List<MapEntry<String, dynamic>>? structuredEntries = decodeFromString
+        ? null
+        : Utils.copyTopLevelInputEntries(
             input as Map<String, dynamic>,
             copyMemo!,
             copiedContainers!,
           );
 
     final StructuredKeyScan structuredKeyScan =
-        decodeFromString && tempObj.isNotEmpty
+        decodeFromString && tempObj!.isNotEmpty
             ? _$Decode._scanStructuredKeys(tempObj, options)
             : const StructuredKeyScan.empty();
 
     if (decodeFromString && !structuredKeyScan.hasAnyStructuredSyntax) {
-      return Utils.compact(tempObj);
+      return Utils.compact(tempObj!);
     }
 
     Map<String, dynamic> obj = {};
 
     // Merge each parsed key into the accumulator using the same rules as Node `qs`.
-    if (tempObj.isNotEmpty) {
-      for (final MapEntry<String, dynamic> entry in tempObj.entries) {
-        if (decodeFromString) {
-          final String key = entry.key;
-          if (!structuredKeyScan.structuredKeys.contains(key) &&
-              !structuredKeyScan.structuredRoots.contains(key)) {
-            obj[entry.key] = entry.value;
-            continue;
-          }
+    final Iterable<MapEntry<String, dynamic>> entries =
+        decodeFromString ? tempObj!.entries : structuredEntries!;
+    for (final MapEntry<String, dynamic> entry in entries) {
+      if (decodeFromString) {
+        final String key = entry.key;
+        if (!structuredKeyScan.structuredKeys.contains(key) &&
+            !structuredKeyScan.structuredRoots.contains(key)) {
+          obj[entry.key] = entry.value;
+          continue;
         }
+      }
 
-        final dynamic parsed = _$Decode._parseKeys(
-          entry.key,
-          entry.value,
+      final dynamic parsed = _$Decode._parseKeys(
+        entry.key,
+        entry.value,
+        options,
+        decodeFromString,
+        copyMemo,
+        copiedContainers,
+      );
+
+      if (obj.isEmpty && parsed is Map<String, dynamic>) {
+        obj = parsed;
+      } else {
+        obj = Utils.merge(
+          obj,
+          parsed,
           options,
-          decodeFromString,
           copyMemo,
+          !decodeFromString,
           copiedContainers,
-        );
-
-        if (obj.isEmpty && parsed is Map<String, dynamic>) {
-          obj = parsed;
-        } else {
-          obj = Utils.merge(
-            obj,
-            parsed,
-            options,
-            copyMemo,
-            !decodeFromString,
-            copiedContainers,
-            widenedReplacements,
-          ) as Map<String, dynamic>;
-        }
+          widenedReplacements,
+        ) as Map<String, dynamic>;
       }
     }
 
