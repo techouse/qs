@@ -1979,6 +1979,28 @@ void main() {
         expect(identical(sharedOut[firstKey], sharedOut), isTrue);
         expect(identical(sharedOut[lastKey], sharedOut), isTrue);
       }
+
+      // Repeated scalar appends to a pure-identity overflow map reuse the live numeric-key index.
+      {
+        const int depth = 2000;
+        final overflow = QS.decode('a[1000000]=seed')['a'];
+        final target = Map<String, dynamic>.identity();
+        target['promote'] = target;
+        target['append'] = target;
+        var source = <String, dynamic>{'end': true};
+        for (int i = depth; i > 0; i--) {
+          final String key = i.toString();
+          target[key] = target;
+          source = <String, dynamic>{'append': 'x', key: source};
+        }
+        final out = QS.decode(<String, dynamic>{
+          'a': target,
+          '[a]': <String, dynamic>{'promote': overflow, ...source},
+        })['a'] as Map<dynamic, dynamic>;
+        expect(out.length, equals(2 * depth + 4));
+        expect(out['end'], isTrue);
+        expect(Utils.isOverflow(out), isTrue);
+      }
     });
 
     test(
