@@ -374,8 +374,17 @@ final class Utils {
     final Map<dynamic, dynamic> target,
     final BigInt currentMax, {
     final Set<String>? cachedExactStringKeys,
+    final Map<String, String?>? liveNumericKeys,
   }) {
     BigInt candidate = currentMax + BigInt.one;
+    if (liveNumericKeys != null) {
+      String candidateStr = candidate.toString();
+      while (liveNumericKeys.containsKey(candidateStr)) {
+        candidate += BigInt.one;
+        candidateStr = candidate.toString();
+      }
+      return (candidate, candidateStr);
+    }
     if (_isPureIdentityMap(target) || target is SplayTreeMap) {
       final Set<String> exactKeys =
           cachedExactStringKeys ?? _collectExactStringKeys(target);
@@ -922,9 +931,10 @@ final class Utils {
       final Map<dynamic, dynamic> oldMap,
       final Map<dynamic, dynamic> newMap,
     ) {
+      if (identical(oldMap, newMap)) return;
       liveUniqueNumericKeys.remove(oldMap);
       liveUniqueNumericKeys.remove(newMap);
-      if (framesByActiveObj == null || identical(oldMap, newMap)) return;
+      if (framesByActiveObj == null) return;
       final List<MergeFrame>? affected = framesByActiveObj.remove(oldMap);
       if (affected == null || affected.isEmpty) return;
 
@@ -1188,6 +1198,10 @@ final class Utils {
               final (BigInt newIndex, String newKeyStr) = _nextFreeIndex(
                 currentTarget,
                 _getOverflowIndex(currentTarget),
+                liveNumericKeys: _isPureIdentityMap(currentTarget) ||
+                        currentTarget is SplayTreeMap
+                    ? getLiveUniqueNumericKeys(currentTarget)
+                    : null,
               );
               currentTarget[newKeyStr] = currentSource;
               recordLiveNumericKey(currentTarget, newKeyStr);
@@ -1202,6 +1216,10 @@ final class Utils {
               final (BigInt nextConflict, String nextKeyStr) = _nextFreeIndex(
                 currentTarget,
                 _getConflictIndex(currentTarget),
+                liveNumericKeys: _isPureIdentityMap(currentTarget) ||
+                        currentTarget is SplayTreeMap
+                    ? getLiveUniqueNumericKeys(currentTarget)
+                    : null,
               );
               if (frame.options != null &&
                   frame.options!.throwOnLimitExceeded &&
