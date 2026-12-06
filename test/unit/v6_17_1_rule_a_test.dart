@@ -1927,7 +1927,7 @@ void main() {
       }
 
       // 5. Deeply nested suspended frames sharing one pure-identity target stay O(n)
-      // for both non-numeric and numeric String keys.
+      // for non-numeric keys, numeric keys, per-frame value rewrites, and interleaved writes.
       for (final bool numeric in [false, true]) {
         const int depth = 2000;
         final sharedPure = Map<String, dynamic>.identity();
@@ -1948,6 +1948,36 @@ void main() {
         expect(sharedOut['end'], equals('value'));
         expect(identical(sharedOut[keys.first], sharedOut), isTrue);
         expect(identical(sharedOut[keys.last], sharedOut), isTrue);
+      }
+
+      // Per-frame value-only rewrite ('0': null) and new numeric insertion before recursing.
+      {
+        const int depth = 2000;
+        final sharedPure = Map<String, dynamic>.identity();
+        sharedPure['0'] = 'keep';
+        dynamic nestedSrc = <String, dynamic>{'end': true};
+        late String firstKey;
+        late String lastKey;
+        for (int i = depth - 1; i >= 0; i--) {
+          final String key = '${i + 1}';
+          if (i == 0) firstKey = key;
+          if (i == depth - 1) lastKey = key;
+          sharedPure[key] = sharedPure;
+          nestedSrc = <String, dynamic>{
+            '0': null,
+            '9000$i': 'pad',
+            key: nestedSrc,
+          };
+        }
+        final sharedOut = QS.decode(<String, dynamic>{
+          'a': sharedPure,
+          '[a]': nestedSrc,
+        })['a'] as Map<dynamic, dynamic>;
+        expect(sharedOut.length, equals(depth * 2 + 2));
+        expect(sharedOut['0'], equals('keep'));
+        expect(sharedOut['end'], isTrue);
+        expect(identical(sharedOut[firstKey], sharedOut), isTrue);
+        expect(identical(sharedOut[lastKey], sharedOut), isTrue);
       }
     });
 
