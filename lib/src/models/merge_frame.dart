@@ -23,7 +23,9 @@ final class MergeFrame {
   MergePhase phase = MergePhase.start;
 
   Map<dynamic, dynamic>? mergeTarget;
-  Iterator<MapEntry<dynamic, dynamic>>? mapIterator;
+  Map<dynamic, dynamic>? sourceMap;
+  List<dynamic>? sourceKeys;
+  int sourceKeyIndex = 0;
   BigInt? overflowMax;
   Set<BigInt>? overflowGeneratedIndices;
   Set<String>? overflowGeneratedKeyRefs;
@@ -38,6 +40,7 @@ final class MergeFrame {
 
   List<dynamic>? targetList;
   List<dynamic>? sourceList;
+  int sourceListLength = 0;
   int listIndex = 0;
   bool targetIsSet = false;
   bool copySourceElements = false;

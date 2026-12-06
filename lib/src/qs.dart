@@ -72,11 +72,16 @@ final class QS {
         decodeFromString ? null : Map<Object, Object>.identity();
     final Set<Object>? copiedContainers =
         decodeFromString ? null : Set<Object>.identity();
+    final Map<Object, Object>? widenedReplacements =
+        decodeFromString ? null : Map<Object, Object>.identity();
 
     final Map<String, dynamic> tempObj = decodeFromString
         ? _$Decode._parseQueryStringValues(input, options)
-        : Utils.copyInputValue(input, copyMemo!, copiedContainers)
-            as Map<String, dynamic>;
+        : Utils.copyTopLevelInput(
+            input as Map<String, dynamic>,
+            copyMemo!,
+            copiedContainers!,
+          );
 
     final StructuredKeyScan structuredKeyScan =
         decodeFromString && tempObj.isNotEmpty
@@ -120,13 +125,14 @@ final class QS {
             copyMemo,
             !decodeFromString,
             copiedContainers,
+            widenedReplacements,
           ) as Map<String, dynamic>;
         }
       }
     }
 
-    // Drop undefined/empty leaves to match the reference behavior.
-    return Utils.compact(obj);
+    // Drop undefined/empty leaves (and rewrite any widened map aliases) to match reference behavior.
+    return Utils.compact(obj, widenedReplacements);
   }
 
   /// Encode a map/iterable into a query string.
