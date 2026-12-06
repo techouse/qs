@@ -257,6 +257,9 @@ final class Utils {
   static bool _isPureIdentityMap(final Map<dynamic, dynamic> map) =>
       _pureIdentityMaps[map] == true;
 
+  static bool _isHybridIdentityMap(final Map<dynamic, dynamic> map) =>
+      _hybridIdentityMaps[map] == true;
+
   static bool _hasEqualDistinctStringKeys(final Map<dynamic, dynamic> source) {
     if (source.length < 2) return false;
     final Set<String> seen = HashSet<String>();
@@ -847,35 +850,46 @@ final class Utils {
       final List<MergeFrame>? affected = framesByActiveObj.remove(oldMap);
       if (affected == null || affected.isEmpty) return;
 
-      final bool becamePureIdentity =
-          _isPureIdentityMap(newMap) && !_isPureIdentityMap(oldMap);
+      final bool oldWasPure = _isPureIdentityMap(oldMap);
+      final bool oldWasHybrid = !oldWasPure && _isHybridIdentityMap(oldMap);
+      final bool newIsPure = _isPureIdentityMap(newMap);
+      final bool newIsHybrid = !newIsPure && _isHybridIdentityMap(newMap);
+      final bool becamePureIdentity = newIsPure && !oldWasPure;
+      final bool becameIdentityForObjects =
+          !oldWasPure && !oldWasHybrid && (newIsPure || newIsHybrid);
       Map<String, String?>? preWideningStringKeys;
+      Map<dynamic, dynamic>? preWideningObjectKeys;
 
       for (final MergeFrame f in affected) {
         if (identical(f.mergeTarget, oldMap)) {
-          if (becamePureIdentity) {
-            if (!f.sourceIsPureIdentity &&
-                f.preExistingUniqueStringKeys == null) {
-              preWideningStringKeys ??=
-                  _buildPreExistingUniqueStringKeys(oldMap);
-              f.preExistingUniqueStringKeys = preWideningStringKeys;
-            }
-            if (f.hasPendingWriteKey) {
-              final dynamic pendingKey = f.pendingWriteKey;
-              if (pendingKey is String) {
+          if (becamePureIdentity &&
+              !f.sourceIsPureIdentity &&
+              f.preExistingUniqueStringKeys == null) {
+            preWideningStringKeys ??= _buildPreExistingUniqueStringKeys(oldMap);
+            f.preExistingUniqueStringKeys = preWideningStringKeys;
+          }
+          if (f.hasPendingWriteKey) {
+            final dynamic pendingKey = f.pendingWriteKey;
+            if (pendingKey is String) {
+              if (becamePureIdentity) {
                 preWideningStringKeys ??=
                     _buildPreExistingUniqueStringKeys(oldMap);
                 final String? stored = preWideningStringKeys[pendingKey];
                 if (stored != null) {
                   f.pendingWriteKey = stored;
                 }
-              } else {
+              }
+            } else if (becameIdentityForObjects) {
+              if (preWideningObjectKeys == null) {
+                preWideningObjectKeys = HashMap<dynamic, dynamic>();
                 for (final dynamic k in oldMap.keys) {
-                  if (k == pendingKey) {
-                    f.pendingWriteKey = k;
-                    break;
+                  if (k is! String) {
+                    preWideningObjectKeys.putIfAbsent(k, () => k);
                   }
                 }
+              }
+              if (preWideningObjectKeys.containsKey(pendingKey)) {
+                f.pendingWriteKey = preWideningObjectKeys[pendingKey];
               }
             }
           }
@@ -1182,8 +1196,7 @@ final class Utils {
             }
             frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
             if (_isPureIdentityMap(mergeTarget) &&
-                !frame.sourceIsPureIdentity &&
-                (isOverflow(currentSource) || isConflict(mergeTarget))) {
+                !frame.sourceIsPureIdentity) {
               frame.preExistingUniqueStringKeys =
                   _buildPreExistingUniqueStringKeys(mergeTarget);
             }
@@ -1327,7 +1340,6 @@ final class Utils {
         }
 
         final bool targetOverflow = isOverflow(currentTarget);
-        final bool sourceOverflow = isOverflow(currentSource);
         final _MapKeyMode targetMode = _mapKeyMode(currentTarget);
         final _MapKeyMode sourceMode = _mapKeyMode(currentSource);
         final _MapKeyMode combinedMode =
@@ -1380,9 +1392,7 @@ final class Utils {
         }
 
         frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
-        if (destIsPureIdentity &&
-            !frame.sourceIsPureIdentity &&
-            (targetOverflow || sourceOverflow || isConflict(mergeTarget))) {
+        if (destIsPureIdentity && !frame.sourceIsPureIdentity) {
           frame.preExistingUniqueStringKeys =
               _buildPreExistingUniqueStringKeys(mergeTarget);
         }
@@ -1396,7 +1406,7 @@ final class Utils {
       }
 
       if (frame.phase == MergePhase.mapIter) {
-        final Map<dynamic, dynamic> mergeTarget =
+        Map<dynamic, dynamic> mergeTarget =
             _resolveReplacement(frame.mergeTarget!, widenedReplacements)
                 as Map<dynamic, dynamic>;
         frame.mergeTarget = mergeTarget;
@@ -1404,6 +1414,39 @@ final class Utils {
             ? _resolveReplacement(frame.sourceMap!, widenedReplacements)
                 as Map<dynamic, dynamic>
             : null;
+        final bool liveSourceIsPure =
+            liveSourceMap != null && _isPureIdentityMap(liveSourceMap);
+        if (liveSourceIsPure) {
+          frame.sourceIsPureIdentity = true;
+        }
+        if (liveSourceMap != null) {
+          final _MapKeyMode liveTargetMode = _mapKeyMode(mergeTarget);
+          final _MapKeyMode liveSourceMode = _mapKeyMode(liveSourceMap);
+          final _MapKeyMode combinedLiveMode =
+              _combineKeyModes(liveTargetMode, liveSourceMode);
+          if (combinedLiveMode != liveTargetMode) {
+            final Map<dynamic, dynamic> widened = _createDestinationMap(
+              combinedLiveMode,
+              stringKeyed: mergeTarget is Map<String, dynamic> &&
+                  liveSourceMap is Map<String, dynamic>,
+            );
+            for (final MapEntry<dynamic, dynamic> entry
+                in mergeTarget.entries) {
+              widened[entry.key] = entry.value;
+            }
+            _copyMapMetadata(mergeTarget, widened);
+            if (copiedContainers != null &&
+                copiedContainers.contains(mergeTarget)) {
+              copiedContainers.add(widened);
+              if (widenedReplacements != null) {
+                widenedReplacements[mergeTarget] = widened;
+              }
+              onTargetWidened(mergeTarget, widened);
+            }
+            mergeTarget = widened;
+            frame.mergeTarget = widened;
+          }
+        }
         if (frame.sourceKeyIndex < frame.sourceKeys!.length) {
           final int keyPos = frame.sourceKeyIndex++;
           final dynamic rawKey = frame.sourceKeys![keyPos];
@@ -1417,6 +1460,7 @@ final class Utils {
           final bool sourceCurrentlyOverflow =
               liveSourceMap != null && isOverflow(liveSourceMap);
           if (rawKey is String &&
+              !liveSourceIsPure &&
               !mergeTarget.containsKey(rawKey) &&
               frame.preExistingUniqueStringKeys != null &&
               (frame.sourceMap == null ||
