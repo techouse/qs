@@ -1825,6 +1825,109 @@ void main() {
     });
 
     test(
+        'hybrid/standard widening object-key preservation, late overflow promotion, and live source widening',
+        () {
+      // 1. Hybrid -> pureIdentity widening must keep the suspended object writeback key
+      // instead of overwriting an earlier equal-but-non-identical object key.
+      final k1 = _Box('k', 1);
+      final k2 = _Box('k', 2);
+      final hybridTarget = Map<Object, dynamic>.identity();
+      hybridTarget[k1] = 'preserved';
+      hybridTarget[k2] = hybridTarget;
+      final sKey = _freshString('s');
+      final pureRhs = Map<String, dynamic>.identity()..[sKey] = 'id';
+      final outHybridToPure = QS.decode(<String, dynamic>{
+        'a': hybridTarget,
+        '[a]': <dynamic, dynamic>{k2: pureRhs},
+      });
+      final aHybridToPure = outHybridToPure['a'] as Map<dynamic, dynamic>;
+      expect(aHybridToPure.length, equals(3));
+      expect(aHybridToPure[k1], equals('preserved'));
+      expect(identical(aHybridToPure[k2], aHybridToPure), isTrue);
+      expect(aHybridToPure[sKey], equals('id'));
+
+      // 2. Standard -> hybrid widening remaps a suspended equal-object writeback key
+      // to the existing stored object key so no duplicate logical slot is created.
+      final stdK1 = _Box('std', 1);
+      final stdK2 = _Box('std', 2);
+      final stdTarget = <dynamic, dynamic>{};
+      stdTarget[stdK1] = stdTarget;
+      final hybridMarker = Object();
+      final hybridRhs = Map<Object, dynamic>.identity()..[hybridMarker] = 'h';
+      final outStdToHybrid = QS.decode(<String, dynamic>{
+        'a': stdTarget,
+        '[a]': <dynamic, dynamic>{stdK2: hybridRhs},
+      });
+      final aStdToHybrid = outStdToHybrid['a'] as Map<dynamic, dynamic>;
+      expect(aStdToHybrid.length, equals(2));
+      expect(identical(aStdToHybrid[stdK1], aStdToHybrid), isTrue);
+      expect(aStdToHybrid[hybridMarker], equals('h'));
+      expect(aStdToHybrid.containsKey(stdK2), isFalse);
+
+      // 3. Late overflow promotion on an already-pure-identity target still coalesces
+      // later plain-source canonical numeric keys with pre-existing unique String keys.
+      final k20a = _freshString('20');
+      final k20b = _freshString('20');
+      final pureTarget = Map<String, dynamic>.identity();
+      pureTarget[k20a] = 'left';
+      pureTarget['w'] = pureTarget;
+      final ov21 = QS.decode('a[21]=x')['a'] as Map<String, dynamic>;
+      final outLateOv = QS.decode(<String, dynamic>{
+        'a': pureTarget,
+        '[a]': <String, dynamic>{
+          'w': ov21,
+          k20b: 'right',
+        },
+      });
+      final aLateOv = outLateOv['a'] as Map<dynamic, dynamic>;
+      final entries20 =
+          aLateOv.entries.where((final e) => e.key == '20').toList();
+      expect(entries20.length, equals(1));
+      expect(entries20.single.value, equals(['left', 'right']));
+      expect(
+        aLateOv.entries.singleWhere((final e) => e.key == '21').value,
+        equals('x'),
+      );
+      expect(Utils.isOverflow(aLateOv), isTrue);
+
+      // 4. Live source map widening to pure identity mid-merge stops coalescing
+      // subsequent source keys into target's preExistingUniqueStringKeys.
+      final target21 = _freshString('21');
+      final source21 = _freshString('21');
+      final pureTriggerKey = _freshString('p');
+      final pureTrigger = Map<String, dynamic>.identity()
+        ..[pureTriggerKey] = 'id';
+      final srcOv = Utils.markOverflow(
+        <String, dynamic>{
+          'first': pureTrigger,
+          source21: 'fromSource',
+        },
+        21,
+      );
+      final targetOv = Utils.markOverflow(
+        Map<String, dynamic>.identity()
+          ..['first'] = srcOv
+          ..[target21] = 'fromTarget',
+        21,
+      );
+      final outLiveSrcWiden = QS.decode(<String, dynamic>{
+        'a': targetOv,
+        '[a]': srcOv,
+      });
+      final aLiveSrcWiden = outLiveSrcWiden['a'] as Map<dynamic, dynamic>;
+      final entries21 =
+          aLiveSrcWiden.entries.where((final e) => e.key == '21').toList();
+      if (!identical(target21, source21)) {
+        expect(entries21.length, equals(2));
+        expect(aLiveSrcWiden[target21], equals('fromTarget'));
+        expect(aLiveSrcWiden[source21], equals('fromSource'));
+      } else {
+        expect(entries21.length, equals(1));
+        expect(entries21.single.value, equals(['fromTarget', 'fromSource']));
+      }
+    });
+
+    test(
         'scalar-first map merges preserve explicit null and enforce strict listLimit',
         () {
       expect(
