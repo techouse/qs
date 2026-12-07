@@ -2173,6 +2173,59 @@ void main() {
         final Map<dynamic, dynamic> idAppended =
             Utils.merge(idOv, 'gen') as Map<dynamic, dynamic>;
         idAppended[explicitKey] = 'explicit';
+
+        // Neutral Undefined target (direct merge & structured decode) preserves both
+        // 9007199254740992 references and overflow maxIndex without relocating; next append
+        // lands at 9007199254740993.
+        final Map<dynamic, dynamic> neutralMerged =
+            Utils.merge(const Undefined(), idAppended) as Map<dynamic, dynamic>;
+        expect(Utils.isOverflow(neutralMerged), isTrue);
+        expect(
+          Utils.getOverflowIndex(neutralMerged),
+          equals(BigInt.parse('9007199254740992')),
+        );
+        expect(neutralMerged[explicitKey], equals('explicit'));
+        expect(
+          neutralMerged.entries
+              .singleWhere((final e) =>
+                  e.key == '9007199254740992' && !identical(e.key, explicitKey))
+              .value,
+          equals('gen'),
+        );
+        final Map<dynamic, dynamic> neutralNext =
+            Utils.merge(neutralMerged, 'next') as Map<dynamic, dynamic>;
+        expect(
+          neutralNext.entries
+              .singleWhere((final e) => e.key == '9007199254740993')
+              .value,
+          equals('next'),
+        );
+
+        final Map<dynamic, dynamic> decodedNeutral = QS.decode(
+          <String, dynamic>{'a': const Undefined(), '[a]': idAppended},
+        )['a'] as Map<dynamic, dynamic>;
+        expect(Utils.isOverflow(decodedNeutral), isTrue);
+        expect(
+          Utils.getOverflowIndex(decodedNeutral),
+          equals(BigInt.parse('9007199254740992')),
+        );
+        expect(decodedNeutral[explicitKey], equals('explicit'));
+        expect(
+          decodedNeutral.entries
+              .singleWhere((final e) =>
+                  e.key == '9007199254740992' && !identical(e.key, explicitKey))
+              .value,
+          equals('gen'),
+        );
+        final Map<dynamic, dynamic> decodedNeutralNext =
+            Utils.merge(decodedNeutral, 'next') as Map<dynamic, dynamic>;
+        expect(
+          decodedNeutralNext.entries
+              .singleWhere((final e) => e.key == '9007199254740993')
+              .value,
+          equals('next'),
+        );
+
         final Map<dynamic, dynamic> idShifted =
             Utils.merge('root', idAppended) as Map<dynamic, dynamic>;
         expect(Utils.isOverflow(idShifted), isTrue);
