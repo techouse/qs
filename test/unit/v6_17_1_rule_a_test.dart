@@ -2200,6 +2200,26 @@ void main() {
               .value,
           equals('next'),
         );
+        final Map<dynamic, dynamic> neutralShifted =
+            Utils.merge('root', neutralMerged) as Map<dynamic, dynamic>;
+        expect(Utils.isOverflow(neutralShifted), isTrue);
+        expect(neutralShifted[explicitKey], equals('explicit'));
+        expect(
+          neutralShifted.entries.singleWhere((final e) => e.key == '0').value,
+          equals('root'),
+        );
+        expect(
+          neutralShifted.entries
+              .singleWhere((final e) => e.key == '9007199254740993')
+              .value,
+          equals(['base', 'base']),
+        );
+        expect(
+          neutralShifted.entries
+              .singleWhere((final e) => e.key == '9007199254740994')
+              .value,
+          equals('gen'),
+        );
 
         final Map<dynamic, dynamic> decodedNeutral = QS.decode(
           <String, dynamic>{'a': const Undefined(), '[a]': idAppended},
@@ -2224,6 +2244,28 @@ void main() {
               .singleWhere((final e) => e.key == '9007199254740993')
               .value,
           equals('next'),
+        );
+        final Map<dynamic, dynamic> decodedNeutralShifted =
+            Utils.merge('root', decodedNeutral) as Map<dynamic, dynamic>;
+        expect(Utils.isOverflow(decodedNeutralShifted), isTrue);
+        expect(decodedNeutralShifted[explicitKey], equals('explicit'));
+        expect(
+          decodedNeutralShifted.entries
+              .singleWhere((final e) => e.key == '0')
+              .value,
+          equals('root'),
+        );
+        expect(
+          decodedNeutralShifted.entries
+              .singleWhere((final e) => e.key == '9007199254740993')
+              .value,
+          equals(['base', 'base']),
+        );
+        expect(
+          decodedNeutralShifted.entries
+              .singleWhere((final e) => e.key == '9007199254740994')
+              .value,
+          equals('gen'),
         );
 
         final Map<dynamic, dynamic> idShifted =
