@@ -1343,6 +1343,7 @@ expect(
 - **Custom map key-equality fallback**: Standard maps, verified `Map.identity()` / `HashMap.identity()` types, and any map (including `SplayTreeMap` or custom `LinkedHashMap`) containing `==`-colliding keys are preserved through copy, merge, and compact; non-colliding opaque custom `Map` implementations whose custom `equals`/`hashCode`/`compare` closures cannot be introspected in Dart normalize to insertion-ordered `LinkedHashMap`.
 - **`dart2js` JS-string identity in `Map.identity()`**: On the Dart VM, `Map.identity()` keeps distinct `String` object instances with equal text separate (for example, an explicit string key colliding with a generated overflow key across consecutive shifts); under `dart2js`, JavaScript strings are primitives compared by value, so equal-text `String` keys merge by value.
 - **Latin-1 `Format.rfc1738` parentheses**: When encoding with `charset: latin1` and `format: Format.rfc1738`, `Utils.escape` leaves `(` and `)` unescaped (for example `{'a': '()'}` encodes as `a=()`, whereas Node `qs` emits `a=%28%29` under `iso-8859-1` + `RFC1738`).
+- **Numeric-root `currentListLength` (Decision D10)**: When decoding structured `Map` inputs whose key ends in `[]` with a canonical numeric root (such as `{'0[]': [['a', 'b']]}`), `currentListLength` measures `List` lengths and UTF-16 `String` lengths (independent of `parseLists`); map-owned `'length'` keys and JavaScript `Array.prototype` properties are intentionally not duck-typed as list lengths.
 
 ---
 

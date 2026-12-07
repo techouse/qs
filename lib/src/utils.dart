@@ -31,9 +31,23 @@ final class Utils {
 
   /// Maximum safe canonical array index (`2^53 - 1`, Decision D9).
   ///
-  /// Matches the exact lossless integer domain of IEEE-754 doubles across
-  /// Dart VM, `dart2js`, Rust, Kotlin, and Python. Numeric-looking keys above
-  /// this bound stay ordinary string map keys.
+  /// ### Canonical Numeric Index Domain (Decision D9)
+  /// - Canonical bracket, overflow, and conflict indices are strictly
+  ///   non-negative ASCII decimal strings without leading zeros in
+  ///   `0..=maxSafeArrayIndex` (`9007199254740991`).
+  /// - Matches the exact lossless IEEE-754 integer domain across Dart VM,
+  ///   `dart2js`, Rust, Kotlin, and Python; numeric-looking keys `>= 2^53` stay
+  ///   ordinary string map keys instead of reproducing JS precision-loss
+  ///   overwrites (`2^53 + 1 === 2^53`).
+  /// - [parseCanonicalIndex] bounds length to `<= 16` ASCII digits before
+  ///   parsing `BigInt`, and [_parseBoundedGeneratedIndex] bounds digit width
+  ///   to the active overflow index width.
+  /// - Overflow appends and scalar-first shifts use exact `BigInt` arithmetic,
+  ///   skip occupied explicit string keys without overwriting user data, and
+  ///   lazily record generated indices `> maxSafeArrayIndex` (plus exact
+  ///   `String` key references via `Set<String>.identity()` on pure identity
+  ///   maps) so subsequent shifts move generated slots monotonically while
+  ///   leaving explicit keys untouched.
   @internal
   static final BigInt maxSafeArrayIndex = BigInt.parse('9007199254740991');
 

@@ -1,3 +1,5 @@
+import 'dart:io' show stdout;
+
 import 'package:qs_dart/qs_dart.dart';
 
 const int _warmupSamples = 5;
@@ -25,8 +27,8 @@ double _median(List<double> values) {
 void main() {
   const EncodeOptions options = EncodeOptions(encode: false);
 
-  print('qs.dart perf snapshot (median of 7 samples)');
-  print('Encode (encode=false, deep nesting):');
+  stdout.writeln('qs.dart perf snapshot (median of 7 samples)');
+  stdout.writeln('Encode (encode=false, deep nesting):');
 
   for (final testCase in _deepCases) {
     final Map<String, dynamic> payload = _buildNested(testCase.depth);
@@ -52,7 +54,7 @@ void main() {
       );
     }
 
-    print(
+    stdout.writeln(
       '  depth=${testCase.depth.toString().padLeft(5)}: '
       '${_median(samples).toStringAsFixed(3).padLeft(8)} ms/op | '
       'len=$outputLength',
