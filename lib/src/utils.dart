@@ -1358,17 +1358,26 @@ final class Utils {
           }
 
           if (isOverflow(currentSource)) {
-            final BigInt sourceMax = _getOverflowIndex(currentSource);
-            final BigInt shift =
-                currentTarget is Undefined ? BigInt.zero : BigInt.one;
             final _MapKeyMode mode = _mapKeyMode(currentSource);
-            final bool isPureIdentity = mode == _MapKeyMode.pureIdentity;
-            final bool sourceWasPureIdentity =
-                _isPureIdentityMap(currentSource);
             final Map<dynamic, dynamic> resultMap = _createDestinationMap(
               mode,
               stringKeyed: currentSource is Map<String, dynamic>,
             );
+            if (currentTarget is Undefined) {
+              for (final MapEntry<dynamic, dynamic> entry
+                  in currentSource.entries) {
+                resultMap[entry.key] = entry.value;
+              }
+              _copyMapMetadata(currentSource, resultMap);
+              stack.removeLast();
+              frame.onResult(resultMap);
+              continue;
+            }
+            final BigInt sourceMax = _getOverflowIndex(currentSource);
+            final BigInt shift = BigInt.one;
+            final bool isPureIdentity = mode == _MapKeyMode.pureIdentity;
+            final bool sourceWasPureIdentity =
+                _isPureIdentityMap(currentSource);
 
             final Set<BigInt>? sourceGenIndices =
                 _overflowGeneratedIndices[currentSource];
@@ -1383,10 +1392,7 @@ final class Utils {
 
             final List<MapEntry<dynamic, dynamic>> entries =
                 currentSource.entries.toList(growable: false);
-            final Set<String> explicitStringKeys = HashSet<String>();
-            if (currentTarget is! Undefined) {
-              explicitStringKeys.add('0');
-            }
+            final Set<String> explicitStringKeys = HashSet<String>()..add('0');
             final List<(BigInt, int)> shiftable = <(BigInt, int)>[];
 
             for (int entryPos = 0; entryPos < entries.length; entryPos++) {
@@ -1452,9 +1458,7 @@ final class Utils {
               }
             }
 
-            if (currentTarget is! Undefined) {
-              resultMap['0'] = currentTarget;
-            }
+            resultMap['0'] = currentTarget;
             for (int entryPos = 0; entryPos < entries.length; entryPos++) {
               final MapEntry<dynamic, dynamic> entry = entries[entryPos];
               final String? shiftedKey = destKeyByEntryPos[entryPos];
