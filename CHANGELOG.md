@@ -1,3 +1,18 @@
+## 2.0.0
+
+* [BREAKING] add `Format.whatwg` enum value for WHATWG `application/x-www-form-urlencoded` (`URLSearchParams`) encoding; Dart 3 exhaustive `switch` expressions and statements over `Format` without a wildcard/default arm must handle `Format.whatwg`
+* [FEAT] add `Format.whatwg` across Dart VM and `dart2js` (spaces as `+`, `A-Za-z0-9-._*` unencoded, and `~`, `(`, `)` percent-encoded)
+* [FIX] align decode and encode behavior with Node `qs` `6.17.1`, including `strictMerge` conflict tracking across repeated object/scalar collisions, 2-element colliding-pair `listLimit` enforcement, sparse `Undefined` hole preservation in scalar-first list merges, falsy primitive merge-source skipping, `depth: 0` single-wrapping-bracket stripping, `allowDots` depth-0 normalization and stray `]` clamping, case-insensitive `%2e`/`%2E` handling, and astral/bounded HTML numeric entity decoding (Decision D4)
+* [FIX] cap canonical numeric bracket, overflow, and conflict indices at `9007199254740991` (`2^53 - 1`) using exact `BigInt` arithmetic across Dart VM and `dart2js`, with lazy generated-index & VM identity-reference provenance, occupied-key skipping, and neutral `Undefined`-target preservation (Decision D9)
+* [FIX] harden structured `Map` input decoding with copy-on-entry isolation, active-pair cyclic merge termination (Decision D6, derived from upstream `6b64e77`), identity and custom-equality map widening with incremental live numeric-key indexing, and aligned numeric-root `[]` list-length checks measuring `List` lengths and UTF-16 `String` lengths independent of `parseLists` without false positives on bracketed keys like `a[0][]` (Decision D10)
+* [CHORE] pin Node `qs` comparison suite to `6.17.1`, expand VM/Chrome/`dart2js` parity and D9/D10 regression suites, and switch benchmark scripts in `tool/` to `stdout.writeln` (`dart analyze lib test tool --fatal-infos` clean)
+* [DOCS] document `qs` `6.17.1` parity, `Format.whatwg`, canonical D9 index rules, D10 numeric-root list-length checks, and intentional divergences
+
+### Migration Guide (`1.x` → `2.0.0`)
+
+- **Exhaustive `switch` over `Format`:** Add a `Format.whatwg` arm (or a `_` / `default` fallback) to exhaustive Dart 3 `switch` expressions/statements over `Format`.
+- **Structured `Map` input numeric-root `[]` list-length checks:** Structured inputs such as `{'a[0][]': [['a', 'b']]}` no longer falsely trigger strict `listLimit` checks, while canonical numeric-root keys (`{'0[]': [['a', 'b']]}`, `{'0[]': ['ab']}`, `{'0[]': ['😀']}`) now enforce `List` and UTF-16 `String` lengths independent of `parseLists`, matching Node `qs` `6.17.1`.
+
 ## 1.9.0
 
 * [FEAT] add an opt-in `EncodeOptions.depth` limit for Node `qs` 6.16.0 stringify parity
