@@ -379,8 +379,11 @@ extension _$Decode on QS {
   ///   when exceeded, lists are converted into maps with string indices.
   /// - A negative `listLimit` disables numeric‑index parsing (bracketed numbers become map keys).
   /// - List-growth context is forwarded to `_parseListValue` before reduction:
-  ///   `chain.last == '[]'` (with `options.parseLists`) and `options.throwOnLimitExceeded`
-  ///   can cause `_parseListValue` to throw on strict list growth checks.
+  ///   when `chain.last == '[]'` and `chain.sublist(0, chain.length - 1).join()`
+  ///   parses as a canonical non-negative numeric index into a `List` `val`
+  ///   (independent of `options.parseLists`), the referenced `List` or `String`
+  ///   UTF-16 code-unit length is forwarded to `_parseListValue` and can cause
+  ///   strict limit checks to throw under `options.throwOnLimitExceeded`.
   ///   Reviewers should trace `chain`/`options` into `_parseObject` and then into
   ///   `_parseListValue` for the exact throw paths.
   /// - Keys have been decoded per `DecodeOptions.decodeKey`; top‑level splitting applies to
@@ -397,29 +400,25 @@ extension _$Decode on QS {
     final Map<Object, Object>? copyMemo,
     final Set<Object>? copiedContainers,
   }) {
-    final bool isListGrowthPath =
-        chain.isNotEmpty && chain.last == '[]' && options.parseLists;
-
-    // Determine the current list length if we are appending into `[]`.
-    late final int currentListLength;
-
-    if (isListGrowthPath && chain.length >= 2) {
-      final String prev = chain[chain.length - 2];
-      final bool bracketed = prev.startsWith('[') && prev.endsWith(']');
-      final BigInt? parentIndex = bracketed
-          ? Utils.parseCanonicalIndex(prev.substring(1, prev.length - 1))
-          : null;
+    // Determine the current list length if we are appending into `[]` with a
+    // canonical numeric root path (matching Node qs `lib/parse.js`, independent
+    // of `options.parseLists`; Decision D10: only `List` and `String` UTF-16
+    // code-unit lengths are measured, not map-owned `"length"` keys).
+    int currentListLength = 0;
+    if (chain.isNotEmpty && chain.last == '[]') {
+      final String parentPath = chain.sublist(0, chain.length - 1).join();
+      final BigInt? parentIndex = Utils.parseCanonicalIndex(parentPath);
 
       if (parentIndex != null &&
           val is List &&
           parentIndex < BigInt.from(val.length)) {
         final dynamic parent = val[parentIndex.toInt()];
-        currentListLength = parent is List ? parent.length : 0;
-      } else {
-        currentListLength = 0;
+        if (parent is List) {
+          currentListLength = parent.length;
+        } else if (parent is String) {
+          currentListLength = parent.length;
+        }
       }
-    } else {
-      currentListLength = 0;
     }
 
     // Lazily parse comma-lists once per leaf unless the caller already did.
