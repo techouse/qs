@@ -1,3 +1,5 @@
+import 'dart:io' show stdout;
+
 import 'package:qs_dart/qs_dart.dart';
 
 const int _warmupSamples = 5;
@@ -105,8 +107,8 @@ double _median(List<double> values) {
 }
 
 void main() {
-  print('qs.dart decode perf snapshot (median of 7 samples)');
-  print('Decode (public API):');
+  stdout.writeln('qs.dart decode perf snapshot (median of 7 samples)');
+  stdout.writeln('Decode (public API):');
 
   for (final _DecodeCase c in _cases) {
     final String query = _buildQuery(
@@ -145,7 +147,7 @@ void main() {
       samples.add(sw.elapsedMicroseconds / 1000.0 / c.iterations);
     }
 
-    print(
+    stdout.writeln(
       '  ${c.name}: count=${c.count.toString().padLeft(4)}, '
       'comma=${c.comma.toString().padRight(5)}, '
       'utf8=${c.utf8Sentinel.toString().padRight(5)}, '

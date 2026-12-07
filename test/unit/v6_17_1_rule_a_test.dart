@@ -2109,6 +2109,92 @@ void main() {
         throwsA(isA<RangeError>()),
       );
     });
+
+    test(
+        'D9 structural overflow appends, monotonic consecutive shifts, and identity provenance',
+        () {
+      // Occupied explicit keys at 2^53 and 2^53+1 are skipped during consecutive appends
+      // and stay unshifted across consecutive scalar-first shifts.
+      final Map<String, dynamic> skipped = QS.decode(
+        'a[9007199254740991]=x&a[9007199254740992]=e1&a[9007199254740993]=e2&a=y&[a]=z',
+      );
+      expect(
+        skipped['a'],
+        equals({
+          '9007199254740991': 'x',
+          '9007199254740992': 'e1',
+          '9007199254740993': 'e2',
+          '9007199254740994': 'y',
+          '9007199254740995': 'z',
+        }),
+      );
+
+      final Map<dynamic, dynamic> shifted1 =
+          Utils.merge('s1', skipped['a']) as Map<dynamic, dynamic>;
+      expect(Utils.isOverflow(shifted1), isTrue);
+      expect(
+        shifted1,
+        equals({
+          '0': 's1',
+          '9007199254740992': 'e1',
+          '9007199254740993': 'e2',
+          '9007199254740994': 'x',
+          '9007199254740995': 'y',
+          '9007199254740996': 'z',
+        }),
+      );
+
+      final Map<dynamic, dynamic> shifted2 =
+          Utils.merge('s2', shifted1) as Map<dynamic, dynamic>;
+      expect(Utils.isOverflow(shifted2), isTrue);
+      expect(
+        shifted2,
+        equals({
+          '0': 's2',
+          '1': 's1',
+          '9007199254740992': 'e1',
+          '9007199254740993': 'e2',
+          '9007199254740995': 'x',
+          '9007199254740996': 'y',
+          '9007199254740997': 'z',
+        }),
+      );
+
+      if (!_isJs) {
+        // VM pure-identity generated-key reference provenance: explicit equal-text String
+        // instance stays unshifted while distinct generated key shifts monotonically.
+        final String explicitKey = _freshString('9007199254740992');
+        final Map<dynamic, dynamic> idBase = Map<dynamic, dynamic>.identity();
+        idBase['9007199254740991'] = 'base';
+        final Map<dynamic, dynamic> idOv = Utils.merge(
+          idBase,
+          QS.decode('a[9007199254740991]=base')['a'],
+        ) as Map<dynamic, dynamic>;
+        final Map<dynamic, dynamic> idAppended =
+            Utils.merge(idOv, 'gen') as Map<dynamic, dynamic>;
+        idAppended[explicitKey] = 'explicit';
+        final Map<dynamic, dynamic> idShifted =
+            Utils.merge('root', idAppended) as Map<dynamic, dynamic>;
+        expect(Utils.isOverflow(idShifted), isTrue);
+        expect(idShifted[explicitKey], equals('explicit'));
+        expect(
+          idShifted.entries.singleWhere((final e) => e.key == '0').value,
+          equals('root'),
+        );
+        expect(
+          idShifted.entries
+              .singleWhere((final e) => e.key == '9007199254740993')
+              .value,
+          equals(['base', 'base']),
+        );
+        expect(
+          idShifted.entries
+              .singleWhere((final e) => e.key == '9007199254740994')
+              .value,
+          equals('gen'),
+        );
+      }
+    });
   });
 }
 
