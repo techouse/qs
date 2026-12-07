@@ -4495,5 +4495,158 @@ void main() {
         equals('A'),
       );
     });
+
+    test(
+        'numeric-root currentListLength enforces list and UTF-16 string length independent of parseLists (D10)',
+        () {
+      const strict = DecodeOptions(listLimit: 1, throwOnLimitExceeded: true);
+      const strictNoLists = DecodeOptions(
+        listLimit: 1,
+        throwOnLimitExceeded: true,
+        parseLists: false,
+      );
+
+      for (final DecodeOptions opts in <DecodeOptions>[strict, strictNoLists]) {
+        expect(
+          () => QS.decode({
+            '0[]': [
+              ['a', 'b']
+            ]
+          }, opts),
+          throwsRangeError,
+        );
+        expect(
+          () => QS.decode({
+            '0[]': ['ab']
+          }, opts),
+          throwsRangeError,
+        );
+        expect(
+          () => QS.decode({
+            '0[]': ['😀']
+          }, opts),
+          throwsRangeError,
+        );
+      }
+
+      // Non-canonical, bracketed, non-numeric, or out-of-range parent keys do not trigger false positives
+      expect(
+        QS.decode({
+          '[0][]': [
+            ['a', 'b']
+          ]
+        }, strict),
+        equals({
+          '0': [
+            ['a', 'b']
+          ]
+        }),
+      );
+      expect(
+        QS.decode({
+          'a[0][]': [
+            ['a', 'b']
+          ]
+        }, strict),
+        equals({
+          'a': [
+            [
+              ['a', 'b']
+            ]
+          ]
+        }),
+      );
+      expect(
+        QS.decode({
+          '00[]': [
+            ['a', 'b']
+          ]
+        }, strict),
+        equals({
+          '00': [
+            ['a', 'b']
+          ]
+        }),
+      );
+      expect(
+        QS.decode({
+          '+0[]': [
+            ['a', 'b']
+          ]
+        }, strict),
+        equals({
+          '+0': [
+            ['a', 'b']
+          ]
+        }),
+      );
+      expect(
+        QS.decode({
+          '9007199254740992[]': [
+            ['a', 'b']
+          ]
+        }, strict),
+        equals({
+          '9007199254740992': [
+            ['a', 'b']
+          ]
+        }),
+      );
+
+      // Non-list/non-string entries and Decision D10 (map "length" / "map[]") yield length 0
+      expect(
+          QS.decode({
+            '0[]': [1]
+          }, strict),
+          equals({
+            '0': [1]
+          }));
+      expect(
+          QS.decode({
+            '0[]': [null]
+          }, strict),
+          equals({
+            '0': [null]
+          }));
+      expect(
+          QS.decode({
+            '0[]': [true]
+          }, strict),
+          equals({
+            '0': [true]
+          }));
+      expect(
+        QS.decode({
+          '0[]': [
+            {'a': 1, 'b': 2}
+          ]
+        }, strict),
+        equals({
+          '0': [
+            {'a': 1, 'b': 2}
+          ]
+        }),
+      );
+      expect(
+        QS.decode({
+          '0[]': [
+            {'length': 1}
+          ]
+        }, strict),
+        equals({
+          '0': [
+            {'length': 1}
+          ]
+        }),
+      );
+      expect(
+        QS.decode({
+          'map[]': ['x']
+        }, strict),
+        equals({
+          'map': ['x']
+        }),
+      );
+    });
   });
 }
