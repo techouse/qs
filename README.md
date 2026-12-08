@@ -211,7 +211,10 @@ expect(
 );
 ```
 
-`parameterLimit` bounds the number of parameters, not how many values one parameter produces when `comma: true` is enabled. With [DecodeOptions.throwOnLimitExceeded] enabled, [DecodeOptions.listLimit] is enforced **per list/comma group** (so total elements across an entire query can still reach `parameterLimit * listLimit`). For untrusted input, bound the raw input size as well.
+`parameterLimit` bounds the number of parameters. A single parameter can produce multiple values
+when `comma: true` is enabled. With [DecodeOptions.throwOnLimitExceeded] enabled,
+[DecodeOptions.listLimit] applies to each list or comma group built by the parser. Their total
+can reach `parameterLimit * listLimit`. For untrusted input, bound the raw input size as well.
 
 **Bracket & parser-differential security note:** `qs` splits each token on the first `]=` before falling back to `=` (for example, `a=b[c]=d` decodes as `{'a=b': {'c': 'd'}}` and `role=guest%5D=admin` decodes as `{'role=guest]': 'admin'}`). When `qs_dart` sits behind a proxy, WAF, or gateway that parses query strings with standard flat `URLSearchParams` rules, validate authorization decisions against the exact structure produced by the downstream parser rather than assuming two parsers split brackets identically.
 
@@ -502,8 +505,13 @@ expect(
 20, `a[19]=b` can still become a [List], while `a[20]=b` falls back to a [Map] without discarding values.
 List-to-list merges count occupied slots. Prepending a scalar instead checks the resulting list's
 full length, including holes, so `a=x&a[19]=y` produces `{'a': {'0': 'x', '20': 'y'}}`.
-With `comma: true`, a single value can expand into more elements than the threshold; set
-[DecodeOptions.throwOnLimitExceeded] to `true` to reject an oversized list or comma group (including one under `[]=`). In strict mode, each list is bounded by `listLimit`. Across all lists in a query string, the total can reach `parameterLimit * listLimit` elements. Scalar fields and explicitly allowed empty lists (`a[]=` with `allowEmptyLists: true`) still succeed when `listLimit <= 0`.
+With `comma: true`, a single value can expand into more elements than the threshold. Set
+[DecodeOptions.throwOnLimitExceeded] to `true` to reject an oversized list or comma group (including one under `[]=`).
+In strict mode, `listLimit` applies to each list built by the parser, and their total can reach
+`parameterLimit * listLimit` elements. With `comma: false`, a list returned directly by a custom
+value decoder for a plain parameter can exceed `listLimit`. Enforce any bound on that list in
+the custom decoder. Scalar fields and explicitly allowed empty lists (`a[]=` with
+`allowEmptyLists: true`) still succeed when `listLimit <= 0`.
 
 To disable List parsing entirely, set [DecodeOptions.parseLists] to `false`.
 
@@ -1342,7 +1350,14 @@ expect(
 - **HTML numeric entities above `U+10FFFF`**: Out-of-range decimal entities (`> 0x10FFFF`) are preserved literally with bounded ASCII digit accumulation instead of wrapping or truncating.
 - **Structured-input cyclic merge safety**: Decoding pre-parsed `Map` inputs iteratively copies caller-owned `Map`/`List` containers without mutation and includes an active-pair cycle guard (derived from upstream `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping infinitely.
 - **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true`, and `a.[b]` skips the degenerate dot before `[`.
-- **Custom map key-equality fallback**: Standard maps, verified `Map.identity()` / `HashMap.identity()` types, and any map (including `SplayTreeMap` or custom `LinkedHashMap`) containing `==`-colliding keys are preserved through copy, merge, and compact. For identity maps without visible collisions, use `Map<String, dynamic>.identity()` or `Map<Object?, dynamic>.identity()` if the original generic type is unrecognized. Dart exposes no equality-policy accessor, so unrecognized maps without visible collisions normalize to insertion-ordered `LinkedHashMap`.
+- **Custom map key equality**. Copies retain value equality for standard maps and key identity for
+  verified `Map.identity()` and `HashMap.identity()` types. For other map types, distinct keys
+  that compare equal under `==` remain separate entries through identity equality. For example,
+  the copy of a `SplayTreeMap` with colliding object keys keeps both entries and uses object
+  identity for lookup. Pass the original key objects to retrieve those entries. Unrecognized maps
+  without visible collisions are copied to insertion-ordered `LinkedHashMap` instances with value
+  equality. To retain key identity before any collision is visible, use a recognized type such as
+  `Map<String, dynamic>.identity()` or `Map<Object?, dynamic>.identity()`.
 - **`dart2js` JS-string identity in `Map.identity()`**: On the Dart VM, `Map.identity()` keeps distinct `String` object instances with equal text separate (for example, an explicit string key colliding with a generated overflow key across consecutive shifts); under `dart2js`, JavaScript strings are primitives compared by value, so equal-text `String` keys merge by value.
 - **Latin-1 `Format.rfc1738` parentheses**: When encoding with `charset: latin1` and `format: Format.rfc1738`, `Utils.escape` leaves `(` and `)` unescaped (for example `{'a': '()'}` encodes as `a=()`, whereas Node `qs` emits `a=%28%29` under `iso-8859-1` + `RFC1738`).
 - **Numeric-root `[]` list-length checks (Decision D10)**: When decoding structured `Map` inputs whose key ends in `[]` with a canonical numeric root (such as `{'0[]': [['a', 'b']]}`), with `throwOnLimitExceeded: true` the existing `List` length or UTF-16 `String` length at that index counts toward `listLimit` (independent of `parseLists`); map-owned `'length'` keys and JavaScript `Array.prototype` properties are intentionally not duck-typed as list lengths.
