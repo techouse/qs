@@ -38,6 +38,73 @@ final class _SingleItemIterable<T> extends Iterable<T> {
 
 void main() {
   group('qs v6.17.1 Rule A: U1, U2, U21 merge & conflict lifecycle', () {
+    test('counts sparse span for a scalar prepended to a list', () {
+      const input = 'a=x&a[19]=y';
+      final result = QS.decode(input)['a'];
+      expect(result, equals({'0': 'x', '20': 'y'}));
+      expect(Utils.isOverflow(result), isTrue);
+      expect(
+        () => QS.decode(
+          input,
+          const DecodeOptions(throwOnLimitExceeded: true),
+        ),
+        throwsRangeError,
+      );
+    });
+
+    test('checks sparse list collisions before normalizing to a map', () {
+      final left = <dynamic>[const Undefined(), 'keep'];
+      final right = <dynamic>[const Undefined(), 'add'];
+      final input = {'a': left, '[a]': right};
+      final soft = QS.decode(
+        input,
+        const DecodeOptions(parseLists: false, listLimit: 1),
+      )['a'];
+      expect(soft, equals({'1': 'keep', '2': 'add'}));
+      expect(Utils.isOverflow(soft), isTrue);
+      expect(Utils.getOverflowIndex(soft as Map), BigInt.from(2));
+      expect(
+        () => QS.decode(
+          input,
+          const DecodeOptions(
+            parseLists: false,
+            listLimit: 1,
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsRangeError,
+      );
+
+      final withinLimit = QS.decode(
+        input,
+        const DecodeOptions(
+          parseLists: false,
+          listLimit: 2,
+          throwOnLimitExceeded: true,
+        ),
+      )['a'];
+      expect(withinLimit, equals({'1': 'keep', '2': 'add'}));
+      expect(Utils.isOverflow(withinLimit), isFalse);
+      expect(left, equals([const Undefined(), 'keep']));
+      expect(right, equals([const Undefined(), 'add']));
+    });
+
+    test('normalizes an in-limit sparse list after a scalar append', () {
+      final list = <dynamic>[const Undefined(), 'keep'];
+      final result = QS.decode(
+        {'a': list, '[a]': 'add'},
+        const DecodeOptions(
+          parseLists: false,
+          listLimit: 2,
+          throwOnLimitExceeded: true,
+        ),
+      )['a'];
+
+      expect(result, equals({'1': 'keep', '2': 'add'}));
+      expect(Utils.isOverflow(result), isFalse);
+      expect(list, equals([const Undefined(), 'keep']));
+    });
+
     test('U1: bounds alternating object/primitive conflicts under strictMerge',
         () {
       expect(
@@ -598,6 +665,10 @@ void main() {
       );
       final ovShifted = Utils.merge('s', ovAppended) as Map<String, dynamic>;
       expect(
+        ovShifted.keys.toList(),
+        equals(['0', '9007199254740992', '9007199254740993']),
+      );
+      expect(
         ovShifted,
         equals({
           '0': 's',
@@ -1041,6 +1112,180 @@ void main() {
       if (!_isJs) {
         expect(outHash[1.0], isNull);
       }
+    });
+
+    test('merges boolean-valued singleton identity maps by key identity', () {
+      final leftKey = _freshString('singleton-key');
+      final rightKey = _freshString('singleton-key');
+
+      for (final identityMap in <Map<Object?, bool?> Function()>[
+        Map<String, bool>.identity,
+        HashMap<String, bool>.identity,
+        Map<Object?, bool?>.identity,
+        HashMap<Object, bool?>.identity,
+      ]) {
+        final left = identityMap()..[leftKey] = true;
+        final right = identityMap()..[rightKey] = false;
+        for (final (first, second) in [(left, right), (right, left)]) {
+          final result = QS.decode({'a': first, '[a]': second})['a'] as Map;
+          if (identical(leftKey, rightKey)) {
+            // Equal JS strings collide and a false merge source is skipped.
+            expect(
+              result.values.single,
+              second.values.single == true ? equals([false, true]) : isTrue,
+            );
+          } else {
+            expect(result.length, 2);
+            expect(result[leftKey], isTrue);
+            expect(result[rightKey], isFalse);
+            expect(result.containsKey(_freshString('singleton-key')), isFalse);
+          }
+        }
+        expect(left.values.single, isTrue);
+        expect(right.values.single, isFalse);
+      }
+
+      final standard = QS.decode({
+        'a': <String, bool>{leftKey: true},
+        '[a]': <String, bool>{rightKey: false},
+      })['a'] as Map;
+      expect(standard, equals({'singleton-key': true}));
+    });
+
+    test('overlays a list value onto the stored identity-map index key', () {
+      final indexKey = _freshString('1');
+      final target = Map<String, dynamic>.identity()..[indexKey] = 'left';
+      final result = QS.decode({
+        'a': target,
+        '[a]': <dynamic>[const Undefined(), 'right'],
+      })['a'] as Map;
+
+      expect(result.keys.single, same(indexKey));
+      expect(result[indexKey], equals(['left', 'right']));
+      expect(target[indexKey], 'left');
+    });
+
+    test('appends to a copied list while preserving its alias', () {
+      final shared = <dynamic>['first'];
+      final result = QS.decode({'a': shared, 'alias': shared, '[a]': 'next'});
+
+      expect(result['a'], equals(['first', 'next']));
+      expect(result['alias'], same(result['a']));
+      expect(shared, equals(['first']));
+    });
+
+    test('copies a map pulled from a non-list iterable after a scalar', () {
+      final shared = <String, dynamic>{'key': 'value'};
+      final result = QS.decode({
+        'a': 'first',
+        '[a]': _SingleItemIterable(shared),
+        'alias': shared,
+      });
+
+      final list = result['a'] as List;
+      expect(
+          list,
+          equals([
+            'first',
+            {'key': 'value'}
+          ]));
+      expect(list[1], same(result['alias']));
+      expect(list[1], isNot(same(shared)));
+    });
+
+    test('structured copies retain list conflict metadata and aliases', () {
+      final conflict = Utils.markConflict(<dynamic>['first'], BigInt.zero);
+      final result = QS.decode({'a': conflict, 'alias': conflict});
+
+      expect(result['a'], equals(['first']));
+      expect(result['a'], isNot(same(conflict)));
+      expect(result['alias'], same(result['a']));
+      expect(Utils.isConflict(result['a']), isTrue);
+    });
+
+    test('plain map merges preserve the conflict index for the next append',
+        () {
+      final target = Utils.markConflict(
+        <String, dynamic>{'0': 'first', '1': 'second'},
+        BigInt.one,
+      );
+      final merged = Utils.merge(target, {'label': 'named'});
+      expect(
+          Utils.merge(merged, 'third'),
+          equals({
+            '0': 'first',
+            '1': 'second',
+            '2': 'third',
+            'label': 'named',
+          }));
+      expect(target, equals({'0': 'first', '1': 'second'}));
+    });
+
+    test('conflict appends skip occupied identity-map index text', () {
+      final firstKey = _freshString('0');
+      final occupiedKey = _freshString('1');
+      final conflict = Utils.markConflict(
+        Map<String, dynamic>.identity()
+          ..[firstKey] = 'first'
+          ..[occupiedKey] = 'explicit',
+        BigInt.zero,
+      );
+
+      final result = QS.decode({'a': conflict, '[a]': 'next'})['a'] as Map;
+      expect(result.keys.toList(), equals(['0', '1', '2']));
+      expect(result.values.toList(), equals(['first', 'explicit', 'next']));
+      expect(result[occupiedKey], 'explicit');
+      expect(conflict.length, 2);
+    });
+
+    test('broad maps with only string keys keep a copied target aliased', () {
+      final target = <String, dynamic>{'first': 1};
+      final source = <Object, dynamic>{'second': 2};
+      final result = QS.decode({'a': target, '[a]': source, 'alias': target});
+
+      expect(result['a'], equals({'first': 1, 'second': 2}));
+      expect(result['alias'], same(result['a']));
+      expect(target, equals({'first': 1}));
+    });
+
+    test('combines overflow values around occupied sorted-map keys', () {
+      final overflow = Utils.markOverflow(
+        SplayTreeMap<String, dynamic>()..['6'] = 'explicit',
+        5,
+      );
+      final result = Utils.combine(overflow, ['first', 'second']) as Map;
+
+      expect(result, same(overflow));
+      expect(result, equals({'6': 'explicit', '7': 'first', '8': 'second'}));
+      expect(Utils.getOverflowIndex(result), BigInt.from(8));
+    });
+
+    test('an empty overflow source carries its index into the merged map', () {
+      final source = Utils.markOverflow(<String, dynamic>{}, 24);
+      final plain = Utils.merge({'3': 'keep'}, source);
+      expect(Utils.merge(plain, 'next'), equals({'3': 'keep', '25': 'next'}));
+
+      final overflow = Utils.markOverflow(<String, dynamic>{'20': 'keep'}, 20);
+      final merged = Utils.merge(overflow, source);
+      expect(Utils.merge(merged, 'next'), equals({'20': 'keep', '25': 'next'}));
+      expect(source, isEmpty);
+    });
+
+    test('generated source indices merge into the stored numeric identity key',
+        () {
+      final index = BigInt.parse('9007199254740992');
+      final stored = _freshString(index.toString());
+      final target = Map<String, dynamic>.identity()..[stored] = 'left';
+      final source = Utils.markOverflowBigInt(
+        <String, dynamic>{_freshString(index.toString()): 'right'},
+        index,
+        generatedIndices: {index},
+      );
+      final result = QS.decode({'a': target, '[a]': source})['a'] as Map;
+
+      expect(result.keys.single, same(stored));
+      expect(result[stored], equals(['left', 'right']));
+      expect(Utils.getOverflowGeneratedIndices(result), {index});
     });
 
     test(
@@ -1797,6 +2042,8 @@ void main() {
       } else {
         // dart2js: JS strings share primitive identity.
         expect(matchingEntries.length, equals(1));
+        expect(
+            matchingEntries.single.value, ['generated', 'explicit', 'later']);
       }
 
       // 2b. Map+List merge with child widening to pure identity merges canonical key '1'
@@ -1827,6 +2074,7 @@ void main() {
         );
       } else {
         expect(ones.length, equals(1));
+        expect(ones.single.value, ['left', 'explicit', 'later']);
       }
 
       // 3. Suspended child writeback keeps original stored key ref on pure-identity widening.
@@ -1846,6 +2094,7 @@ void main() {
         expect(aWb[sk2], equals('retained'));
       } else {
         expect(aWb.length, equals(1));
+        expect(aWb[sk1], same(aWb));
       }
 
       // 4. Live source reads carry generated overflow provenance updated by a child merge.
@@ -1873,6 +2122,61 @@ void main() {
       expect(shifted['9007199254740993'], equals(['old', 'generated']));
     });
 
+    test('compacting a generated overflow hole clears only its provenance', () {
+      final removedIndex = BigInt.parse('9007199254740992');
+      final retainedIndex = removedIndex + BigInt.one;
+      final removedKey = _freshString(removedIndex.toString());
+      final retainedKey = _freshString(retainedIndex.toString());
+      for (final identity in [false, true]) {
+        final overflow = Utils.markOverflowBigInt(
+          (identity ? Map<String, dynamic>.identity() : <String, dynamic>{})
+            ..[removedKey] = const Undefined()
+            ..[retainedKey] = 'retained',
+          retainedIndex,
+          generatedIndices: {removedIndex, retainedIndex},
+          generatedKeyRefs: identity
+              ? (Set<String>.identity()..addAll([removedKey, retainedKey]))
+              : null,
+        );
+
+        final result = QS.decode({'a': overflow})['a'] as Map;
+        expect(result.keys.single, same(retainedKey));
+        expect(result[retainedKey], 'retained');
+        expect(Utils.getOverflowGeneratedIndices(result), {retainedIndex});
+        expect(Utils.getOverflowIndex(result), retainedIndex);
+        if (identity) {
+          expect(
+            Utils.getOverflowGeneratedKeyRefs(result)!.single,
+            same(retainedKey),
+          );
+        }
+        expect(overflow[removedKey], isA<Undefined>());
+        expect(
+          Utils.getOverflowGeneratedIndices(overflow),
+          {removedIndex, retainedIndex},
+        );
+      }
+    });
+
+    test('compacting the final generated hole clears the empty metadata', () {
+      final index = BigInt.parse('9007199254740992');
+      final key = _freshString(index.toString());
+      final input = Utils.markOverflowBigInt(
+        Map<String, dynamic>.identity()
+          ..[key] = const Undefined()
+          ..['named'] = 'keep',
+        index,
+        generatedIndices: {index},
+        generatedKeyRefs: Set<String>.identity()..add(key),
+      );
+
+      final result = QS.decode({'a': input})['a'] as Map;
+      expect(result.entries.single.value, 'keep');
+      expect(Utils.getOverflowIndex(result), index);
+      expect(Utils.getOverflowGeneratedIndices(result), isNull);
+      expect(Utils.getOverflowGeneratedKeyRefs(result), isNull);
+    });
+
     test(
         'hybrid/standard widening object-key preservation, late overflow promotion, and live source widening',
         () {
@@ -1888,12 +2192,14 @@ void main() {
       final outHybridToPure = QS.decode(<String, dynamic>{
         'a': hybridTarget,
         '[a]': <dynamic, dynamic>{k2: pureRhs},
+        'alias': [hybridTarget],
       });
       final aHybridToPure = outHybridToPure['a'] as Map<dynamic, dynamic>;
       expect(aHybridToPure.length, equals(3));
       expect(aHybridToPure[k1], equals('preserved'));
       expect(identical(aHybridToPure[k2], aHybridToPure), isTrue);
       expect(aHybridToPure[sKey], equals('id'));
+      expect((outHybridToPure['alias'] as List).single, same(aHybridToPure));
 
       // 2. Standard -> hybrid widening remaps a suspended equal-object writeback key
       // to the existing stored object key so no duplicate logical slot is created.

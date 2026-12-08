@@ -55,52 +55,31 @@ final class Utils {
   static final Type _plainDynamicMapType = <dynamic, dynamic>{}.runtimeType;
 
   /// Verified `String`-keyed identity map runtime types (VM & `dart2js`).
-  static final Set<Type> _stringIdentityMapTypes = <Type>{
-    Map<String, dynamic>.identity().runtimeType,
-    Map<String, Object?>.identity().runtimeType,
-    Map<String, Object>.identity().runtimeType,
-    Map<String, String>.identity().runtimeType,
-    Map<String, int>.identity().runtimeType,
-    HashMap<String, dynamic>.identity().runtimeType,
-    HashMap<String, Object?>.identity().runtimeType,
-    HashMap<String, Object>.identity().runtimeType,
-    HashMap<String, String>.identity().runtimeType,
-    HashMap<String, int>.identity().runtimeType,
-  };
+  static final Set<Type> _stringIdentityMapTypes = _identityMapTypes<String>();
 
   /// Verified broad-key identity map runtime types (VM & `dart2js`).
   static final Set<Type> _broadIdentityMapTypes = <Type>{
-    Map<dynamic, dynamic>.identity().runtimeType,
-    Map<dynamic, Object?>.identity().runtimeType,
-    Map<dynamic, Object>.identity().runtimeType,
-    Map<dynamic, String>.identity().runtimeType,
-    Map<dynamic, int>.identity().runtimeType,
-    Map<Object, dynamic>.identity().runtimeType,
-    Map<Object, Object?>.identity().runtimeType,
-    Map<Object, Object>.identity().runtimeType,
-    Map<Object, String>.identity().runtimeType,
-    Map<Object, int>.identity().runtimeType,
-    Map<Object?, dynamic>.identity().runtimeType,
-    Map<Object?, Object?>.identity().runtimeType,
-    Map<Object?, Object>.identity().runtimeType,
-    Map<Object?, String>.identity().runtimeType,
-    Map<Object?, int>.identity().runtimeType,
-    HashMap<dynamic, dynamic>.identity().runtimeType,
-    HashMap<dynamic, Object?>.identity().runtimeType,
-    HashMap<dynamic, Object>.identity().runtimeType,
-    HashMap<dynamic, String>.identity().runtimeType,
-    HashMap<dynamic, int>.identity().runtimeType,
-    HashMap<Object, dynamic>.identity().runtimeType,
-    HashMap<Object, Object?>.identity().runtimeType,
-    HashMap<Object, Object>.identity().runtimeType,
-    HashMap<Object, String>.identity().runtimeType,
-    HashMap<Object, int>.identity().runtimeType,
-    HashMap<Object?, dynamic>.identity().runtimeType,
-    HashMap<Object?, Object?>.identity().runtimeType,
-    HashMap<Object?, Object>.identity().runtimeType,
-    HashMap<Object?, String>.identity().runtimeType,
-    HashMap<Object?, int>.identity().runtimeType,
+    ..._identityMapTypes<dynamic>(),
+    ..._identityMapTypes<Object>(),
+    ..._identityMapTypes<Object?>(),
   };
+
+  static Set<Type> _identityMapTypes<K>() => <Type>{
+        Map<K, dynamic>.identity().runtimeType,
+        Map<K, Object?>.identity().runtimeType,
+        Map<K, Object>.identity().runtimeType,
+        Map<K, String>.identity().runtimeType,
+        Map<K, int>.identity().runtimeType,
+        Map<K, bool>.identity().runtimeType,
+        Map<K, bool?>.identity().runtimeType,
+        HashMap<K, dynamic>.identity().runtimeType,
+        HashMap<K, Object?>.identity().runtimeType,
+        HashMap<K, Object>.identity().runtimeType,
+        HashMap<K, String>.identity().runtimeType,
+        HashMap<K, int>.identity().runtimeType,
+        HashMap<K, bool>.identity().runtimeType,
+        HashMap<K, bool?>.identity().runtimeType,
+      };
 
   /// Tracks array-overflow objects (from listLimit) without mutating user data.
   static final Expando<BigInt> _overflowIndex =
@@ -1340,14 +1319,6 @@ final class Utils {
             final List<dynamic> snapshotKeys =
                 currentSource.keys.toList(growable: false);
             frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
-            if (_isPureIdentityMap(mergeTarget) &&
-                !frame.sourceIsPureIdentity) {
-              frame.preExistingUniqueStringKeys =
-                  capturePreExistingUniqueNumericKeys(
-                mergeTarget,
-                snapshotKeys,
-              );
-            }
             frame.mergeTarget = mergeTarget;
             frame.sourceMap = currentSource;
             frame.lastCheckedSourceMap = currentSource;
@@ -1733,13 +1704,6 @@ final class Utils {
       final List<dynamic> targetList = frame.targetList!;
       if (frame.listIndex >= frame.sourceListLength) {
         releaseActivePair(frame);
-        if (!frame.targetIsSet &&
-            frame.options?.parseLists == false &&
-            targetList.any((final el) => el is Undefined)) {
-          stack.removeLast();
-          frame.onResult(_createDefinedIndexMap(targetList));
-          continue;
-        }
         if (frame.targetIsSet) {
           stack.removeLast();
           frame.onResult(targetList.toSet());
@@ -1757,6 +1721,12 @@ final class Utils {
           );
           stack.removeLast();
           frame.onResult(overflow);
+          continue;
+        }
+        if (frame.options?.parseLists == false &&
+            targetList.any((final el) => el is Undefined)) {
+          stack.removeLast();
+          frame.onResult(_createDefinedIndexMap(targetList));
           continue;
         }
         if (frame.targetConflictIndex != null) {

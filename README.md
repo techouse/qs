@@ -498,10 +498,12 @@ expect(
 );
 ```
 
-[DecodeOptions.listLimit] is a per-list representation threshold, not a global element cap across all keys. With the default limit of
-20, `a[19]=b` can still become a [List] (sparse list merging counts occupied elements rather than holes), while `a[20]=b` falls back to a [Map] without discarding values.
+[DecodeOptions.listLimit] sets the representation threshold for each list. With the default limit of
+20, `a[19]=b` can still become a [List], while `a[20]=b` falls back to a [Map] without discarding values.
+List-to-list merges count occupied slots. Prepending a scalar instead checks the resulting list's
+full length, including holes, so `a=x&a[19]=y` produces `{'a': {'0': 'x', '20': 'y'}}`.
 With `comma: true`, a single value can expand into more elements than the threshold; set
-[DecodeOptions.throwOnLimitExceeded] to `true` to reject an oversized list or comma group (including one under `[]=`). Even with `throwOnLimitExceeded: true`, each list is bounded independently up to `parameterLimit * listLimit` total elements. Note that scalar fields and explicitly allowed empty lists (`a[]=` with `allowEmptyLists: true`) still succeed when `listLimit <= 0`.
+[DecodeOptions.throwOnLimitExceeded] to `true` to reject an oversized list or comma group (including one under `[]=`). In strict mode, each list is bounded by `listLimit`. Across all lists in a query string, the total can reach `parameterLimit * listLimit` elements. Scalar fields and explicitly allowed empty lists (`a[]=` with `allowEmptyLists: true`) still succeed when `listLimit <= 0`.
 
 To disable List parsing entirely, set [DecodeOptions.parseLists] to `false`.
 
@@ -1340,7 +1342,7 @@ expect(
 - **HTML numeric entities above `U+10FFFF`**: Out-of-range decimal entities (`> 0x10FFFF`) are preserved literally with bounded ASCII digit accumulation instead of wrapping or truncating.
 - **Structured-input cyclic merge safety**: Decoding pre-parsed `Map` inputs iteratively copies caller-owned `Map`/`List` containers without mutation and includes an active-pair cycle guard (derived from upstream `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping infinitely.
 - **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true`, and `a.[b]` skips the degenerate dot before `[`.
-- **Custom map key-equality fallback**: Standard maps, verified `Map.identity()` / `HashMap.identity()` types, and any map (including `SplayTreeMap` or custom `LinkedHashMap`) containing `==`-colliding keys are preserved through copy, merge, and compact; non-colliding opaque custom `Map` implementations whose custom `equals`/`hashCode`/`compare` closures cannot be introspected in Dart normalize to insertion-ordered `LinkedHashMap`.
+- **Custom map key-equality fallback**: Standard maps, verified `Map.identity()` / `HashMap.identity()` types, and any map (including `SplayTreeMap` or custom `LinkedHashMap`) containing `==`-colliding keys are preserved through copy, merge, and compact. For identity maps without visible collisions, use `Map<String, dynamic>.identity()` or `Map<Object?, dynamic>.identity()` if the original generic type is unrecognized. Dart exposes no equality-policy accessor, so unrecognized maps without visible collisions normalize to insertion-ordered `LinkedHashMap`.
 - **`dart2js` JS-string identity in `Map.identity()`**: On the Dart VM, `Map.identity()` keeps distinct `String` object instances with equal text separate (for example, an explicit string key colliding with a generated overflow key across consecutive shifts); under `dart2js`, JavaScript strings are primitives compared by value, so equal-text `String` keys merge by value.
 - **Latin-1 `Format.rfc1738` parentheses**: When encoding with `charset: latin1` and `format: Format.rfc1738`, `Utils.escape` leaves `(` and `)` unescaped (for example `{'a': '()'}` encodes as `a=()`, whereas Node `qs` emits `a=%28%29` under `iso-8859-1` + `RFC1738`).
 - **Numeric-root `[]` list-length checks (Decision D10)**: When decoding structured `Map` inputs whose key ends in `[]` with a canonical numeric root (such as `{'0[]': [['a', 'b']]}`), with `throwOnLimitExceeded: true` the existing `List` length or UTF-16 `String` length at that index counts toward `listLimit` (independent of `parseLists`); map-owned `'length'` keys and JavaScript `Array.prototype` properties are intentionally not duck-typed as list lengths.
