@@ -207,9 +207,13 @@ final class DecodeOptions with Equatable {
   ///
   /// This applies to:
   ///  • parameter count over [parameterLimit],
-  ///  • per-list growth beyond [listLimit] (total elements across a query can
-  ///    still reach `parameterLimit * listLimit`), and
+  ///  • parser-built lists growing beyond [listLimit] (their total across a
+  ///    query can still reach `parameterLimit * listLimit`), and
   ///  • (in combination with [strictDepth]) exceeding [depth].
+  ///
+  /// With [comma] disabled, a list returned directly by a custom value decoder
+  /// for a plain parameter can exceed [listLimit]. The decoder can enforce
+  /// its own bound on that list.
   ///
   /// **Note:** when [listLimit] is `0` or negative, scalar parameters and
   /// explicitly allowed empty lists (`a[]=` with [allowEmptyLists] enabled)
