@@ -113,8 +113,9 @@ final class DecodeOptions with Equatable {
   /// per-list limit also applies to empty-bracket pushes (`a[]`), comma groups,
   /// and duplicate combines: once growth exceeds the limit, the list is
   /// converted to a map with string indices to preserve values (matching Node
-  /// `qs` `arrayLimit` semantics). Sparse list merging counts occupied elements
-  /// rather than holes.
+  /// `qs` `arrayLimit` semantics). List-to-list merges count occupied slots.
+  /// Prepending a scalar checks the resulting list's full length, including
+  /// holes.
   ///
   /// **Zero and negative values:** passing `listLimit <= 0` (e.g. `0` or `-1`)
   /// disables numeric-index list creation (`a[0]=b` becomes a map key or throws
