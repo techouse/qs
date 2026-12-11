@@ -198,7 +198,7 @@ extension _$Encode on QS {
             } else {
               final String valueString = obj is ByteBuffer
                   ? _byteBufferToString(obj, config.charset)
-                  : obj.toString();
+                  : Utils.toJsString(obj);
               fragment =
                   '${config.formatter(materializedPath())}=${config.formatter(valueString)}';
             }
@@ -251,7 +251,7 @@ extension _$Encode on QS {
 
             if (joinList.isNotEmpty) {
               final String objKeysValue = joinList
-                  .map((final e) => e != null ? e.toString() : '')
+                  .map((final e) => e != null ? Utils.toJsString(e) : '')
                   .join(',');
 
               objKeys = [
@@ -377,7 +377,7 @@ extension _$Encode on QS {
           }
 
           // Build the next key path segment using either bracket or dot notation.
-          final String keyString = key.toString();
+          final String keyString = Utils.toJsString(key);
           final String encodedKey = config.allowDots &&
                   config.encodeDotInKeys &&
                   keyString.contains('.')
@@ -501,7 +501,7 @@ extension _$Encode on QS {
             current is ByteBuffer) {
           final String valueString = current is ByteBuffer
               ? _byteBufferToString(current, config.charset)
-              : current.toString();
+              : Utils.toJsString(current);
           final String out =
               '${config.formatter(path.toString())}=${config.formatter(valueString)}';
           return out;
@@ -522,7 +522,7 @@ extension _$Encode on QS {
           final MapEntry<dynamic, dynamic> entry = current.entries.first;
           path
             ..write('[')
-            ..write(entry.key.toString())
+            ..write(Utils.toJsString(entry.key))
             ..write(']');
           current = entry.value;
           continue;

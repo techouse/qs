@@ -1910,10 +1910,28 @@ final class Utils {
     return buffer.toString();
   }
 
+  /// Formats a [double] like JavaScript `String(x)`.
+  ///
+  /// `double.toString` already writes the shortest round-trip digits with
+  /// JavaScript's notation rules (plain from `1e-7` up to `1e21`, otherwise
+  /// `1e+21` / `1e-7`), but on the VM it adds `.0` to whole numbers and keeps
+  /// the sign of `-0.0`. JavaScript writes `2` and `0`.
+  static String formatDouble(final double value) {
+    if (value == 0) return '0';
+    final String text = value.toString();
+    return text.endsWith('.0') ? text.substring(0, text.length - 2) : text;
+  }
+
+  /// Stringifies a scalar or key like JavaScript `String(x)`: doubles via
+  /// [formatDouble], anything else via `toString()`.
+  static String toJsString(final Object? value) =>
+      value is double ? formatDouble(value) : value.toString();
+
   /// Percent-encodes a **scalar** value into a query-safe token.
   ///
   /// - Returns `''` for container/sentinel types (Map/Iterable/Symbol/Record/Future/Undefined).
-  /// - Accepts `ByteBuffer` (decoded using `charset`) and any other scalar via `toString()`.
+  /// - Accepts `ByteBuffer` (decoded using `charset`) and any other scalar via
+  ///   `toString()`; doubles are written like JavaScript (see [formatDouble]).
   /// - Chunks long strings in `_segmentLimit` pieces for throughput.
   /// - When `format == Format.rfc1738`, allows `(` and `)` as unreserved.
   /// - When `charset == latin1`, falls back to [escape] and converts JavaScript
@@ -1950,7 +1968,9 @@ final class Utils {
             // Strict decoding would throw and break Node qs parity for raw byte buffers.
             ? utf8.decode(value.asUint8List(), allowMalformed: true)
             : latin1.decode(value.asUint8List()))
-        : value?.toString();
+        : value == null
+            ? null
+            : toJsString(value);
 
     if (str?.isEmpty ?? true) {
       return '';
