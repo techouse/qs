@@ -1913,7 +1913,7 @@ final class Utils {
   /// Formats a [double] like JavaScript `String(x)`.
   ///
   /// `double.toString` already writes the shortest round-trip digits with
-  /// JavaScript's notation rules (plain from `1e-7` up to `1e21`, otherwise
+  /// JavaScript's notation rules (plain from `1e-6` up to `1e21`, otherwise
   /// `1e+21` / `1e-7`), but on the VM it adds `.0` to whole numbers and keeps
   /// the sign of `-0.0`. JavaScript writes `2` and `0`.
   static String formatDouble(final double value) {

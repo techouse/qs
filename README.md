@@ -995,7 +995,7 @@ expect(
 ```
 
 [double] values are written like JavaScript `String(x)` on every platform: the shortest digits that round-trip,
-plain notation from `1e-7` up to `1e21`, otherwise a lower-case exponent with a sign, and no trailing `.0` (the Dart
+plain notation from `1e-6` up to `1e21`, otherwise a lower-case exponent with a sign, and no trailing `.0` (the Dart
 VM's `toString` adds one). `-0.0` becomes `0`; `NaN` and `Infinity` are unchanged.
 
 ```dart
