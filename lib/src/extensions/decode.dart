@@ -473,6 +473,11 @@ extension _$Decode on QS {
             options,
             currentListLength,
           );
+    // A comma group split here (object input) is subject to `listLimit` like
+    // one split while tokenizing a query string: past it, it becomes an object.
+    if (!valuesParsed && !identical(leaf, val) && leaf is List) {
+      leaf = _promoteCommaListIfNeeded(leaf, options);
+    }
 
     for (int i = chain.length - 1; i >= 0; --i) {
       dynamic obj;

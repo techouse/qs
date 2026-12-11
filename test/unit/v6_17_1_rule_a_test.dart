@@ -38,15 +38,21 @@ final class _SingleItemIterable<T> extends Iterable<T> {
 
 void main() {
   group('qs v6.17.1 Rule A: U1, U2, U21 merge & conflict lifecycle', () {
-    test('counts sparse span for a scalar prepended to a list', () {
+    test(
+        'counts elements, not the sparse span, for a scalar prepended to a list',
+        () {
       const input = 'a=x&a[19]=y';
-      final result = QS.decode(input)['a'];
-      expect(result, equals({'0': 'x', '20': 'y'}));
-      expect(Utils.isOverflow(result), isTrue);
+      // two elements fit `listLimit: 20`, however far apart they sit (6.17.2)
+      expect(QS.decode(input)['a'], equals(['x', 'y']));
+      expect(
+        QS.decode(input, const DecodeOptions(throwOnLimitExceeded: true))['a'],
+        equals(['x', 'y']),
+      );
+      // a third element does not fit `listLimit: 2`
       expect(
         () => QS.decode(
-          input,
-          const DecodeOptions(throwOnLimitExceeded: true),
+          'a=x&a[1]=y&a[2]=z',
+          const DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
         ),
         throwsRangeError,
       );
@@ -210,19 +216,20 @@ void main() {
       expect(Utils.isOverflow(merged), isTrue);
     });
 
-    test('U1: primitive-first strictMerge is not conflict-marked in v6.17.1',
+    test(
+        'U1: primitive-first strictMerge conflicts also append later conflicts',
         () {
+      // Node qs 6.17.2: the conflict that starts with the primitive is
+      // conflict-marked too, so `[a]=r` appends instead of wrapping a pair.
       expect(
         QS.decode('a=p&a[z]=o&a[y]=q&[a]=r'),
         equals({
-          'a': [
-            {
-              '0': 'p',
-              '1': {'z': 'o'},
-              'y': 'q',
-            },
-            'r',
-          ],
+          'a': {
+            '0': 'p',
+            '1': {'z': 'o'},
+            '2': 'r',
+            'y': 'q',
+          },
         }),
       );
     });
@@ -235,10 +242,11 @@ void main() {
           'a': {'21': 'x', '22': 'y'},
         }),
       );
+      // the target takes 0; an overflow source without 0 keeps its indices
       expect(
         QS.decode('a=y&a[21]=x'),
         equals({
-          'a': {'0': 'y', '22': 'x'},
+          'a': {'0': 'y', '21': 'x'},
         }),
       );
       expect(
@@ -405,12 +413,15 @@ void main() {
 
       // Scalar-first sparse list merges preserve Undefined holes before listLimit
       // enforcement, matching Node qs v6.17.1.
+      // ...but only the elements that exist count toward the limit (6.17.2).
       expect(
-        () => QS.decode(
+        QS.decode(
           'a=s&a[1]=x',
           const DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
         ),
-        throwsA(isA<RangeError>()),
+        equals({
+          'a': ['s', 'x'],
+        }),
       );
       expect(
         QS.decode(
@@ -418,15 +429,21 @@ void main() {
           const DecodeOptions(listLimit: 2),
         ),
         equals({
-          'a': {'0': 's', '2': 'x'},
+          'a': ['s', 'x'],
         }),
       );
       expect(
-        () => QS.decode(
+        QS.decode(
           'a[q][1]=v&a[0]=x&a[0][1]=z&a[][1]=',
           const DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
         ),
-        throwsA(isA<RangeError>()),
+        equals({
+          'a': {
+            'q': ['v'],
+            '0': ['x', 'z'],
+            '1': '',
+          },
+        }),
       );
       expect(
         QS.decode(
@@ -436,7 +453,7 @@ void main() {
         equals({
           'a': {
             'q': ['v'],
-            '0': {'0': 'x', '2': 'z'},
+            '0': ['x', 'z'],
             '1': '',
           },
         }),
@@ -454,12 +471,13 @@ void main() {
         ),
         equals({
           'a': {
-            '0': ['', 'q'],
+            '0': '',
             '1': 'x',
             '2': [
               {'0': 'q', '1': 'x', '2': 'y'},
-              'y',
             ],
+            '3': 'q',
+            '4': 'y',
           },
         }),
       );
@@ -513,7 +531,7 @@ void main() {
         expect(
           QS.decode('a=y&a[$n]=x'),
           equals({
-            'a': {'0': 'y', nPlus1: 'x'},
+            'a': {'0': 'y', n: 'x'},
           }),
           reason: 'reverse at N=$n',
         );
@@ -596,7 +614,8 @@ void main() {
         equals({
           'a': {
             '0': 'y',
-            '9007199254740992': ['x', 'kept'],
+            '9007199254740991': 'x',
+            '9007199254740992': 'kept',
           },
         }),
       );
@@ -627,19 +646,47 @@ void main() {
         equals({BigInt.parse('9007199254740993')}),
       );
 
-      // Direct explicit-key-before-shift.
-      final ovShift = Utils.markOverflowBigInt(
+      // Direct explicit-key merge without a `0` slot: the scalar takes `0`
+      // and the source keeps the indices it was given (Node qs 6.17.2).
+      final ovNoShift = Utils.markOverflowBigInt(
         <String, dynamic>{
           '9007199254740991': 'x',
           '9007199254740992': 'kept',
         },
-        BigInt.parse('9007199254740991'),
+        BigInt.parse('9007199254740992'),
+      );
+      final unshiftedExplicit =
+          Utils.merge('s', ovNoShift) as Map<String, dynamic>;
+      expect(
+        unshiftedExplicit,
+        equals({
+          '0': 's',
+          '9007199254740991': 'x',
+          '9007199254740992': 'kept',
+        }),
+      );
+      expect(
+        Utils.getOverflowIndex(unshiftedExplicit),
+        equals(BigInt.parse('9007199254740992')),
+      );
+
+      // Direct explicit-key-before-shift: a source holding `0` shifts by one.
+      final ovShift = Utils.markOverflowBigInt(
+        <String, dynamic>{
+          '0': 'z',
+          '9007199254740991': 'x',
+          '9007199254740992': 'kept',
+        },
+        BigInt.parse('9007199254740992'),
       );
       final shiftedExplicit = Utils.merge('s', ovShift) as Map<String, dynamic>;
       expect(
         shiftedExplicit,
         equals({
           '0': 's',
+          '1': 'z',
+          // 2^53 is not an array index (Decision D9): it stays a named key and
+          // the shifted index 2^53 - 1 + 1 moves to the next free slot.
           '9007199254740992': 'kept',
           '9007199254740993': 'x',
         }),
@@ -663,15 +710,34 @@ void main() {
         Utils.getOverflowGeneratedIndices(ovAppended),
         equals({BigInt.parse('9007199254740992')}),
       );
-      final ovShifted = Utils.merge('s', ovAppended) as Map<String, dynamic>;
+      // No `0` slot: the scalar goes first and nothing shifts.
+      final ovUnshifted = Utils.merge('s', ovAppended) as Map<String, dynamic>;
+      expect(
+        ovUnshifted.keys.toList(),
+        equals(['0', '9007199254740991', '9007199254740992']),
+      );
+      expect(
+        Utils.getOverflowIndex(ovUnshifted),
+        equals(BigInt.parse('9007199254740992')),
+      );
+
+      // With a `0` slot (a list-like append): shift preserves generated provenance.
+      final ovZero = Utils.markOverflowBigInt(
+        <String, dynamic>{'0': 'w', '9007199254740991': 'x'},
+        BigInt.parse('9007199254740991'),
+      );
+      final ovZeroAppended = Utils.merge(ovZero, 'y') as Map<String, dynamic>;
+      final ovShifted =
+          Utils.merge('s', ovZeroAppended) as Map<String, dynamic>;
       expect(
         ovShifted.keys.toList(),
-        equals(['0', '9007199254740992', '9007199254740993']),
+        equals(['0', '1', '9007199254740992', '9007199254740993']),
       );
       expect(
         ovShifted,
         equals({
           '0': 's',
+          '1': 'w',
           '9007199254740992': 'x',
           '9007199254740993': 'y',
         }),
@@ -696,15 +762,16 @@ void main() {
         shiftedCombo,
         equals({
           '0': 's',
+          '9007199254740991': 'x',
           '9007199254740992': 'kept',
-          '9007199254740993': 'x',
-          '9007199254740994': 'y',
+          '9007199254740993': 'y',
         }),
       );
 
       // Direct mixed overflow map with 4,301-digit explicit key + append + shift.
       final ovHuge = Utils.markOverflowBigInt(
         <String, dynamic>{
+          '0': 'z',
           '9007199254740991': 'x',
           hugeKey: 'big',
         },
@@ -717,6 +784,7 @@ void main() {
         ovHugeShifted,
         equals({
           '0': 's',
+          '1': 'z',
           '9007199254740992': 'x',
           '9007199254740993': 'y',
           hugeKey: 'big',
@@ -758,8 +826,8 @@ void main() {
         shifted,
         equals({
           '0': 's',
+          '9007199254740991': 'x',
           '9007199254740992': 'explicit',
-          '9007199254740993': 'x',
         }),
       );
 
@@ -1129,10 +1197,13 @@ void main() {
         for (final (first, second) in [(left, right), (right, left)]) {
           final result = QS.decode({'a': first, '[a]': second})['a'] as Map;
           if (identical(leftKey, rightKey)) {
-            // Equal JS strings collide and a false merge source is skipped.
+            // Equal JS strings collide and both values are kept (a falsy
+            // source is no longer skipped as of Node qs 6.17.2).
             expect(
               result.values.single,
-              second.values.single == true ? equals([false, true]) : isTrue,
+              second.values.single == true
+                  ? equals([false, true])
+                  : equals([true, false]),
             );
           } else {
             expect(result.length, 2);
@@ -1149,7 +1220,11 @@ void main() {
         'a': <String, bool>{leftKey: true},
         '[a]': <String, bool>{rightKey: false},
       })['a'] as Map;
-      expect(standard, equals({'singleton-key': true}));
+      expect(
+          standard,
+          equals({
+            'singleton-key': [true, false]
+          }));
     });
 
     test('overlays a list value onto the stored identity-map index key', () {
@@ -1392,8 +1467,10 @@ void main() {
       );
 
       // Per-reference generated provenance across TWO consecutive shifts.
+      // The `0` slot makes each scalar merge shift the source (a source without
+      // `0` keeps its indices as of Node qs 6.17.2).
       final ov0 = Utils.markOverflowBigInt(
-        <String, dynamic>{'9007199254740991': 'x'},
+        <String, dynamic>{'0': 'w', '9007199254740991': 'x'},
         BigInt.parse('9007199254740991'),
       );
       final ovAppended = Utils.merge(ov0, 'y') as Map;
@@ -1410,6 +1487,10 @@ void main() {
         expect(
           shift1.entries.singleWhere((e) => e.key == '0').value,
           equals('s1'),
+        );
+        expect(
+          shift1.entries.singleWhere((e) => e.key == '1').value,
+          equals('w'),
         );
         expect(
           shift1.entries.singleWhere((e) => e.key == '9007199254740992').value,
@@ -1433,6 +1514,10 @@ void main() {
           equals('s1'),
         );
         expect(
+          shift2.entries.singleWhere((e) => e.key == '2').value,
+          equals('w'),
+        );
+        expect(
           shift2.entries.singleWhere((e) => e.key == '9007199254740992').value,
           equals('kept'),
         );
@@ -1453,15 +1538,20 @@ void main() {
           ..[k555a] = 'first'
           ..[k555b] = 'second';
         final merged555 = QS.decode(<String, dynamic>{
+          'a[0]': 'z',
           'a[21]': 'x',
           '[a]': idTwo555,
         })['a'] as Map;
-        expect(merged555.length, equals(3));
+        expect(merged555.length, equals(4));
         expect(merged555[k555a], equals('first'));
         expect(merged555[k555b], equals('second'));
 
         final shifted555 = Utils.merge('s', merged555) as Map;
-        expect(shifted555.length, equals(4));
+        expect(shifted555.length, equals(5));
+        expect(
+          shifted555.entries.singleWhere((e) => e.key == '1').value,
+          equals('z'),
+        );
         expect(
           shifted555.entries.singleWhere((e) => e.key == '0').value,
           equals('s'),
@@ -1706,7 +1796,7 @@ void main() {
         }),
       );
 
-      // listLimit=0 soft overflow for a[]=1,2&a[0]=3 matches Node v6.17.1.
+      // listLimit=0 soft overflow for a[]=1,2&a[0]=3 matches Node v6.17.2.
       expect(
         QS.decode(
           'a[]=1,2&a[0]=3',
@@ -1714,7 +1804,8 @@ void main() {
         ),
         equals({
           'a': {
-            '0': {'0': '1', '1': '2', '2': '3'},
+            '0': ['1', '2'],
+            '1': '3',
           },
         }),
       );
@@ -2116,10 +2207,12 @@ void main() {
         '[a]': liveProvSrc,
       });
       final liveProvA = outLiveProv['a'] as Map<dynamic, dynamic>;
-      expect(liveProvA['9007199254740992'], equals(['old', 'generated']));
+      // Node qs 6.17.2 keeps `old` (a named-key overflow merge does not append).
+      expect(liveProvA['9007199254740992'], equals('old'));
+      // `liveProvA` holds no `0` slot, so the scalar goes first and nothing shifts.
       final shifted = Utils.merge('s', liveProvA) as Map<dynamic, dynamic>;
       expect(shifted['0'], equals('s'));
-      expect(shifted['9007199254740993'], equals(['old', 'generated']));
+      expect(shifted['9007199254740992'], equals('old'));
     });
 
     test('compacting a generated overflow hole clears only its provenance', () {
@@ -2329,7 +2422,13 @@ void main() {
           '[a]': nestedSrc,
         })['a'] as Map<dynamic, dynamic>;
         expect(sharedOut.length, equals(depth * 2 + 2));
-        expect(sharedOut['0'], equals('keep'));
+        // A null source value is merged (not skipped) as of Node qs 6.17.2, so
+        // the repeated `'0': null` rewrites accumulate behind `keep` and pass
+        // the list limit into an overflow map.
+        final zero = sharedOut['0'] as Map<dynamic, dynamic>;
+        expect(zero['0'], equals('keep'));
+        expect(zero.length, equals(depth + 1));
+        expect(zero.values.skip(1).every((final v) => v == null), isTrue);
         expect(sharedOut['end'], isTrue);
         expect(identical(sharedOut[firstKey], sharedOut), isTrue);
         expect(identical(sharedOut[lastKey], sharedOut), isTrue);
@@ -2367,7 +2466,7 @@ void main() {
           const DecodeOptions(strictNullHandling: true),
         ),
         equals({
-          'a': {'0': null, '21': 'b'},
+          'a': {'0': null, '20': 'b'},
         }),
       );
       expect(
@@ -2376,7 +2475,7 @@ void main() {
           const DecodeOptions(strictNullHandling: true),
         ),
         equals({
-          'a': {'0': null, '9007199254740992': 'x'},
+          'a': {'0': null, '9007199254740991': 'x'},
         }),
       );
       expect(
@@ -2422,11 +2521,12 @@ void main() {
       // Occupied explicit keys at 2^53 and 2^53+1 are skipped during consecutive appends
       // and stay unshifted across consecutive scalar-first shifts.
       final Map<String, dynamic> skipped = QS.decode(
-        'a[9007199254740991]=x&a[9007199254740992]=e1&a[9007199254740993]=e2&a=y&[a]=z',
+        'a[0]=w&a[9007199254740991]=x&a[9007199254740992]=e1&a[9007199254740993]=e2&a=y&[a]=z',
       );
       expect(
         skipped['a'],
         equals({
+          '0': 'w',
           '9007199254740991': 'x',
           '9007199254740992': 'e1',
           '9007199254740993': 'e2',
@@ -2442,6 +2542,7 @@ void main() {
         shifted1,
         equals({
           '0': 's1',
+          '1': 'w',
           '9007199254740992': 'e1',
           '9007199254740993': 'e2',
           '9007199254740994': 'x',
@@ -2458,6 +2559,7 @@ void main() {
         equals({
           '0': 's2',
           '1': 's1',
+          '2': 'w',
           '9007199254740992': 'e1',
           '9007199254740993': 'e2',
           '9007199254740995': 'x',
@@ -2471,6 +2573,7 @@ void main() {
         // instance stays unshifted while distinct generated key shifts monotonically.
         final String explicitKey = _freshString('9007199254740992');
         final Map<dynamic, dynamic> idBase = Map<dynamic, dynamic>.identity();
+        idBase['0'] = 'zero';
         idBase['9007199254740991'] = 'base';
         final Map<dynamic, dynamic> idOv = Utils.merge(
           idBase,

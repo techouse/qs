@@ -3040,9 +3040,7 @@ void main() {
       final resultZero =
           QS.decode('a[]=b&a[0]=c', const DecodeOptions(listLimit: 0));
       expect(resultZero['a'], isA<Map<String, dynamic>>());
-      expect(resultZero['a'], {
-        '0': {'0': 'b', '1': 'c'}
-      });
+      expect(resultZero['a'], {'0': 'b', '1': 'c'});
       expect(Utils.isOverflow(resultZero['a']), isTrue);
 
       final resultOne =
@@ -3055,9 +3053,7 @@ void main() {
       final resultZero =
           QS.decode('a[0]=b&a[]=c', const DecodeOptions(listLimit: 0));
       expect(resultZero['a'], isA<Map<String, dynamic>>());
-      expect(resultZero['a'], {
-        '0': {'0': 'b', '1': 'c'}
-      });
+      expect(resultZero['a'], {'0': 'b', '1': 'c'});
       expect(Utils.isOverflow(resultZero['a']), isTrue);
 
       final resultOne =

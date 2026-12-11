@@ -93,6 +93,11 @@ final class Utils {
   static final Expando<Set<String>> _overflowGeneratedKeyRefs =
       Expando<Set<String>>('qsOverflowGeneratedKeyRefs');
 
+  /// Tracks overflow maps that hold a named (non-index) key or were merged
+  /// into as an object: those are objects past `listLimit`, not stand-ins for
+  /// an array, so a later array does not merge into them as an array.
+  static final Expando<bool> _namedOverflow = Expando<bool>('qsNamedOverflow');
+
   /// Tracks containers created by `strictMerge` object/primitive conflicts.
   static final Expando<BigInt> _conflictIndex =
       Expando<BigInt>('qsConflictIndex');
@@ -193,6 +198,12 @@ final class Utils {
     final Map<dynamic, dynamic> obj,
   ) =>
       _overflowGeneratedKeyRefs[obj];
+
+  static bool _isNamedOverflow(final Map<dynamic, dynamic> obj) =>
+      _namedOverflow[obj] == true;
+
+  static void _markNamedOverflow(final Map<dynamic, dynamic> obj) =>
+      _namedOverflow[obj] = true;
 
   /// Returns the tracked max numeric index for an overflow map, or `-1`.
   static BigInt _getOverflowIndex(final Map<dynamic, dynamic> obj) =>
@@ -447,6 +458,7 @@ final class Utils {
         generatedIndices: dstGen,
         generatedKeyRefs: dstRefs,
       );
+      if (_isNamedOverflow(src)) _markNamedOverflow(dst);
     }
     if (isConflict(src)) {
       markConflict(dst, _getConflictIndex(src));
@@ -624,7 +636,11 @@ final class Utils {
     final List<dynamic> result,
     final DecodeOptions? options,
   ) {
-    if (options == null || result.length <= options.listLimit) {
+    // Parsed lists keep `Undefined` holes until `compact`, and `a[n]` alone
+    // leaves `n` of them: only the elements that exist count toward the limit.
+    if (options == null ||
+        result.length <= options.listLimit ||
+        _countDefinedElements(result) <= options.listLimit) {
       return result;
     }
     if (options.throwOnLimitExceeded) {
@@ -1027,7 +1043,9 @@ final class Utils {
         final dynamic currentSource =
             _resolveReplacement(frame.source, widenedReplacements);
 
-        if (_isFalsyMergeSource(currentSource)) {
+        // Only the absence of a value merges to nothing: `null`, `''`, `0` and
+        // `false` are values to merge, like any other (Node qs 6.17.2).
+        if (currentSource is Undefined) {
           stack.removeLast();
           frame.onResult(currentTarget);
           continue;
@@ -1165,6 +1183,10 @@ final class Utils {
                     definedKeys,
                   );
                 }
+                // An overflow map standing for an array takes an array the way
+                // an array does (see `MergeFrame.appendCollisions`).
+                frame.appendCollisions = isOverflow(currentTarget) &&
+                    !_isNamedOverflow(currentTarget);
                 frame.mergeTarget = mergeTarget;
                 frame.sourceMap = null;
                 frame.lastCheckedSourceMap = null;
@@ -1241,6 +1263,15 @@ final class Utils {
               continue;
             }
             final String? key = _legacyScalarMergeKey(currentSource);
+            if (key == null && currentSource != null && currentSource != '') {
+              // A Date, a Uri or another opaque object is a value, not a key:
+              // it pairs with the target instead of being dropped.
+              stack.removeLast();
+              frame.onResult(
+                _limitedPair(currentTarget, currentSource, frame.options),
+              );
+              continue;
+            }
             if (key == null || _isProtectedObjectKey(key)) {
               stack.removeLast();
               frame.onResult(currentTarget);
@@ -1315,6 +1346,14 @@ final class Utils {
             }
             if (currentTarget is List && isConflict(currentTarget)) {
               markConflict(mergeTarget, BigInt.from(currentTarget.length - 1));
+            } else if (currentTarget is List && isOverflow(currentSource)) {
+              // An overflow map is an array past `listLimit`: an array that
+              // meets it becomes one too, and the two merge as arrays.
+              markOverflowBigInt(
+                mergeTarget,
+                BigInt.from(currentTarget.length - 1),
+              );
+              frame.appendCollisions = true;
             }
             final List<dynamic> snapshotKeys =
                 currentSource.keys.toList(growable: false);
@@ -1335,6 +1374,20 @@ final class Utils {
               stringKeyed: currentSource is Map<String, dynamic>,
             );
             if (currentTarget is Undefined) {
+              for (final MapEntry<dynamic, dynamic> entry
+                  in currentSource.entries) {
+                resultMap[entry.key] = entry.value;
+              }
+              _copyMapMetadata(currentSource, resultMap);
+              stack.removeLast();
+              frame.onResult(resultMap);
+              continue;
+            }
+            // The target goes at 0. A source that already holds 0 is an
+            // appended list and shifts by 1, but one without 0 (like `a[20]`
+            // past `listLimit`) keeps the indices it was given.
+            if (!currentSource.keys.any((final dynamic k) => k == '0')) {
+              resultMap['0'] = currentTarget;
               for (final MapEntry<dynamic, dynamic> entry
                   in currentSource.entries) {
                 resultMap[entry.key] = entry.value;
@@ -1453,7 +1506,16 @@ final class Utils {
             if (currentTarget is! Undefined) currentTarget,
             currentSource,
           ];
-          frame.onResult(_enforceListLimit(combined, frame.options));
+          final dynamic limited = _enforceListLimit(combined, frame.options);
+          // A scalar meeting an object under `strictMerge` starts a conflict
+          // list, so that later conflicts on the path append to it.
+          frame.onResult(
+            identical(limited, combined) &&
+                    currentTarget is! Undefined &&
+                    (frame.options?.strictMerge ?? true)
+                ? markConflict(combined, BigInt.from(combined.length - 1))
+                : limited,
+          );
           continue;
         }
 
@@ -1502,6 +1564,9 @@ final class Utils {
               generatedIndices: liveGen,
               generatedKeyRefs: liveRefs,
             );
+            if (_isNamedOverflow(currentTarget)) {
+              _markNamedOverflow(mergeTarget);
+            }
           }
           if (isConflict(currentTarget)) {
             markConflict(mergeTarget, _getConflictIndex(currentTarget));
@@ -1515,6 +1580,10 @@ final class Utils {
           }
         }
 
+        frame.appendCollisions = targetOverflow &&
+            isOverflow(currentSource) &&
+            !_isNamedOverflow(currentTarget) &&
+            !isConflict(currentTarget);
         final List<dynamic> snapshotKeys =
             currentSource.keys.toList(growable: false);
         frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
@@ -1630,6 +1699,24 @@ final class Utils {
 
           if (mergeTarget.containsKey(targetKey)) {
             final dynamic childTarget = mergeTarget[targetKey];
+            if (frame.appendCollisions &&
+                !(_isMergeContainer(childTarget) &&
+                    _isMergeContainer(entryValue))) {
+              // Taken index, not two containers: append after the highest one.
+              final (BigInt nextIndex, String nextKey) = _nextFreeIndex(
+                mergeTarget,
+                _getOverflowIndex(mergeTarget),
+                liveNumericKeys: _isPureIdentityMap(mergeTarget) ||
+                        mergeTarget is SplayTreeMap
+                    ? getLiveUniqueNumericKeys(mergeTarget)
+                    : null,
+              );
+              mergeTarget[nextKey] = entryValue;
+              recordLiveNumericKey(mergeTarget, nextKey);
+              _setOverflowIndex(mergeTarget, nextIndex);
+              _recordOverflowGenerated(mergeTarget, nextIndex, nextKey);
+              continue;
+            }
             frame.hasPendingWriteKey = true;
             frame.pendingWriteKey = targetKey;
             stack.add(
@@ -1676,6 +1763,13 @@ final class Utils {
             rawKey,
             targetKey,
           );
+          if (frame.appendCollisions &&
+              (rawKey is! String ||
+                  (parseCanonicalIndex(rawKey) == null &&
+                      _parseLiveGeneratedIndex(mergeTarget, targetKey) ==
+                          null))) {
+            _markNamedOverflow(mergeTarget);
+          }
           continue;
         }
 
@@ -1689,6 +1783,14 @@ final class Utils {
           } else if (sMax > _getOverflowIndex(mergeTarget)) {
             _setOverflowIndex(mergeTarget, sMax);
           }
+        }
+
+        // An object merged into an overflow map makes it an object past
+        // `listLimit`, no longer a stand-in for an array.
+        if (!frame.appendCollisions &&
+            frame.sourceKeys!.isNotEmpty &&
+            isOverflow(mergeTarget)) {
+          _markNamedOverflow(mergeTarget);
         }
 
         releaseActivePair(frame);
@@ -2298,6 +2400,42 @@ final class Utils {
     return root;
   }
 
+  /// Appends the elements of the overflow map [source] to the overflow map
+  /// [target], [offset] indices further along, and returns [target].
+  ///
+  /// An element keeps its place relative to the others (a gap stays a gap).
+  /// A key that is not an index takes the next free index instead.
+  static Map<dynamic, dynamic> _appendOverflow(
+    final Map<dynamic, dynamic> target,
+    final BigInt offset,
+    final Map<dynamic, dynamic> source,
+  ) {
+    BigInt currentMax = _getOverflowIndex(target);
+    final Set<String>? exactKeys =
+        (_isPureIdentityMap(target) || target is SplayTreeMap)
+            ? _collectExactStringKeys(target)
+            : null;
+    for (final MapEntry<dynamic, dynamic> entry in source.entries.toList()) {
+      final dynamic key = entry.key;
+      final BigInt? idx = key is String
+          ? (parseCanonicalIndex(key) ?? _parseLiveGeneratedIndex(source, key))
+          : null;
+      // `_nextFreeIndex` returns the first free index after its second
+      // argument, so ask for the one just below the wanted position.
+      final (BigInt nextIdx, String nextKey) = _nextFreeIndex(
+        target,
+        idx == null ? currentMax : offset + idx - BigInt.one,
+        cachedExactStringKeys: exactKeys,
+      );
+      target[nextKey] = entry.value;
+      exactKeys?.add(nextKey);
+      if (nextIdx > currentMax) currentMax = nextIdx;
+      _recordOverflowGenerated(target, nextIdx, nextKey);
+    }
+    _setOverflowIndex(target, currentMax);
+    return target;
+  }
+
   /// Concatenates two values, spreading iterables.
   ///
   /// When [listLimit] is provided and exceeded, returns a map with string keys.
@@ -2324,6 +2462,13 @@ final class Utils {
         throwListLimitExceeded(listLimit);
       }
       final Map<dynamic, dynamic> overflowMap = a as Map<dynamic, dynamic>;
+      if (isOverflow(b)) {
+        return _appendOverflow(
+          overflowMap,
+          _getOverflowIndex(overflowMap) + BigInt.one,
+          b as Map<dynamic, dynamic>,
+        );
+      }
       BigInt currentMax = _getOverflowIndex(overflowMap);
       final Set<String>? exactKeys =
           (_isPureIdentityMap(overflowMap) || overflowMap is SplayTreeMap)
@@ -2355,6 +2500,15 @@ final class Utils {
       return overflowMap;
     }
 
+    if (isOverflow(b)) {
+      // `b` is an array past `listLimit`: spread it after `a`, one index per
+      // element, the way an array is spread by concatenation.
+      final List<dynamic> head = a is Iterable ? a.toList() : <dynamic>[a];
+      final Map<dynamic, dynamic> target = _createDefinedIndexMap(head);
+      markOverflow(target, head.length - 1);
+      return _appendOverflow(target, BigInt.from(head.length), b);
+    }
+
     final List<dynamic> result = <dynamic>[
       if (a is Iterable) ...a else a,
       if (b is Iterable) ...b else b,
@@ -2377,19 +2531,11 @@ final class Utils {
   static dynamic apply<T>(dynamic val, final T Function(T) fn) =>
       val is Iterable ? val.map((item) => fn(item)).toList() : fn(val);
 
-  static bool _isFalsyMergeSource(final dynamic source) =>
-      source == null ||
-      source is Undefined ||
-      source == false ||
-      source == '' ||
-      source == 0 ||
-      source == BigInt.zero ||
-      source is double && source.isNaN;
-
   static String? _legacyScalarMergeKey(final dynamic source) {
-    if (_isFalsyMergeSource(source)) return null;
+    if (source == null || source == '') return null;
     return switch (source) {
       String value => value,
+      double value => toJsString(value),
       num value => value.toString(),
       BigInt value => value.toString(),
       bool value => value.toString(),

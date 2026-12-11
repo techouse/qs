@@ -1,6 +1,6 @@
 // Regression tests for the Node qs v6.17.2 behaviours (expected values were
 // recorded from npm qs@6.17.2). Grouped by the area they exercise.
-import 'dart:convert' show Encoding, latin1;
+import 'dart:convert' show Encoding, jsonDecode, latin1;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:qs_dart/src/utils.dart';
@@ -589,6 +589,229 @@ void main() {
         ),
       );
       expect(result, {'a': '1', 'c': '3'});
+    });
+  });
+
+  group('decode: merge and overflow semantics (recorded from qs 6.17.2)', () {
+    // (query, options, expected JSON or null when a RangeError is expected)
+    const cases = <(String, DecodeOptions, String?)>[
+      ('a=y&a[21]=x', DecodeOptions(), '{"a":{"0":"y","21":"x"}}'),
+      ('a[21]=x&a=y', DecodeOptions(), '{"a":{"21":"x","22":"y"}}'),
+      (
+        'a=y&a[21]=x&a[22]=z',
+        DecodeOptions(),
+        '{"a":{"0":"y","21":"x","22":"z"}}'
+      ),
+      ('a=y&a[1]=x', DecodeOptions(listLimit: 2), '{"a":["y","x"]}'),
+      (
+        'a[]=x&a[]=y&a[]=z',
+        DecodeOptions(listLimit: 1),
+        '{"a":{"0":"x","1":"y","2":"z"}}'
+      ),
+      (
+        'a[]=1&a[]=2&a[]=3&a[]=4',
+        DecodeOptions(listLimit: 2),
+        '{"a":{"0":"1","1":"2","2":"3","3":"4"}}'
+      ),
+      (
+        'a[]=1&a[]=2&a[]=3&a[]=4&a=5',
+        DecodeOptions(listLimit: 2),
+        '{"a":{"0":"1","1":"2","2":"3","3":"4","4":"5"}}'
+      ),
+      (
+        'a=1,2,3&a=4,5',
+        DecodeOptions(comma: true, listLimit: 3),
+        '{"a":{"0":"1","1":"2","2":"3","3":"4","4":"5"}}'
+      ),
+      (
+        'a=1&a=2,3,4',
+        DecodeOptions(comma: true, listLimit: 2),
+        '{"a":{"0":"1","1":"2","2":"3","3":"4"}}'
+      ),
+      (
+        'a=1,2,3,4&a=5',
+        DecodeOptions(comma: true, listLimit: 2),
+        '{"a":{"0":"1","1":"2","2":"3","3":"4","4":"5"}}'
+      ),
+      (
+        'a[]=1,2,3',
+        DecodeOptions(comma: true, listLimit: 2),
+        '{"a":[["1","2","3"]]}'
+      ),
+      (
+        'a=x&a[b]=1&a[c]=2&[a]=y',
+        DecodeOptions(listLimit: 2),
+        '{"a":{"0":"x","1":{"b":"1"},"2":"y","c":"2"}}'
+      ),
+      (
+        'a=x&a[b]=1&a[c]=2&[a]=y',
+        DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
+        null
+      ),
+      ('a[b]=1&a=x&[a]=y', DecodeOptions(), '{"a":[{"b":"1"},"x","y"]}'),
+      (
+        'a[b]=1&a=x&a[c]=2&[a]=y',
+        DecodeOptions(),
+        '{"a":{"0":{"b":"1"},"1":"x","2":"y","c":"2"}}'
+      ),
+      (
+        'a=x&a[b]=1&[a]=y&a[c]=2',
+        DecodeOptions(),
+        '{"a":{"0":"x","1":{"b":"1"},"2":"y","c":"2"}}'
+      ),
+      (
+        'a=x&a[b]=1&[a]=y&a[c]=2',
+        DecodeOptions(strictMerge: false),
+        '{"a":{"0":"x","1":{"b":"1"},"2":"y","c":"2"}}'
+      ),
+      ('m[a]=1&m=', DecodeOptions(), '{"m":[{"a":"1"},""]}'),
+      ('m=&m[a]=1', DecodeOptions(), '{"m":["",{"a":"1"}]}'),
+      (
+        'm[a]=1&m',
+        DecodeOptions(strictNullHandling: true),
+        '{"m":[{"a":"1"},null]}'
+      ),
+      (
+        'm&m[a]=1',
+        DecodeOptions(strictNullHandling: true),
+        '{"m":[null,{"a":"1"}]}'
+      ),
+      ('m[a]=1&m=0', DecodeOptions(), '{"m":[{"a":"1"},"0"]}'),
+      ('m[a]=1&m=false', DecodeOptions(), '{"m":[{"a":"1"},"false"]}'),
+      ('a[1]=x&a=y&a[3]=z', DecodeOptions(), '{"a":["x","y","z"]}'),
+      (
+        'a=s&a[2]=x&a[4]=z',
+        DecodeOptions(listLimit: 3),
+        '{"a":{"0":"s","3":"x","4":"z"}}'
+      ),
+      ('a[]=x&a[]=y', DecodeOptions(listLimit: 0), '{"a":{"0":"x","1":"y"}}'),
+      (
+        'a[]=x&a[]=y&a=z',
+        DecodeOptions(listLimit: 1),
+        '{"a":{"0":"x","1":"y","2":"z"}}'
+      ),
+      ('a[21]=x&a[]=y', DecodeOptions(), '{"a":{"0":"y","21":"x"}}'),
+      (
+        'a[21]=x&[a]=y&a[]=z',
+        DecodeOptions(),
+        '{"a":{"0":"z","21":"x","22":"y"}}'
+      ),
+      ('a[]&a[]', DecodeOptions(), '{"a":["",""]}'),
+      ('a[]&a[]', DecodeOptions(strictNullHandling: true), '{"a":[null,null]}'),
+      ('a[]=&a[]', DecodeOptions(strictNullHandling: true), '{"a":["",null]}'),
+      ('a[]=1&a[]&a[]=2', DecodeOptions(), '{"a":["1","","2"]}'),
+      ('a=&a=', DecodeOptions(), '{"a":["",""]}'),
+      ('a=1&a=&a=2', DecodeOptions(), '{"a":["1","","2"]}'),
+      ('a[b]=1&a=&a[b]=2', DecodeOptions(), '{"a":[{"b":["1","2"]},""]}'),
+      ('a=0&a[b]=1', DecodeOptions(), '{"a":["0",{"b":"1"}]}'),
+      ('a=false&a[b]=1', DecodeOptions(), '{"a":["false",{"b":"1"}]}'),
+      ('a[b]=1&a=false', DecodeOptions(), '{"a":[{"b":"1"},"false"]}'),
+    ];
+    for (final (query, options, expected) in cases) {
+      test('$query ${options.listLimit}/${options.throwOnLimitExceeded}', () {
+        if (expected == null) {
+          expect(() => QS.decode(query, options), throwsA(isA<RangeError>()));
+        } else {
+          expect(QS.decode(query, options), equals(jsonDecode(expected)));
+        }
+      });
+    }
+  });
+
+  group('decode: object input', () {
+    test('comma-split value past listLimit becomes an index object', () {
+      expect(
+        QS.decode(
+          {'a': '1,2,3'},
+          const DecodeOptions(comma: true, listLimit: 2),
+        ),
+        {
+          'a': {'0': '1', '1': '2', '2': '3'},
+        },
+      );
+      expect(
+        QS.decode(
+          {'a': '1,2,3', 'a[]': '4'},
+          const DecodeOptions(comma: true, listLimit: 2),
+        ),
+        {
+          'a': {'0': '1', '1': '2', '2': '3', '3': '4'},
+        },
+      );
+    });
+
+    test('falsy value sharing a key with an object is preserved', () {
+      expect(
+        QS.decode({'m[a]': '1', 'm': 0}),
+        {
+          'm': [
+            {'a': '1'},
+            0,
+          ],
+        },
+      );
+      expect(
+        QS.decode({'m': 0, 'm[a]': '1'}),
+        {
+          'm': [
+            0,
+            {'a': '1'},
+          ],
+        },
+      );
+      expect(
+        QS.decode({'m[a]': '1', 'm': false}),
+        {
+          'm': [
+            {'a': '1'},
+            false,
+          ],
+        },
+      );
+      expect(
+        QS.decode(
+          {'m[a]': '1', 'm': null},
+          const DecodeOptions(strictNullHandling: true),
+        ),
+        {
+          'm': [
+            {'a': '1'},
+            null,
+          ],
+        },
+      );
+    });
+
+    test('Date and opaque values sharing a key with a bracket key are kept',
+        () {
+      final date = DateTime.utc(1970);
+      for (final strict in [true, false]) {
+        final options = DecodeOptions(strictMerge: strict);
+        final dateFirst =
+            QS.decode({'a': date, 'a[b]': '1'}, options)['a'] as List;
+        expect(dateFirst.length, 2);
+        expect(dateFirst[0], same(date));
+        expect(dateFirst[1], {'b': '1'});
+
+        final dateLast =
+            QS.decode({'a[b]': '1', 'a': date}, options)['a'] as List;
+        expect(dateLast.length, 2);
+        expect(dateLast[0], {'b': '1'});
+        expect(dateLast[1], same(date));
+      }
+    });
+
+    test('merging a cyclic object terminates without mutating the input', () {
+      final cyclic = <String, dynamic>{'k': '1'};
+      cyclic['self'] = cyclic;
+      final out = QS.decode({'a': cyclic, '[a]': cyclic});
+      expect((out['a'] as Map).keys, containsAll(['k', 'self']));
+      expect(cyclic.keys, ['k', 'self']);
+      expect(cyclic['self'], same(cyclic));
+
+      final withExtra = QS.decode({'a': cyclic, 'a[extra]': 'y'})['a'] as Map;
+      expect(withExtra['extra'], 'y');
+      expect(cyclic.containsKey('extra'), isFalse);
     });
   });
 }

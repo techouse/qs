@@ -1038,27 +1038,26 @@ void main() {
           expect(merged, {'0': 'a', '1': 'b', '2': 'c'});
         });
 
-        test('merges overflow object with list values by key', () {
+        // An overflow map stands for an array past `listLimit`, so an array
+        // merging into it appends after the highest index where the index is
+        // taken (Node qs 6.17.2), instead of nesting under the shared key.
+        test('merges overflow object with list values like an array', () {
           final overflow =
               Utils.combine(['a'], 'b', listLimit: 1) as Map<String, dynamic>;
           final merged =
               Utils.merge(overflow, ['x', 'y']) as Map<String, dynamic>;
-          expect(merged, {
-            '0': ['a', 'x'],
-            '1': ['b', 'y'],
-          });
+          expect(merged, {'0': 'a', '1': 'b', '2': 'x', '3': 'y'});
           expect(Utils.isOverflow(merged), isTrue);
+          expect(Utils.getOverflowIndex(merged), BigInt.from(3));
         });
 
         test('merges list with overflow object into index map', () {
           final overflow =
               Utils.combine(['a'], 'b', listLimit: 1) as Map<String, dynamic>;
           final merged = Utils.merge(['x'], overflow) as Map<String, dynamic>;
-          expect(merged, {
-            '0': ['x', 'a'],
-            '1': 'b',
-          });
+          expect(merged, {'0': 'x', '1': 'a', '2': 'b'});
           expect(Utils.isOverflow(merged), isTrue);
+          expect(Utils.getOverflowIndex(merged), BigInt.from(2));
         });
       });
     });

@@ -40,7 +40,8 @@ extension _$Encode on QS {
   /// becomes its serialized text, and a nested list becomes its elements
   /// joined by `,` the way JavaScript joins a nested array (so a `DateTime`
   /// inside it is serialized too); an `Iterable` that is already being
-  /// joined renders as empty, which ends a cycle. Everything else is kept.
+  /// joined renders as empty, which ends a cycle. A `Map` becomes its text.
+  /// Everything else is kept.
   static dynamic _commaItem(
     final dynamic value,
     final EncodeConfig config, [
@@ -49,7 +50,10 @@ extension _$Encode on QS {
     if (value is DateTime) {
       return config.serializeDate?.call(value) ?? value.toIso8601String();
     }
-    if (value is! Iterable || value is Map) return value;
+    // A map has no scalar form: write its text, as the unencoded join always
+    // did, rather than letting the encoder drop it as an empty value.
+    if (value is Map) return Utils.toJsString(value);
+    if (value is! Iterable) return value;
 
     final Set<Object> ancestors = joining ?? HashSet<Object>.identity();
     if (!ancestors.add(value)) return '';
