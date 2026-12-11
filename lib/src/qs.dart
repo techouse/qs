@@ -255,6 +255,11 @@ final class QS {
         addFragment(encoded as String);
       }
     }
+    // Nothing was written: no prefix and no sentinel either (Node qs).
+    if (!hasPayload) {
+      return '';
+    }
+
     final StringBuffer out = StringBuffer();
 
     if (options.addQueryPrefix) {
@@ -275,9 +280,7 @@ final class QS {
     }
 
     // Append the payload after any optional prefix/sentinel.
-    if (hasPayload) {
-      out.write(payload);
-    }
+    out.write(payload);
 
     return out.toString();
   }

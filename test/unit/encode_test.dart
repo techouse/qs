@@ -66,7 +66,7 @@ void main() {
           commaRoundTrip: null,
         ),
       );
-      expect(result3, 'a=b%2Cc');
+      expect(result3, 'a=b,c');
     });
 
     test('Default DateTime serialization', () {
@@ -154,7 +154,7 @@ void main() {
           },
           EncodeOptions(filter: identity, listFormat: ListFormat.comma),
         ),
-        'a=$iso%2Cx',
+        'a=$iso,x',
       );
     });
 
@@ -670,7 +670,7 @@ void main() {
             },
             const EncodeOptions(listFormat: ListFormat.comma),
           ),
-          equals('a=b%2Cc%2Cd'),
+          equals('a=b,c,d'),
         );
 
         expect(
@@ -681,7 +681,7 @@ void main() {
             const EncodeOptions(
                 listFormat: ListFormat.comma, commaRoundTrip: true),
           ),
-          equals('a=b%2Cc%2Cd'),
+          equals('a=b,c,d'),
         );
 
         expect(
@@ -980,7 +980,7 @@ void main() {
               },
               const EncodeOptions(listFormat: ListFormat.comma),
             ),
-            equals('a=c%2Cd%2Ce'),
+            equals('a=c%2Cd,e'),
           );
 
           expect(
@@ -1007,7 +1007,7 @@ void main() {
                 commaRoundTrip: true,
               ),
             ),
-            equals('a=c%2Cd%2Ce'),
+            equals('a=c%2Cd,e'),
           );
         },
       );
@@ -1194,7 +1194,7 @@ void main() {
             listFormat: ListFormat.comma,
           ),
         ),
-        equals('a=%2C%2C%2Cc%2Cd%25'),
+        equals('a=%2C,,c%2Cd%25'),
       );
 
       expect(
@@ -3678,7 +3678,7 @@ void main() {
           },
           const EncodeOptions(listFormat: ListFormat.comma),
         ),
-        equals('a=b%2Cc%2Cd'),
+        equals('a=b,c,d'),
         reason: 'comma => comma',
       );
       expect(
@@ -3894,7 +3894,7 @@ void main() {
             },
             const EncodeOptions(listFormat: ListFormat.comma),
           ),
-          equals('a=c%2Cd%2Ce'),
+          equals('a=c%2Cd,e'),
         );
       });
     });
@@ -4095,7 +4095,7 @@ void main() {
             listFormat: ListFormat.comma,
           ),
         ),
-        equals('a=%2C%2C%2Cc%2Cd%25'),
+        equals('a=%2C,,c%2Cd%25'),
       );
       expect(
         QS.encode(
@@ -5871,7 +5871,7 @@ void main() {
           },
           const EncodeOptions(listFormat: ListFormat.comma),
         ),
-        equals('a=b%2Cc'),
+        equals('a=b,c'),
       );
     });
 
@@ -6019,7 +6019,7 @@ void main() {
           {'a': '*~()@/_ +é😀'},
           const EncodeOptions(format: Format.whatwg, charset: latin1),
         ),
-        equals('a=*%7E%28%29@/_+%2B%E9%26%2355357%3B%26%2356832%3B'),
+        equals('a=*%7E%28%29@/_+%2B%E9%26%23128512%3B'),
       );
       // Pin ~, *, () across RFC3986, RFC1738, WHATWG in UTF-8.
       expect(

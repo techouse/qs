@@ -1235,7 +1235,7 @@ void main() {
 
       expect(
         Utils.encode('abc 123 💩', charset: latin1),
-        equals('abc%20123%20%26%2355357%3B%26%2356489%3B'),
+        equals('abc%20123%20%26%23128169%3B'),
       );
 
       expect(
@@ -1266,7 +1266,7 @@ void main() {
 
       expect(
         Utils.encode('💩', charset: latin1),
-        equals('%26%2355357%3B%26%2356489%3B'),
+        equals('%26%23128169%3B'),
       );
     });
 
@@ -1739,14 +1739,20 @@ void main() {
         );
       });
 
-      test('preserves latin1 surrogate numeric entities', () {
+      test('writes latin1 surrogates as one entity per code point', () {
+        // a pair is one entity of its code point
+        expect(
+          Utils.encode('\uD83D\uDE00', charset: latin1),
+          equals('%26%23128512%3B'),
+        );
+        // a lone half is not a character: U+FFFD, as browsers do
         expect(
           Utils.encode('\uD83D', charset: latin1),
-          equals('%26%2355357%3B'),
+          equals('%26%2365533%3B'),
         );
         expect(
-          Utils.encode('\uDC00', charset: latin1),
-          equals('%26%2356320%3B'),
+          Utils.encode('\uDC00x', charset: latin1),
+          equals('%26%2365533%3Bx'),
         );
       });
     });

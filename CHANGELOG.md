@@ -6,8 +6,17 @@
 * [FIX] decode: `charsetSentinel` recognizes the `utf8=` sentinel in lowercase hex too
 * [BREAKING] decode: with `interpretNumericEntities`, a decimal numeric entity above `U+10FFFF` (`&#1114112;`, or any run of digits that large) now decodes to `U+FFFD` instead of staying literal, and a lone surrogate-half entity (`&#55357;` alone) decodes to `U+FFFD` instead of a lone UTF-16 unit; a high half immediately followed by a low half still combines into one code point (Node `qs` `6.17.2`, maintainer Decision A). Digit parsing stays bounded, so very long digit runs are cheap
 
+* [BREAKING] encode: with `ListFormat.comma` each item is encoded on its own and the separator is a literal `,`, so `{'a': ['b', 'c']}` is `a=b,c` instead of `a=b%2Cc`, and a comma inside an item stays `%2C` (`{'a': ['c,d', 'e']}` is `a=c%2Cd,e`). This is an intentional wire change that follows Node `qs` `6.17.2` (maintainer Decision B), for every format and charset, with `encodeValuesOnly` and `encode: false` unchanged in spirit. `decode(..., comma: true)` reads both spellings, so round trips are unaffected
+* [FIX] encode: with `ListFormat.comma`, a list of only `''` is a value, not `null` (`{'a': ['']}` is `a=` even with `strictNullHandling`, and `a%5B%5D=` with `commaRoundTrip`)
+* [FIX] encode: with `ListFormat.comma`, a nested list is joined into its parent item (`[[1, 2], 3]` is `a=1%2C2,3`, no longer Dart's `[1, 2]` text), and a `DateTime` inside it is written with `serializeDate`
+* [FIX] encode: with `charset: latin1`, a character beyond Latin-1 is one numeric entity per code point (`😀` is `%26%23128512%3B`, not two surrogate entities) and a lone surrogate is `U+FFFD` (`%26%2365533%3B`)
+* [FIX] encode: a `null` `filter` whitelist entry is skipped below the top level too
+* [FIX] encode: `charsetSentinel` and `addQueryPrefix` write nothing when no pair is written, so the result is `''` rather than `'utf8=%E2%9C%93&'` or `'?'`
+
 ### Upgrade Notes (`2.0.1` → next)
 
+- **Comma lists:** `ListFormat.comma` output changes from `a=b%2Cc` to `a=b,c`. Anything that compares the encoded string, signs it, or feeds it to a server that expects `%2C` needs the new spelling; a parser that decodes `%2C` and `,` alike (including `QS.decode(..., DecodeOptions(comma: true))`) is unaffected. There is no switch for the old output.
+- **Nested comma lists:** a nested list used to render as Dart's `List.toString()` (`[1, 2]`); it now renders as its joined elements, like Node.
 - **Numeric entities:** if you relied on `&#1114112;` staying literal, or on a lone `&#55357;` producing an unpaired surrogate, handle those values before decoding. Both now give `U+FFFD`.
 
 ## 2.0.1

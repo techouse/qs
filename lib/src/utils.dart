@@ -1976,17 +1976,7 @@ final class Utils {
       return '';
     }
 
-    if (charset == latin1) {
-      // `escape` leaves `+` untouched, but a literal `+` is decoded back to a
-      // space, so percent-encode `+` as `%2B` to round-trip (matching utf8).
-      return Utils.escape(str!, format: format)
-          .replaceAllMapped(
-            RegExp(r'%u[0-9a-f]{4}', caseSensitive: false),
-            (final Match match) =>
-                '%26%23${int.parse(match.group(0)!.substring(2), radix: 16)}%3B',
-          )
-          .replaceAll('+', '%2B');
-    }
+    if (charset == latin1) return _encodeLatin1(str!, format);
 
     final StringBuffer buffer = StringBuffer();
     final String s = str!;
@@ -2012,6 +2002,53 @@ final class Utils {
       }
     }
 
+    return buffer.toString();
+  }
+
+  /// Percent-encodes [s] for ISO-8859-1, as Node qs does: `A-Za-z0-9@*_-./`
+  /// stay as they are, other Latin-1 characters become `%XX`, and everything
+  /// beyond Latin-1 becomes a numeric entity (`&#NNNN;`, itself percent-encoded
+  /// as `%26%23NNNN%3B`).
+  ///
+  /// Browsers write one entity per code point, so a surrogate pair is one
+  /// entity and a lone surrogate (not a character) is `U+FFFD`. `+` is
+  /// `%2B` (it would otherwise decode back to a space).
+  ///
+  /// Documented divergence (README): with [Format.rfc1738] `(` and `)` stay
+  /// literal, where Node qs writes `%28`/`%29` in every format.
+  static String _encodeLatin1(final String s, final Format? format) {
+    final StringBuffer buffer = StringBuffer();
+    final int len = s.length;
+    for (int i = 0; i < len; ++i) {
+      int c = s.codeUnitAt(i);
+      if ((c >= 0x30 && c <= 0x39) || // 0-9
+          (c >= 0x41 && c <= 0x5A) || // A-Z
+          (c >= 0x61 && c <= 0x7A) || // a-z
+          c == 0x40 || // @
+          c == 0x2A || // *
+          c == 0x5F || // _
+          c == 0x2D || // -
+          c == 0x2E || // .
+          c == 0x2F || // /
+          (format == Format.rfc1738 && (c == 0x28 || c == 0x29))) {
+        buffer.writeCharCode(c);
+      } else if (c < 256) {
+        buffer.write(hexTable[c]);
+      } else {
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < len) {
+          final int low = s.codeUnitAt(i + 1);
+          if (low >= 0xDC00 && low <= 0xDFFF) {
+            c = 0x10000 + (((c & 0x3FF) << 10) | (low & 0x3FF));
+            i++;
+          }
+        }
+        if (c >= 0xD800 && c <= 0xDFFF) c = 0xFFFD; // lone surrogate
+        buffer
+          ..write('%26%23')
+          ..write(c)
+          ..write('%3B');
+      }
+    }
     return buffer.toString();
   }
 

@@ -12,6 +12,370 @@ const DecodeOptions _iso = DecodeOptions(
 );
 
 void main() {
+  group('encode: comma format (Decision B)', () {
+    String comma(final Object? value, [final EncodeOptions? opts]) => QS.encode(
+          <String, dynamic>{'a': value},
+          (opts ?? const EncodeOptions())
+              .copyWith(listFormat: ListFormat.comma),
+        );
+
+    test('each item is encoded and the separator is a literal comma', () {
+      expect(comma(<String>['b', 'c', 'd']), 'a=b,c,d');
+      expect(comma(<String>['c,d', 'e']), 'a=c%2Cd,e');
+      expect(comma(<String>[',', '', 'c,d%']), 'a=%2C,,c%2Cd%25');
+      expect(
+        QS.encode(
+          {
+            'a b': ['c,d', 'e'],
+          },
+          const EncodeOptions(listFormat: ListFormat.comma),
+        ),
+        'a%20b=c%2Cd,e',
+      );
+      expect(
+        QS.encode(
+          {
+            'a': {
+              'b': ['c', 'd'],
+            },
+          },
+          const EncodeOptions(listFormat: ListFormat.comma),
+        ),
+        'a%5Bb%5D=c,d',
+      );
+    });
+
+    test('works with RFC3986, RFC1738 and WHATWG', () {
+      final List<String> v = <String>['b c', 'd,e'];
+      expect(
+        comma(v, const EncodeOptions(format: Format.rfc3986)),
+        'a=b%20c,d%2Ce',
+      );
+      expect(
+        comma(v, const EncodeOptions(format: Format.rfc1738)),
+        'a=b+c,d%2Ce',
+      );
+      expect(
+        comma(<String>['~ x', '*'], const EncodeOptions(format: Format.whatwg)),
+        'a=%7E+x,*',
+      );
+      expect(
+        comma(
+          <String>['*', '~ x'],
+          const EncodeOptions(format: Format.whatwg, encode: false),
+        ),
+        'a=*,~ x',
+      );
+    });
+
+    test('works with ISO-8859-1', () {
+      expect(
+        comma(<String>['é', 'ü,'], const EncodeOptions(charset: latin1)),
+        'a=%E9,%FC%2C',
+      );
+      expect(
+        comma(
+          <String>['(x)', 'y z'],
+          const EncodeOptions(charset: latin1, format: Format.rfc3986),
+        ),
+        'a=%28x%29,y%20z',
+      );
+    });
+
+    test('works with encodeValuesOnly, encode: false and custom encoders', () {
+      expect(
+        comma(
+          <String>['b', 'c,d'],
+          const EncodeOptions(encodeValuesOnly: true),
+        ),
+        'a=b,c%2Cd',
+      );
+      expect(
+        QS.encode(
+          {
+            'a b': ['x y', 'z'],
+          },
+          const EncodeOptions(
+            listFormat: ListFormat.comma,
+            encodeValuesOnly: true,
+          ),
+        ),
+        'a b=x%20y,z',
+      );
+      expect(
+        comma(<String>['b', 'c,d'], const EncodeOptions(encode: false)),
+        'a=b,c,d',
+      );
+      expect(
+        comma(
+          <String>['b', 'c'],
+          EncodeOptions(
+            encoder: (final dynamic v,
+                    {final Encoding? charset, final Format? format}) =>
+                'e($v)',
+          ),
+        ),
+        'e(a)=e(b),e(c)',
+      );
+    });
+
+    test('works with commaRoundTrip, strictNullHandling and skipNulls', () {
+      expect(
+        comma(<String>['b'], const EncodeOptions(commaRoundTrip: true)),
+        'a%5B%5D=b',
+      );
+      expect(
+        comma(
+          <String>['x', 'y'],
+          const EncodeOptions(commaRoundTrip: true),
+        ),
+        'a=x,y',
+      );
+      expect(
+        comma(<String>['', 'x'], const EncodeOptions(strictNullHandling: true)),
+        'a=,x',
+      );
+      expect(
+        comma(
+          <String?>[null, 'x'],
+          const EncodeOptions(strictNullHandling: true),
+        ),
+        'a=,x',
+      );
+      expect(comma(<String?>[null, null]), 'a=,');
+      expect(comma(<String?>['b', null, 'c']), 'a=b,,c');
+      expect(
+        comma(<String?>[null], const EncodeOptions(strictNullHandling: true)),
+        'a',
+      );
+      expect(comma(<String?>[null]), 'a=');
+    });
+
+    test('an array of only an empty string is not treated as null', () {
+      for (final EncodeOptions opts in const <EncodeOptions>[
+        EncodeOptions(strictNullHandling: true),
+        EncodeOptions(encodeValuesOnly: true, strictNullHandling: true),
+        EncodeOptions(encode: false, strictNullHandling: true),
+      ]) {
+        expect(comma(<String>[''], opts), 'a=');
+      }
+      expect(
+        comma(
+          <String>[''],
+          const EncodeOptions(commaRoundTrip: true, strictNullHandling: true),
+        ),
+        'a%5B%5D=',
+      );
+      expect(
+        comma(<String>['', ''], const EncodeOptions(strictNullHandling: true)),
+        'a=,',
+      );
+      expect(
+        comma(<String>['', ''], const EncodeOptions(skipNulls: true)),
+        'a=,',
+      );
+      // `[null]` is still the null value
+      expect(comma(<String?>[null], const EncodeOptions(skipNulls: true)), '');
+    });
+
+    test('a nested list is joined into one item', () {
+      expect(
+        comma(<Object>[
+          <int>[1, 2],
+          3,
+        ]),
+        'a=1%2C2,3',
+      );
+      expect(
+        comma(
+          <Object>[
+            <int>[1, 2],
+            3,
+          ],
+          const EncodeOptions(encodeValuesOnly: true),
+        ),
+        'a=1%2C2,3',
+      );
+      expect(
+        comma(
+          <Object>[
+            <int>[1, 2],
+            3,
+          ],
+          const EncodeOptions(encode: false),
+        ),
+        'a=1,2,3',
+      );
+      expect(
+        comma(<Object>[
+          <Object?>[null],
+        ]),
+        'a=',
+      );
+      expect(comma(<Object>[<Object>[], <Object>[]]), 'a=,');
+      expect(
+        comma(
+          <Object>[
+            <String>['x', 'y'],
+          ],
+          const EncodeOptions(commaRoundTrip: true),
+        ),
+        'a%5B%5D=x%2Cy',
+      );
+    });
+
+    test('a DateTime in a nested list is serialized with serializeDate', () {
+      final DateTime d0 = DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+      final DateTime d1 =
+          DateTime.fromMillisecondsSinceEpoch(1000, isUtc: true);
+      expect(
+        comma(<Object>[
+          d0,
+          <Object>[d1],
+        ]),
+        'a=1970-01-01T00%3A00%3A00.000Z,1970-01-01T00%3A00%3A01.000Z',
+      );
+      expect(
+        comma(
+          <Object>[
+            d0,
+            <Object>[d1],
+          ],
+          EncodeOptions(
+            serializeDate: (final DateTime d) => '${d.millisecondsSinceEpoch}',
+          ),
+        ),
+        'a=0,1000',
+      );
+    });
+
+    test('a list that contains itself renders the inner occurrence as empty',
+        () {
+      final List<Object?> cyclic = <Object?>['x'];
+      cyclic.add(cyclic);
+      expect(comma(cyclic, const EncodeOptions(encode: false)), 'a=x,');
+    });
+
+    test('round-trips through decode(comma: true)', () {
+      final String qs = comma(<String>['c,d', 'e']);
+      expect(
+        QS.decode(qs, const DecodeOptions(comma: true)),
+        {
+          'a': <String>['c,d', 'e'],
+        },
+      );
+    });
+  });
+
+  group('encode: ISO-8859-1', () {
+    test('writes one numeric entity per code point', () {
+      const EncodeOptions iso = EncodeOptions(charset: latin1);
+      expect(QS.encode({'a': '\u{1F600}'}, iso), 'a=%26%23128512%3B');
+      expect(QS.encode({'a': 'x\uD83Dy'}, iso), 'a=x%26%2365533%3By');
+      expect(QS.encode({'a': 'y\uDE00'}, iso), 'a=y%26%2365533%3B');
+      expect(QS.encode({'a': 'ć'}, iso), 'a=%26%23263%3B');
+      expect(QS.encode({'a': 'é +'}, iso), 'a=%E9%20%2B');
+    });
+
+    test('encodes parentheses, except under RFC1738 (documented divergence)',
+        () {
+      for (final Format f in <Format>[Format.rfc3986, Format.whatwg]) {
+        expect(
+          QS.encode({'a': '(x)'}, EncodeOptions(charset: latin1, format: f)),
+          'a=%28x%29',
+        );
+      }
+      // Node qs writes `a=%28x%29+y` here; qs_dart keeps `(` and `)` literal
+      // for ISO-8859-1 + RFC1738 (README, "intentional divergences").
+      expect(
+        QS.encode(
+          {'a': '(x) y'},
+          const EncodeOptions(charset: latin1, format: Format.rfc1738),
+        ),
+        'a=(x)+y',
+      );
+    });
+
+    test('surrogate-half entities from older output still round-trip', () {
+      // older iso-8859-1 output wrote an astral character as two entities
+      expect(
+        QS.decode(
+          'a=%26%2355357%3B%26%2356832%3B',
+          const DecodeOptions(charset: latin1, interpretNumericEntities: true),
+        ),
+        {'a': '\u{1F600}'},
+      );
+    });
+  });
+
+  group('encode: nothing written', () {
+    test('charsetSentinel and addQueryPrefix write nothing alone', () {
+      expect(
+        QS.encode(
+          {'a': 'b'},
+          const EncodeOptions(charsetSentinel: true, filter: <String>[]),
+        ),
+        '',
+      );
+      expect(
+        QS.encode(
+          {'a': 'b'},
+          const EncodeOptions(
+            charsetSentinel: true,
+            addQueryPrefix: true,
+            filter: <String>[],
+          ),
+        ),
+        '',
+      );
+      expect(
+        QS.encode(
+          {'a': null},
+          const EncodeOptions(addQueryPrefix: true, skipNulls: true),
+        ),
+        '',
+      );
+      expect(
+        QS.encode(
+          const <String, dynamic>{},
+          const EncodeOptions(charsetSentinel: true),
+        ),
+        '',
+      );
+    });
+
+    test('the sentinel leads the payload when something is written', () {
+      expect(
+        QS.encode(
+          {'a': 'b'},
+          const EncodeOptions(charsetSentinel: true, addQueryPrefix: true),
+        ),
+        '?utf8=%E2%9C%93&a=b',
+      );
+      expect(
+        QS.encode(
+          {'a': 'b'},
+          const EncodeOptions(charsetSentinel: true, charset: latin1),
+        ),
+        'utf8=%26%2310003%3B&a=b',
+      );
+    });
+  });
+
+  group('encode: filter whitelist', () {
+    test('a null entry names no key below the top level either', () {
+      expect(
+        QS.encode(
+          {
+            'a': {'b': 1, 'c': 2},
+          },
+          const EncodeOptions(filter: <String?>['a', 'b', null, 'c']),
+        ),
+        'a%5Bb%5D=1&a%5Bc%5D=2',
+      );
+    });
+  });
+
   group('decode: numeric entities (Decision A)', () {
     test('a lone surrogate-half entity decodes to U+FFFD', () {
       for (final String code in <String>[

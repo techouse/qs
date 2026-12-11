@@ -36,6 +36,40 @@ extension _$Encode on QS {
           ? utf8.decode(buffer.asUint8List(), allowMalformed: true)
           : latin1.decode(buffer.asUint8List());
 
+  /// Prepares one element of a comma-format list for encoding: a `DateTime`
+  /// becomes its serialized text, and a nested list becomes its elements
+  /// joined by `,` the way JavaScript joins a nested array (so a `DateTime`
+  /// inside it is serialized too); an `Iterable` that is already being
+  /// joined renders as empty, which ends a cycle. Everything else is kept.
+  static dynamic _commaItem(
+    final dynamic value,
+    final EncodeConfig config, [
+    final Set<Object>? joining,
+  ]) {
+    if (value is DateTime) {
+      return config.serializeDate?.call(value) ?? value.toIso8601String();
+    }
+    if (value is! Iterable || value is Map) return value;
+
+    final Set<Object> ancestors = joining ?? HashSet<Object>.identity();
+    if (!ancestors.add(value)) return '';
+    final StringBuffer out = StringBuffer();
+    bool first = true;
+    for (final dynamic element in value) {
+      if (!first) out.write(',');
+      first = false;
+      final dynamic item = _commaItem(element, config, ancestors);
+      if (item == null) continue;
+      out.write(
+        item is ByteBuffer
+            ? _byteBufferToString(item, config.charset)
+            : Utils.toJsString(item),
+      );
+    }
+    ancestors.remove(value);
+    return out.toString();
+  }
+
   /// Core encoder (iterative, stack-based).
   ///
   /// Returns encoded fragments as either a single `String` or a `List<String>`;
@@ -159,15 +193,6 @@ extension _$Encode on QS {
               null => obj.toIso8601String(),
               _ => config.serializeDate!(obj),
             };
-          } else if (identical(config.generateArrayPrefix, _commaGenerator) &&
-              obj is Iterable) {
-            obj = Utils.apply(
-              obj,
-              (final value) => value is DateTime
-                  ? (config.serializeDate?.call(value) ??
-                      value.toIso8601String())
-                  : value,
-            );
           }
 
           // Present-but-null handling:
@@ -193,8 +218,12 @@ extension _$Encode on QS {
               final String keyValue = config.encodeValuesOnly
                   ? materializedPath()
                   : config.encoder!(materializedPath());
+              // A comma-joined value was encoded item by item already.
+              final String valueText = frame.valueEncoded && obj is String
+                  ? obj
+                  : config.encoder!(obj);
               fragment =
-                  '${config.formatter(keyValue)}=${config.formatter(config.encoder!(obj))}';
+                  '${config.formatter(keyValue)}=${config.formatter(valueText)}';
             } else {
               final String valueString = obj is ByteBuffer
                   ? _byteBufferToString(obj, config.charset)
@@ -239,29 +268,39 @@ extension _$Encode on QS {
 
             commaEffectiveLength = filteredItems.length;
 
-            final Iterable<dynamic> joinIterable =
-                config.encodeValuesOnly && config.encoder != null
-                    ? filteredItems.map((final dynamic value) =>
-                        value == null ? value : config.encoder!.call(value))
-                    : filteredItems;
-
-            final List<dynamic> joinList = joinIterable is List
-                ? joinIterable
-                : joinIterable.toList(growable: false);
-
-            if (joinList.isNotEmpty) {
-              final String objKeysValue = joinList
-                  .map((final e) => e != null ? Utils.toJsString(e) : '')
-                  .join(',');
-
-              objKeys = [
-                ValueSentinel(
-                  objKeysValue.isNotEmpty ? objKeysValue : null,
-                ),
-              ];
-            } else {
+            if (filteredItems.isEmpty) {
               objKeys = [
                 const ValueSentinel(Undefined()),
+              ];
+            } else if (filteredItems.length == 1 && filteredItems[0] == null) {
+              // A lone null is the null value (a lone "" is not).
+              objKeys = [
+                const ValueSentinel(null),
+              ];
+            } else {
+              // Each item is encoded on its own and the separator is a literal
+              // comma (Node qs 6.17.2), so a comma inside an item stays `%2C`.
+              final StringBuffer joined = StringBuffer();
+              // Without an encoder the list is joined as a whole, so it is
+              // already "being joined" while its own items are rendered.
+              final Set<Object>? joining = config.encoder == null
+                  ? (HashSet<Object>.identity()..add(obj as Object))
+                  : null;
+              for (int i = 0; i < filteredItems.length; i++) {
+                if (i > 0) joined.write(',');
+                final dynamic item =
+                    _commaItem(filteredItems[i], config, joining);
+                if (item == null) continue;
+                joined.write(
+                  config.encoder != null
+                      ? config.encoder!(item)
+                      : item is ByteBuffer
+                          ? _byteBufferToString(item, config.charset)
+                          : Utils.toJsString(item),
+                );
+              }
+              objKeys = [
+                ValueSentinel(joined.toString(), encoded: true),
               ];
             }
           } else if (config.filter is Iterable) {
@@ -332,6 +371,8 @@ extension _$Encode on QS {
           }
 
           final dynamic key = frame.objKeys[frame.index++];
+          // A null whitelist (`filter`) entry names no key, at any depth.
+          if (key == null) continue;
           late final dynamic value;
           late final bool valueUndefined;
 
@@ -423,6 +464,7 @@ extension _$Encode on QS {
               sideChannel: frame.sideChannel,
               path: keyPath,
               config: childConfig,
+              valueEncoded: key is ValueSentinel && key.encoded,
             ),
           );
           continue;
