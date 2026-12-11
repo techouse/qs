@@ -1,3 +1,11 @@
+## 2.0.1
+
+* [FIX] write `double` values like JavaScript `String(x)`, as Node `qs` does and as web builds already did: whole numbers without `.0` (`2.0` as `2`, `1e20` as `100000000000000000000`) and `-0.0` as `0`; this applies to values, comma lists and keys
+
+### Upgrade Notes (`2.0.0` → `2.0.1`)
+
+- **Double output on the Dart VM:** whole-number doubles lose their `.0` (`2.0` encodes as `2`), so VM and web output now match. Encode a `String` yourself if you need the `.0`.
+
 ## 2.0.0
 
 * [BREAKING] add `Format.whatwg` enum value for WHATWG `application/x-www-form-urlencoded` (`URLSearchParams`) encoding; Dart 3 exhaustive `switch` expressions and statements over `Format` without a wildcard/default arm must handle `Format.whatwg`

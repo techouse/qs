@@ -994,6 +994,20 @@ expect(
 );
 ```
 
+[double] values are written like JavaScript `String(x)` on every platform: the shortest digits that round-trip,
+plain notation from `1e-7` up to `1e21`, otherwise a lower-case exponent with a sign, and no trailing `.0` (the Dart
+VM's `toString` adds one). `-0.0` becomes `0`; `NaN` and `Infinity` are unchanged.
+
+```dart
+expect(
+  QS.encode(
+    {'a': 1e20, 'b': 1e21, 'c': 1e-7, 'd': 2.0},
+    const EncodeOptions(encode: false),
+  ),
+  equals('a=100000000000000000000&b=1e+21&c=1e-7&d=2'),
+);
+```
+
 If you only want to override the serialization of [DateTime] objects, you can provide a custom [DateSerializer] in the
 [EncodeOptions.serializeDate] option:
 
