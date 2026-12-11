@@ -1320,9 +1320,9 @@ void main() {
         expect(Utils.interpretNumericEntities('&#+;'), '&#+;');
       });
 
-      test('out-of-range code points remain unchanged', () {
-        // Max valid is 0x10FFFF (1114111). One above should be left as literal.
-        expect(Utils.interpretNumericEntities('&#1114112;'), '&#1114112;');
+      test('out-of-range code points decode to U+FFFD', () {
+        // Max valid is 0x10FFFF (1114111). One above is not a code point.
+        expect(Utils.interpretNumericEntities('&#1114112;'), '\uFFFD');
       });
     });
 

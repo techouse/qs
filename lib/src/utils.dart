@@ -2431,61 +2431,88 @@ final class Utils {
       (val is Iterable && val.isEmpty) ||
       (val is Map && val.isEmpty);
 
-  /// Decodes numeric HTML entities like `&#169;` into Unicode characters.
+  /// Decodes decimal numeric HTML entities like `&#169;` into Unicode characters.
   ///
-  /// - Only decimal entities are recognized.
-  /// - Gracefully leaves malformed/partial sequences untouched.
-  /// - Produces surrogate pairs for code points &gt; `0xFFFF`.
+  /// - Only decimal entities are recognized (`&#NNN;`); malformed or partial
+  ///   sequences stay untouched.
+  /// - Code points above `U+FFFF` become surrogate pairs.
+  /// - A value above `U+10FFFF` is not a code point and decodes to `U+FFFD`,
+  ///   however many digits it has: digit parsing saturates, so a run of
+  ///   thousands of digits costs one linear scan and no big integers.
+  /// - A surrogate-half entity decodes to `U+FFFD` unless it is a high half
+  ///   (`&#55357;`) immediately followed by a low half (`&#56832;`): older
+  ///   ISO-8859-1 `stringify` output wrote an astral character as two such
+  ///   entities, and they still combine into that one character.
   static String interpretNumericEntities(final String s) {
-    if (s.length < 4) return s;
-    if (!s.contains('&#')) return s;
+    final int n = s.length;
+    if (n < 4) return s;
+    int i = s.indexOf('&#');
+    if (i < 0) return s;
+
     final StringBuffer sb = StringBuffer();
-    int i = 0;
-    while (i < s.length) {
-      final int ch = s.codeUnitAt(i);
-      if (ch == 0x26 /* & */ &&
-          i + 2 < s.length &&
-          s.codeUnitAt(i + 1) == 0x23 /* # */) {
-        int j = i + 2;
-        if (j < s.length) {
-          int code = 0;
-          bool overflow = false;
-          final int start = j;
-          while (j < s.length) {
-            final int cu = s.codeUnitAt(j);
-            if (cu < 0x30 || cu > 0x39) break; // 0..9
-            if (!overflow) {
-              code = code * 10 + (cu - 0x30);
-              if (code > 0x10FFFF) {
-                overflow = true;
-              }
-            }
-            j++;
-          }
-          if (j < s.length &&
-              s.codeUnitAt(j) == 0x3B /* ; */ &&
-              j > start &&
-              !overflow) {
-            if (code <= 0xFFFF) {
-              sb.writeCharCode(code);
-            } else {
-              final v = code - 0x10000;
-              sb.writeCharCode(0xD800 | (v >> 10)); // high surrogate
-              sb.writeCharCode(0xDC00 | (v & 0x3FF)); // low surrogate
-            }
-            i = j + 1;
-            continue;
+    int copied = 0;
+    while (i >= 0) {
+      final (int code, int end) = _scanNumericEntity(s, i);
+      if (end < 0) {
+        // Not a well-formed entity: keep the literal '&' and look further.
+        i = s.indexOf('&#', i + 1);
+        continue;
+      }
+      sb.write(s.substring(copied, i));
+      int next = end;
+      if (code > 0x10FFFF) {
+        sb.writeCharCode(0xFFFD);
+      } else if (code >= 0xD800 && code <= 0xDFFF) {
+        bool paired = false;
+        if (code <= 0xDBFF) {
+          final (int low, int lowEnd) = _scanNumericEntity(s, end);
+          if (lowEnd >= 0 && low >= 0xDC00 && low <= 0xDFFF) {
+            sb
+              ..writeCharCode(code)
+              ..writeCharCode(low);
+            next = lowEnd;
+            paired = true;
           }
         }
-        // not a well-formed entity: keep literal '&'
-        sb.writeCharCode(0x26);
-        i++;
+        if (!paired) sb.writeCharCode(0xFFFD);
       } else {
-        sb.writeCharCode(ch);
-        i++;
+        // `StringBuffer.writeCharCode` writes a surrogate pair for `> 0xFFFF`.
+        sb.writeCharCode(code);
       }
+      copied = next;
+      i = next < n ? s.indexOf('&#', next) : -1;
     }
+    sb.write(s.substring(copied));
     return sb.toString();
+  }
+
+  /// Scans a decimal entity `&#digits;` starting at [start].
+  ///
+  /// Returns `(codePoint, endExclusive)`, with the value saturated at
+  /// `0x110000` (anything above `U+10FFFF`), or `(0, -1)` when there is no
+  /// well-formed entity at [start].
+  static (int, int) _scanNumericEntity(final String s, final int start) {
+    final int n = s.length;
+    if (start + 3 >= n ||
+        s.codeUnitAt(start) != 0x26 /* & */ ||
+        s.codeUnitAt(start + 1) != 0x23 /* # */) {
+      return (0, -1);
+    }
+    int j = start + 2;
+    int code = 0;
+    while (j < n) {
+      final int cu = s.codeUnitAt(j);
+      if (cu < 0x30 || cu > 0x39) break; // 0..9
+      if (code <= 0x10FFFF) {
+        code = code * 10 + (cu - 0x30);
+        if (code > 0x10FFFF) code = 0x110000;
+      }
+      j++;
+    }
+    if (j == start + 2 || j >= n || s.codeUnitAt(j) != 0x3B /* ; */) {
+      return (0, -1);
+    }
+    return (code, j + 1);
   }
 
   /// Create an index-keyed map from an iterable.

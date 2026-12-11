@@ -26,6 +26,11 @@ part of '../qs.dart';
 /// These static helpers are private to the library and orchestrate the
 /// string → structure pipeline used by `QS.decode`.
 extension _$Decode on QS {
+  /// The charset sentinels, lowercased: percent escapes are case-insensitive,
+  /// so a sentinel part is compared after lowercasing it.
+  static final String _charsetSentinel = Sentinel.charset.encoded.toLowerCase();
+  static final String _isoSentinel = Sentinel.iso.encoded.toLowerCase();
+
   /// Interprets a single scalar value as a list element when the `comma`
   /// option is enabled and a comma is present, and enforces `listLimit`.
   ///
@@ -215,8 +220,11 @@ extension _$Decode on QS {
     final DecodeOptions options = const DecodeOptions(),
   ]) {
     // 1) Normalize the incoming string (drop `?`, normalize %5B/%5D to brackets).
-    final String cleanStr =
-        _cleanQueryString(str, ignoreQueryPrefix: options.ignoreQueryPrefix);
+    //    The raw string is kept: only a literal `]=` may end a key after the
+    //    first `=` (see the split-point rule in step 5).
+    final String rawStr =
+        _stripQueryPrefix(str, ignoreQueryPrefix: options.ignoreQueryPrefix);
+    final String cleanStr = _normalizeEncodedBrackets(rawStr);
 
     // 2) Resolve the parameter limit; `double.infinity` denotes no limit.
     final int? limit = options.parameterLimit == double.infinity
@@ -236,6 +244,21 @@ extension _$Decode on QS {
     final List<String> parts =
         _collectNonEmptyParts(cleanStr, options.delimiter, maxParts: takeCount);
 
+    // Only a literal `]=` still ends the key after the first `=`. Splitting the
+    // raw string is deferred to the rare part that needs it.
+    List<String>? rawParts;
+    bool hasLiteralBracketEquals(final int index) {
+      rawParts ??= identical(rawStr, cleanStr)
+          ? parts
+          : _collectNonEmptyParts(
+              rawStr,
+              options.delimiter,
+              maxParts: takeCount,
+            );
+      return rawParts!.length != parts.length ||
+          rawParts![index].contains(']=');
+    }
+
     if (options.throwOnLimitExceeded && limit != null && parts.length > limit) {
       throw RangeError(
         'Parameter limit exceeded. Only $limit parameter${limit == 1 ? '' : 's'} allowed.',
@@ -254,9 +277,12 @@ extension _$Decode on QS {
         final String p = parts[i];
 
         if (p.startsWith('utf8=')) {
-          if (p == Sentinel.charset.toString()) {
+          // Percent escapes are case-insensitive, so the sentinel matches in
+          // either hex case.
+          final String sentinel = p.toLowerCase();
+          if (sentinel == _charsetSentinel) {
             charset = utf8;
-          } else if (p == Sentinel.iso.toString()) {
+          } else if (sentinel == _isoSentinel) {
             charset = latin1;
           }
           skipIndex = i;
@@ -272,15 +298,24 @@ extension _$Decode on QS {
       if (i == skipIndex) continue;
 
       final String part = parts[i];
+
+      // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group
+      // that opens before the first `=`; an encoded bracket after it is data.
+      final int equalsPos = part.indexOf('=');
       final int bracketEqualsPos = part.indexOf(']=');
-      final int pos =
-          bracketEqualsPos == -1 ? part.indexOf('=') : bracketEqualsPos + 1;
+      final int pos = bracketEqualsPos == -1 ||
+              bracketEqualsPos + 1 == equalsPos ||
+              (part.lastIndexOf('[', equalsPos) == -1 &&
+                  !hasLiteralBracketEquals(i))
+          ? equalsPos
+          : bracketEqualsPos + 1;
 
       // `[]` belongs to the key, so anchor strictly at the key/value split point
       // (after %5B/%5D normalization) and do not gate on `options.parseLists`.
-      final bool isEmptyBracketKey = pos > 1 &&
-          part.codeUnitAt(pos - 2) == 0x5B /* '[' */ &&
-          part.codeUnitAt(pos - 1) == 0x5D /* ']' */;
+      final int keyEnd = pos == -1 ? part.length : pos;
+      final bool isEmptyBracketKey = keyEnd > 1 &&
+          part.codeUnitAt(keyEnd - 2) == 0x5B /* '[' */ &&
+          part.codeUnitAt(keyEnd - 1) == 0x5D /* ']' */;
 
       late final String key;
       dynamic val;
@@ -293,11 +328,21 @@ extension _$Decode on QS {
         // Decode the key slice as a key; values decode as values
         final String rawKey = part.substring(0, pos);
         key = options.decodeKey(rawKey, charset: charset) ?? '';
+      }
+      if (key.isEmpty) continue;
+
+      // These escapes are decoded case-insensitively later, so give each one a
+      // single spelling for `duplicates`.
+      final String mapKey = options.decodeDotInKeys && key.contains('%2e')
+          ? key.replaceAll('%2e', '%2E')
+          : key;
+
+      if (pos != -1) {
         // Decode the substring *after* '=', applying list parsing and the configured decoder.
-        final bool existingKey = obj.containsKey(key);
+        final bool existingKey = obj.containsKey(mapKey);
         final bool combiningDuplicates = existingKey &&
             (options.duplicates == Duplicates.combine || isEmptyBracketKey);
-        final dynamic existingValue = obj[key];
+        final dynamic existingValue = obj[mapKey];
         final int currentListLength =
             combiningDuplicates && existingValue is Iterable
                 ? existingValue.length
@@ -313,7 +358,6 @@ extension _$Decode on QS {
               options.decodeValue(v as String?, charset: charset),
         );
       }
-      if (key.isEmpty) continue;
 
       // Optional HTML numeric entity interpretation (legacy Latin-1 queries).
       // Map one level over comma-split elements so lists and falsy decoder
@@ -341,13 +385,13 @@ extension _$Decode on QS {
       val = _promoteCommaListIfNeeded(val, options);
 
       // Duplicate key policy: combine/first/last (default: combine).
-      final bool existing = obj.containsKey(key);
+      final bool existing = obj.containsKey(mapKey);
       switch ((existing, options.duplicates)) {
         case (true, Duplicates.combine):
         case (true, _) when isEmptyBracketKey:
           // Combine by policy, and always combine bracket-notation duplicates.
-          obj[key] = Utils.combine(
-            obj[key],
+          obj[mapKey] = Utils.combine(
+            obj[mapKey],
             val,
             listLimit: options.listLimit,
             throwOnLimitExceeded: options.throwOnLimitExceeded,
@@ -356,7 +400,7 @@ extension _$Decode on QS {
         case (false, _):
         case (true, Duplicates.last):
           // New key, or `last` policy: store the current value.
-          obj[key] = val;
+          obj[mapKey] = val;
           break;
         case (true, Duplicates.first):
           // Existing key + `first` policy: keep the original value.
@@ -704,54 +748,54 @@ extension _$Decode on QS {
     return sb.toString();
   }
 
-  /// Normalizes the raw query-string prior to tokenization:
-  /// - Optionally drops exactly one leading `?` (when `ignoreQueryPrefix` is true).
-  /// - Rewrites percent-encoded bracket characters (%5B/%5b → '[', %5D/%5d → ']')
-  ///   in a single pass for faster downstream bracket parsing.
-  static String _cleanQueryString(
-    String str, {
+  /// Drops exactly one leading `?` when [ignoreQueryPrefix] is true (qs
+  /// semantics: not all leading question marks).
+  static String _stripQueryPrefix(
+    final String str, {
     required final bool ignoreQueryPrefix,
-  }) {
-    // Drop exactly one leading '?' (qs semantics) — not all leading question marks.
-    if (ignoreQueryPrefix &&
-        str.isNotEmpty &&
-        str.codeUnitAt(0) == 0x3F /* '?' */) {
-      str = str.substring(1);
-    }
+  }) =>
+      ignoreQueryPrefix && str.isNotEmpty && str.codeUnitAt(0) == 0x3F /* '?' */
+          ? str.substring(1)
+          : str;
 
-    if (str.length < 3) return str;
+  /// Rewrites percent-encoded bracket characters (%5B/%5b → '[', %5D/%5d → ']')
+  /// in a single pass for faster downstream bracket parsing.
+  ///
+  /// Returns [str] itself (same instance) when it holds no encoded bracket, so
+  /// callers can tell whether anything changed with `identical`.
+  static String _normalizeEncodedBrackets(final String str) {
+    final int n = str.length;
+    if (n < 3) return str;
 
     // Single-pass scan; we avoid full percent-decoding and only normalize
     // bracket tokens that matter for key splitting.
-    final StringBuffer sb = StringBuffer();
-    final int n = str.length;
-    int i = 0;
+    StringBuffer? sb;
+    int copied = 0; // start of the pending, not yet copied run
+    int i = str.indexOf('%');
 
-    while (i < n) {
-      final int c = str.codeUnitAt(i);
-
+    while (i >= 0 && i + 2 < n) {
       // Match "%5B" / "%5b" -> '['  and  "%5D" / "%5d" -> ']'
-      if (c == 0x25 /* '%' */ && i + 2 < n) {
-        final int c1 = str.codeUnitAt(i + 1);
-
-        if (c1 == 0x35 /* '5' */) {
-          final int c2 = str.codeUnitAt(i + 2);
-          if (c2 == 0x42 /* 'B' */ || c2 == 0x62 /* 'b' */) {
-            sb.writeCharCode(0x5B); // '['
-            i += 3;
-            continue;
-          } else if (c2 == 0x44 /* 'D' */ || c2 == 0x64 /* 'd' */) {
-            sb.writeCharCode(0x5D); // ']'
-            i += 3;
-            continue;
-          }
+      if (str.codeUnitAt(i + 1) == 0x35 /* '5' */) {
+        final int c2 = str.codeUnitAt(i + 2);
+        final int? bracket = switch (c2) {
+          0x42 /* B */ || 0x62 /* b */ => 0x5B,
+          0x44 /* D */ || 0x64 /* d */ => 0x5D,
+          _ => null,
+        };
+        if (bracket != null) {
+          (sb ??= StringBuffer())
+            ..write(str.substring(copied, i))
+            ..writeCharCode(bracket);
+          copied = i + 3;
+          i = str.indexOf('%', copied);
+          continue;
         }
       }
-
-      sb.writeCharCode(c);
-      i++;
+      i = str.indexOf('%', i + 1);
     }
 
+    if (sb == null) return str;
+    sb.write(str.substring(copied));
     return sb.toString();
   }
 

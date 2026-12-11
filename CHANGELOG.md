@@ -1,3 +1,15 @@
+## Unreleased
+
+* [FIX] decode: split a `key=value` pair on the first `=` when percent-encoded brackets come after it, so `q=%5B1%5D=2` is `{'q': '[1]=2'}`; only a literal `[...]=` group that opens before the first `=` still ends the key at `]=` (Node `qs` `6.17.2`)
+* [FIX] decode: a `[]` key with no `=` (`b[]=1&b[]`) always combines with earlier values, whatever `duplicates` says
+* [FIX] decode: `duplicates` treats keys that differ only in the hex case of an escape decoded by `decodeDotInKeys` (`%2e` and `%2E`) as the same key
+* [FIX] decode: `charsetSentinel` recognizes the `utf8=` sentinel in lowercase hex too
+* [BREAKING] decode: with `interpretNumericEntities`, a decimal numeric entity above `U+10FFFF` (`&#1114112;`, or any run of digits that large) now decodes to `U+FFFD` instead of staying literal, and a lone surrogate-half entity (`&#55357;` alone) decodes to `U+FFFD` instead of a lone UTF-16 unit; a high half immediately followed by a low half still combines into one code point (Node `qs` `6.17.2`, maintainer Decision A). Digit parsing stays bounded, so very long digit runs are cheap
+
+### Upgrade Notes (`2.0.1` → next)
+
+- **Numeric entities:** if you relied on `&#1114112;` staying literal, or on a lone `&#55357;` producing an unpaired surrogate, handle those values before decoding. Both now give `U+FFFD`.
+
 ## 2.0.1
 
 * [FIX] write `double` values like JavaScript `String(x)`, as Node `qs` does and as web builds already did: whole numbers without `.0` (`2.0` as `2`, `1e20` as `100000000000000000000`) and `-0.0` as `0`; this applies to values, comma lists and keys
