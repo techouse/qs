@@ -1,6 +1,6 @@
 // Regression tests for the independent review of the Node qs 6.17.2 sync.
 // Expected values that Node can express were recorded from npm qs@6.17.2.
-import 'dart:convert' show jsonDecode;
+import 'dart:convert' show Encoding, jsonDecode;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:test/test.dart';
@@ -101,10 +101,131 @@ void main() {
           },
           EncodeOptions(
             listFormat: ListFormat.comma,
-            filter: (String k, dynamic v) => v is String ? '$v' : v,
+            // Equal text in a new instance still counts as unchanged.
+            filter: (String k, dynamic v) =>
+                v is String ? String.fromCharCodes(v.codeUnits) : v,
           ),
         ),
         'a=b%2Cc,d',
+      );
+    });
+  });
+
+  group('custom encoders see nested comma values with their types', () {
+    String encoder(dynamic v, {Encoding? charset, Format? format}) => v is List
+        ? 'LIST'
+        : v is Map
+            ? 'MAP'
+            : Uri.encodeComponent('$v');
+
+    for (final valuesOnly in [true, false]) {
+      test('encodeValuesOnly: $valuesOnly', () {
+        final options = EncodeOptions(
+          listFormat: ListFormat.comma,
+          encodeValuesOnly: valuesOnly,
+          encoder: encoder,
+        );
+        expect(
+          QS.encode({
+            'a': [
+              ['x', 'y'],
+              'u',
+            ],
+          }, options),
+          'a=LIST,u',
+        );
+        expect(
+          QS.encode({
+            'a': [
+              {'a': 'b'},
+              'u',
+            ],
+          }, options),
+          'a=MAP,u',
+        );
+      });
+    }
+
+    test('dates inside nested lists are serialized before the callback', () {
+      final seen = <dynamic>[];
+      QS.encode(
+        {
+          'a': [
+            [
+              DateTime.utc(1970),
+              ['q'],
+            ],
+            'u',
+          ],
+        },
+        EncodeOptions(
+          listFormat: ListFormat.comma,
+          serializeDate: (_) => 'D',
+          encoder: (v, {charset, format}) {
+            seen.add(v);
+            return '$v';
+          },
+        ),
+      );
+      expect(seen.first, [
+        'D',
+        ['q'],
+      ]);
+    });
+  });
+
+  group('nested comma traversal', () {
+    Object? nested(final int levels) {
+      Object? v = 'x';
+      for (var i = 0; i < levels; i++) {
+        v = [v];
+      }
+      return v;
+    }
+
+    String encode(final Object? v, [final num? depth]) => QS.encode(
+          {'a': v},
+          depth == null
+              ? const EncodeOptions(listFormat: ListFormat.comma)
+              : EncodeOptions(listFormat: ListFormat.comma, depth: depth),
+        );
+
+    test('counts toward depth', () {
+      expect(() => encode(nested(3), 1), throwsRangeError);
+      expect(() => encode(nested(2), 1), throwsRangeError);
+      expect(encode(nested(2), 2), 'a=x');
+      expect(encode(nested(1), 1), 'a=x');
+    });
+
+    test('does not overflow the stack', () {
+      expect(encode(nested(20000)), 'a=x');
+      expect(() => encode(nested(20000), 1), throwsRangeError);
+    });
+
+    test('a cycle repeats once before joining as empty, like Node', () {
+      final v = <dynamic>['x'];
+      v.add(v);
+      expect(
+        QS.encode(
+          {'a': v},
+          const EncodeOptions(listFormat: ListFormat.comma, encode: false),
+        ),
+        'a=x,x,',
+      );
+      expect(encode(v), 'a=x,x%2C');
+
+      final d = <dynamic>[DateTime.utc(1970)];
+      d.add(d);
+      expect(
+        QS.encode(
+          {'a': d},
+          EncodeOptions(
+            listFormat: ListFormat.comma,
+            encode: false,
+            serializeDate: (_) => 'D',
+          ),
+        ),
+        'a=D,D,',
       );
     });
   });

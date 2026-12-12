@@ -27,6 +27,7 @@ final class EncodeConfig with Equatable {
     required this.formatter,
     required this.encodeValuesOnly,
     required this.charset,
+    this.customEncoder = false,
   });
 
   static const _NotSet _notSet = _NotSet();
@@ -49,6 +50,9 @@ final class EncodeConfig with Equatable {
   final bool encodeValuesOnly;
   final Encoding charset;
 
+  /// Whether [encoder] wraps a caller-supplied encoder.
+  final bool customEncoder;
+
   EncodeConfig copyWith({
     final ListFormatGenerator? generateArrayPrefix,
     final bool? commaRoundTrip,
@@ -67,6 +71,7 @@ final class EncodeConfig with Equatable {
     final Formatter? formatter,
     final bool? encodeValuesOnly,
     final Encoding? charset,
+    final bool? customEncoder,
   }) {
     final nextGenerateArrayPrefix =
         generateArrayPrefix ?? this.generateArrayPrefix;
@@ -91,6 +96,7 @@ final class EncodeConfig with Equatable {
     final nextFormatter = formatter ?? this.formatter;
     final nextEncodeValuesOnly = encodeValuesOnly ?? this.encodeValuesOnly;
     final nextCharset = charset ?? this.charset;
+    final nextCustomEncoder = customEncoder ?? this.customEncoder;
 
     if (identical(nextGenerateArrayPrefix, this.generateArrayPrefix) &&
         nextCommaRoundTrip == this.commaRoundTrip &&
@@ -108,7 +114,8 @@ final class EncodeConfig with Equatable {
         identical(nextFormat, this.format) &&
         identical(nextFormatter, this.formatter) &&
         nextEncodeValuesOnly == this.encodeValuesOnly &&
-        identical(nextCharset, this.charset)) {
+        identical(nextCharset, this.charset) &&
+        nextCustomEncoder == this.customEncoder) {
       return this;
     }
 
@@ -130,6 +137,7 @@ final class EncodeConfig with Equatable {
       formatter: nextFormatter,
       encodeValuesOnly: nextEncodeValuesOnly,
       charset: nextCharset,
+      customEncoder: nextCustomEncoder,
     );
   }
 
@@ -154,6 +162,7 @@ final class EncodeConfig with Equatable {
         formatter,
         encodeValuesOnly,
         charset,
+        customEncoder,
       ];
 }
 

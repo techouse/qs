@@ -255,7 +255,9 @@ void main() {
         () {
       final List<Object?> cyclic = <Object?>['x'];
       cyclic.add(cyclic);
-      expect(comma(cyclic, const EncodeOptions(encode: false)), 'a=x,');
+      // As in Node: each item is walked on its own, so the list appears once
+      // more before the cycle ends.
+      expect(comma(cyclic, const EncodeOptions(encode: false)), 'a=x,x,');
     });
 
     test('round-trips through decode(comma: true)', () {

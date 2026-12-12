@@ -222,6 +222,7 @@ final class QS {
       skipNulls: options.skipNulls,
       encodeDotInKeys: options.encodeDotInKeys,
       encoder: options.encode ? options.encoder : null,
+      customEncoder: options.hasCustomEncoder,
       serializeDate: options.serializeDate,
       sort: options.sort,
       filter: effectiveFilter,

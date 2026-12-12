@@ -36,41 +36,95 @@ extension _$Encode on QS {
           ? utf8.decode(buffer.asUint8List(), allowMalformed: true)
           : latin1.decode(buffer.asUint8List());
 
-  /// Prepares one element of a comma-format list for encoding: a `DateTime`
-  /// becomes its serialized text, and a nested list becomes its elements
-  /// joined by `,` the way JavaScript joins a nested array (so a `DateTime`
-  /// inside it is serialized too); an `Iterable` that is already being
-  /// joined renders as empty, which ends a cycle. A `Map` becomes its text.
-  /// Everything else is kept.
-  static dynamic _commaItem(
+  /// Prepares one element of a comma-format list, as Node `qs` does before it
+  /// calls the encoder: a `DateTime` becomes its serialized text, also inside
+  /// nested lists, and an `Iterable` that is already being joined becomes `''`,
+  /// which ends a cycle. Containers keep their type; one that needed a change
+  /// is returned as a copy.
+  ///
+  /// [level] is the nesting depth of [value]. Traversal uses its own stack, so
+  /// deeply nested input cannot overflow the call stack, and it stops at
+  /// [EncodeConfig.depth] like the rest of the encoder.
+  static dynamic _serializeJoined(
     final dynamic value,
-    final EncodeConfig config, [
-    final Set<Object>? joining,
-  ]) {
-    if (value is DateTime) {
-      return config.serializeDate?.call(value) ?? value.toIso8601String();
-    }
-    // A map has no scalar form: write its text, as the unencoded join always
-    // did, rather than letting the encoder drop it as an empty value.
-    if (value is Map) return Utils.toJsString(value);
-    if (value is! Iterable) return value;
+    final EncodeConfig config,
+    final int level,
+  ) {
+    dynamic scalar(final dynamic v) => v is DateTime
+        ? config.serializeDate?.call(v) ?? v.toIso8601String()
+        : v;
 
-    final Set<Object> ancestors = joining ?? HashSet<Object>.identity();
-    if (!ancestors.add(value)) return '';
+    if (value is! Iterable) return scalar(value);
+
+    final Set<Object> ancestors = HashSet<Object>.identity();
+    final List<_Joining> stack = <_Joining>[];
+
+    void enter(final Iterable<dynamic> source) {
+      ancestors.add(source);
+      final _Joining frame = _Joining(source);
+      stack.add(frame);
+      if (frame.items.isNotEmpty &&
+          config.depth != double.infinity &&
+          level + stack.length > config.depth) {
+        throw RangeError(
+            'Input depth exceeded depth option of ${config.depth}');
+      }
+    }
+
+    enter(value);
+    while (true) {
+      final _Joining frame = stack.last;
+      if (frame.index < frame.items.length) {
+        final dynamic element = frame.items[frame.index];
+        if (element is! Iterable) {
+          frame.accept(scalar(element));
+        } else if (ancestors.contains(element)) {
+          frame.accept('');
+        } else {
+          enter(element);
+        }
+        continue;
+      }
+
+      stack.removeLast();
+      ancestors.remove(frame.source);
+      final dynamic done = frame.copy ?? frame.source;
+      if (stack.isEmpty) return done;
+      stack.last.accept(done);
+    }
+  }
+
+  /// The text of a prepared comma-list element: a nested list is its elements
+  /// joined by `,` the way JavaScript joins a nested array, a `Map` is its Dart
+  /// text, and `null` inside a list is empty.
+  static String _joinedText(final dynamic value, final EncodeConfig config) {
+    String scalar(final dynamic v) => v is ByteBuffer
+        ? _byteBufferToString(v, config.charset)
+        : Utils.toJsString(v);
+
+    if (value is! Iterable) return scalar(value);
+
     final StringBuffer out = StringBuffer();
+    final List<Iterator<dynamic>> stack = <Iterator<dynamic>>[value.iterator];
     bool first = true;
-    for (final dynamic element in value) {
+    while (stack.isNotEmpty) {
+      final Iterator<dynamic> items = stack.last;
+      if (!items.moveNext()) {
+        stack.removeLast();
+        // An empty list still occupied its place in the parent.
+        first = false;
+        continue;
+      }
       if (!first) out.write(',');
       first = false;
-      final dynamic item = _commaItem(element, config, ancestors);
-      if (item == null) continue;
-      out.write(
-        item is ByteBuffer
-            ? _byteBufferToString(item, config.charset)
-            : Utils.toJsString(item),
-      );
+      final dynamic item = items.current;
+      if (item is Iterable) {
+        stack.add(item.iterator);
+        first = true;
+      } else if (item != null) {
+        out.write(scalar(item));
+      }
     }
-    ancestors.remove(value);
     return out.toString();
   }
 
@@ -290,22 +344,23 @@ extension _$Encode on QS {
               // Each item is encoded on its own and the separator is a literal
               // comma (Node qs 6.17.2), so a comma inside an item stays `%2C`.
               final StringBuffer joined = StringBuffer();
-              // Without an encoder the list is joined as a whole, so it is
-              // already "being joined" while its own items are rendered.
-              final Set<Object>? joining = config.encoder == null
-                  ? (HashSet<Object>.identity()..add(obj as Object))
-                  : null;
               for (int i = 0; i < filteredItems.length; i++) {
                 if (i > 0) joined.write(',');
                 final dynamic item =
-                    _commaItem(filteredItems[i], config, joining);
+                    _serializeJoined(filteredItems[i], config, stack.length);
                 if (item == null) continue;
+                if (config.encoder == null) {
+                  joined.write(_joinedText(item, config));
+                  continue;
+                }
+                // A custom encoder gets containers as they are, like Node's;
+                // the default one has no scalar form for them.
                 joined.write(
-                  config.encoder != null
-                      ? config.encoder!(item)
-                      : item is ByteBuffer
-                          ? _byteBufferToString(item, config.charset)
-                          : Utils.toJsString(item),
+                  config.encoder!(
+                    !config.customEncoder && (item is Iterable || item is Map)
+                        ? _joinedText(item, config)
+                        : item,
+                  ),
                 );
               }
               objKeys = [
@@ -611,4 +666,23 @@ extension _$Encode on QS {
             generator(adjustedPath.materialize(), encodedKey),
           ),
       };
+}
+
+/// One list being walked by `_$Encode._serializeJoined`.
+final class _Joining {
+  _Joining(this.source)
+      : items = source is List ? source : source.toList(growable: false);
+
+  final Iterable<dynamic> source;
+  final List<dynamic> items;
+  List<dynamic>? copy;
+  int index = 0;
+
+  /// Records the prepared form of the current element.
+  void accept(final dynamic prepared) {
+    if (!identical(prepared, items[index])) {
+      (copy ??= List<dynamic>.of(items))[index] = prepared;
+    }
+    index++;
+  }
 }
