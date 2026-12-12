@@ -3,6 +3,8 @@
 import 'dart:convert' show Encoding, jsonDecode, latin1;
 
 import 'package:qs_dart/qs_dart.dart';
+import 'package:qs_dart/src/models/sparse_slot_list.dart';
+import 'package:qs_dart/src/models/undefined.dart';
 import 'package:qs_dart/src/utils.dart';
 import 'package:test/test.dart';
 
@@ -812,6 +814,135 @@ void main() {
       final withExtra = QS.decode({'a': cyclic, 'a[extra]': 'y'})['a'] as Map;
       expect(withExtra['extra'], 'y');
       expect(cyclic.containsKey('extra'), isFalse);
+    });
+  });
+
+  group('decode: indexed keys (sparse slots), recorded from qs 6.17.2', () {
+    // (query, options, expected JSON or null when a RangeError is expected)
+    const cases = <(String, DecodeOptions, String?)>[
+      ('a[5]=x', DecodeOptions(), '{"a":["x"]}'),
+      ('a[3]=x&a[1]=y', DecodeOptions(), '{"a":["y","x"]}'),
+      ('a[1]=y&a[3]=x', DecodeOptions(), '{"a":["y","x"]}'),
+      ('a[0]=a&a[3]=d&a[1]=b', DecodeOptions(), '{"a":["a","b","d"]}'),
+      ('a[2]=c&a[1]=b&a[0]=a', DecodeOptions(), '{"a":["a","b","c"]}'),
+      ('a[1][2]=x&a[1][0]=y', DecodeOptions(), '{"a":[["y","x"]]}'),
+      (
+        'a[2][b]=x&a[2][c]=y&a[1]=z',
+        DecodeOptions(),
+        '{"a":["z",{"b":"x","c":"y"}]}'
+      ),
+      (
+        'a[b][4]=x&a[b][2]=y&a[c]=1',
+        DecodeOptions(),
+        '{"a":{"b":["y","x"],"c":"1"}}'
+      ),
+      ('a=s&a[3]=x&a[1]=y', DecodeOptions(), '{"a":["s","y","x"]}'),
+      ('a[3]=x&a=s&a[1]=y', DecodeOptions(), '{"a":["y","x","s"]}'),
+      (
+        'a[3]=x&a[b]=y&a[1]=z',
+        DecodeOptions(),
+        '{"a":{"1":"z","3":"x","b":"y"}}'
+      ),
+      ('a[1]=x&a[1]=y&a[3]=z', DecodeOptions(), '{"a":[["x","y"],"z"]}'),
+      ('a[2]=x&a[4]=y&a[2][b]=1', DecodeOptions(), '{"a":["x","y",{"b":"1"}]}'),
+      ('a[][3]=x&a[][1]=y', DecodeOptions(), '{"a":["y","x"]}'),
+      (
+        'a[3][]=x&a[3][]=y&a[1][]=z',
+        DecodeOptions(),
+        '{"a":[["z"],["x","y"]]}'
+      ),
+      ('a[19]=x&a[2]=y', DecodeOptions(), '{"a":["y","x"]}'),
+      (
+        'a[19]=x&a[2]=y&a[20]=z',
+        DecodeOptions(),
+        '{"a":{"2":"y","19":"x","20":"z"}}'
+      ),
+      (
+        'a[1]=x&a[3]=y&a[5]=z',
+        DecodeOptions(listLimit: 2),
+        '{"a":{"1":"x","3":"y","5":"z"}}'
+      ),
+      (
+        'a[1]=x&a[3]=y&a[5]=z',
+        DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
+        null
+      ),
+      (
+        'a[1]=x&a[3]=y',
+        DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
+        null
+      ),
+      (
+        'a[1]=x&a[3]=y',
+        DecodeOptions(parseLists: false),
+        '{"a":{"1":"x","3":"y"}}'
+      ),
+      ('a[1]=x&a[3]=y', DecodeOptions(listLimit: 3), '{"a":{"1":"x","3":"y"}}'),
+      (
+        'a[1]=x&a[2]=y&a[3]=z&a[4]=q',
+        DecodeOptions(listLimit: 3),
+        '{"a":{"1":"x","2":"y","3":"z","4":"q"}}'
+      ),
+      (
+        'a[0]=x&b[2]=y&c[0][2]=z',
+        DecodeOptions(),
+        '{"a":["x"],"b":["y"],"c":[["z"]]}'
+      ),
+    ];
+    for (final (query, options, expected) in cases) {
+      test('$query ${options.listLimit}/${options.parseLists}', () {
+        if (expected == null) {
+          expect(() => QS.decode(query, options), throwsA(isA<RangeError>()));
+        } else {
+          expect(QS.decode(query, options), equals(jsonDecode(expected)));
+        }
+      });
+    }
+  });
+
+  group('SparseSlotList', () {
+    test('reads like the Undefined-padded list it stands for', () {
+      final list = SparseSlotList(3, 'x');
+      expect(list.length, 4);
+      expect(list.toList(), [
+        const Undefined(),
+        const Undefined(),
+        const Undefined(),
+        'x',
+      ]);
+      expect(() => list[4], throwsRangeError);
+    });
+
+    test('is read-only', () {
+      final list = SparseSlotList(1, 'x');
+      expect(() => list[0] = 'y', throwsUnsupportedError);
+      expect(() => list.add('y'), throwsUnsupportedError);
+      expect(() => list.length = 5, throwsUnsupportedError);
+    });
+
+    test('Utils.merge copies it and leaves the source untouched', () {
+      final source = SparseSlotList(2, 'c');
+      final merged = Utils.merge(<dynamic>['a', 'b'], source) as List;
+      expect(merged, ['a', 'b', 'c']);
+      expect(source.length, 3);
+      final other = Utils.merge(source, <dynamic>['a', 'b']) as List;
+      expect(other, ['a', 'b', 'c']);
+    });
+
+    test('Utils.compact replaces it with a plain list', () {
+      final root = <String, dynamic>{
+        'a': SparseSlotList(4, 'x'),
+        'b': <dynamic>[SparseSlotList(2, SparseSlotList(1, 'y'))],
+      };
+      Utils.compact(root);
+      expect(root, {
+        'a': ['x'],
+        'b': [
+          [
+            ['y'],
+          ],
+        ],
+      });
     });
   });
 }

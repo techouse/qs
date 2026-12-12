@@ -9,6 +9,7 @@ import 'package:qs_dart/src/enums/format.dart';
 import 'package:qs_dart/src/enums/merge_phase.dart';
 import 'package:qs_dart/src/models/decode_options.dart';
 import 'package:qs_dart/src/models/merge_frame.dart';
+import 'package:qs_dart/src/models/sparse_slot_list.dart';
 import 'package:qs_dart/src/models/undefined.dart';
 
 part 'constants/hex_table.dart';
@@ -1075,6 +1076,12 @@ final class Utils {
               final List<dynamic> sourceList = currentSource is List
                   ? currentSource
                   : currentSource.toList(growable: false);
+              if (!canReuseList &&
+                  !copyTargetElements &&
+                  copiedContainers != null) {
+                // A copy made here is ours, so later merges can extend it in place.
+                copiedContainers.add(targetList);
+              }
 
               frame.targetList = targetList;
               frame.sourceList = sourceList;
@@ -1086,7 +1093,9 @@ final class Utils {
                   (currentTarget is List && isConflict(currentTarget))
                       ? _getConflictIndex(currentTarget)
                       : null;
-              frame.listIndex = 0;
+              // Only the one defined slot of a sparse source needs a visit.
+              frame.listIndex =
+                  sourceList is SparseSlotList ? sourceList.slot : 0;
               frame.phase = MergePhase.listIter;
               continue;
             }
@@ -1122,6 +1131,7 @@ final class Utils {
               final List<dynamic> merged = canReuseList
                   ? (currentTarget..add(currentSource))
                   : (List<dynamic>.of(currentTarget)..add(currentSource));
+              if (!canReuseList) copiedContainers?.add(merged);
               if (!canReuseList && isConflict(currentTarget)) {
                 markConflict(merged, _getConflictIndex(currentTarget));
               }
@@ -1164,13 +1174,22 @@ final class Utils {
                     mergeTarget[entry.key] = entry.value;
                   }
                   _copyMapMetadata(currentTarget, mergeTarget);
+                  // The copy is ours: later merges may extend it in place.
+                  copiedContainers?.add(mergeTarget);
                 }
                 final List<int> definedIndices = <int>[];
                 final List<String> definedKeys = <String>[];
-                for (int i = 0; i < currentSource.length; i++) {
-                  if (currentSource[i] is! Undefined) {
-                    definedIndices.add(i);
-                    definedKeys.add(i.toString());
+                if (currentSource is SparseSlotList) {
+                  if (currentSource.value is! Undefined) {
+                    definedIndices.add(currentSource.slot);
+                    definedKeys.add(currentSource.slot.toString());
+                  }
+                } else {
+                  for (int i = 0; i < currentSource.length; i++) {
+                    if (currentSource[i] is! Undefined) {
+                      definedIndices.add(i);
+                      definedKeys.add(i.toString());
+                    }
                   }
                 }
                 final bool destIsPureIdentity =
@@ -1294,6 +1313,7 @@ final class Utils {
               mergeTarget[entry.key] = entry.value;
             }
             mergeTarget[key] = true;
+            copiedContainers?.add(mergeTarget);
             stack.removeLast();
             frame.onResult(mergeTarget);
             continue;
@@ -1335,6 +1355,7 @@ final class Utils {
               sourceMode,
               stringKeyed: currentSource is Map<String, dynamic>,
             );
+            copiedContainers?.add(mergeTarget);
             final bool copyTargetElements =
                 copyMemo != null && currentTarget is! List;
             for (final (int i, dynamic item) in currentTarget.indexed) {
@@ -1373,6 +1394,7 @@ final class Utils {
               mode,
               stringKeyed: currentSource is Map<String, dynamic>,
             );
+            copiedContainers?.add(resultMap);
             if (currentTarget is Undefined) {
               for (final MapEntry<dynamic, dynamic> entry
                   in currentSource.entries) {
@@ -1571,8 +1593,8 @@ final class Utils {
           if (isConflict(currentTarget)) {
             markConflict(mergeTarget, _getConflictIndex(currentTarget));
           }
+          copiedContainers?.add(mergeTarget);
           if (targetIsCopied) {
-            copiedContainers.add(mergeTarget);
             if (widenedReplacements != null) {
               widenedReplacements[currentTarget] = mergeTarget;
             }
@@ -2290,6 +2312,10 @@ final class Utils {
     }
   }
 
+  /// A plain list holding the one defined element of [list] (if any).
+  static List<dynamic> _sparseToList(final SparseSlotList list) =>
+      list.value is Undefined ? <dynamic>[] : <dynamic>[list.value];
+
   /// Removes [Undefined] markers from maps/lists **in place**.
   ///
   /// - Traverses iteratively with an **identity-based** visited set to tolerate
@@ -2331,6 +2357,10 @@ final class Utils {
               node[key] = resolved;
               value = resolved;
             }
+          }
+          if (value is SparseSlotList) {
+            value = _sparseToList(value);
+            node[key] = value;
           }
           switch (value) {
             case Undefined():
@@ -2375,25 +2405,27 @@ final class Utils {
           }
         }
       } else if (node is List) {
-        for (int i = node.length - 1; i >= 0; i--) {
+        // Close the gaps in one pass: `removeAt` per hole would be quadratic.
+        int write = 0;
+        for (int i = 0; i < node.length; i++) {
           dynamic v = node[i];
           if (hasReplacements) {
-            final dynamic resolved =
-                _resolveReplacement(v, widenedReplacements);
-            if (!identical(resolved, v)) {
-              node[i] = resolved;
-              v = resolved;
-            }
+            v = _resolveReplacement(v, widenedReplacements);
+          }
+          if (v is SparseSlotList) {
+            v = _sparseToList(v);
           }
           switch (v) {
             case Undefined():
-              node.removeAt(i);
+              continue;
             case Map() || List() when visited.add(v):
               stack.add(v);
             default:
               break;
           }
+          node[write++] = v;
         }
+        if (write < node.length) node.removeRange(write, node.length);
       }
     }
 

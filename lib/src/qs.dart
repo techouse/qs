@@ -12,6 +12,7 @@ import 'package:qs_dart/src/models/encode_config.dart';
 import 'package:qs_dart/src/models/encode_frame.dart';
 import 'package:qs_dart/src/models/encode_options.dart';
 import 'package:qs_dart/src/models/key_path_node.dart';
+import 'package:qs_dart/src/models/sparse_slot_list.dart';
 import 'package:qs_dart/src/models/structured_key_scan.dart';
 import 'package:qs_dart/src/models/undefined.dart';
 import 'package:qs_dart/src/models/value_sentinel.dart';
@@ -70,8 +71,10 @@ final class QS {
     final bool decodeFromString = input is String;
     final Map<Object, Object>? copyMemo =
         decodeFromString ? null : Map<Object, Object>.identity();
-    final Set<Object>? copiedContainers =
-        decodeFromString ? null : Set<Object>.identity();
+    // Containers the decoder created itself (or copied from the input) and may
+    // therefore mutate in place while merging; caller-owned values never enter
+    // this set, so they are still copied before any change.
+    final Set<Object> copiedContainers = Set<Object>.identity();
     final Map<Object, Object>? widenedReplacements =
         decodeFromString ? null : Map<Object, Object>.identity();
 
@@ -83,7 +86,7 @@ final class QS {
         : Utils.copyTopLevelInputEntries(
             input as Map<String, dynamic>,
             copyMemo!,
-            copiedContainers!,
+            copiedContainers,
           );
 
     final StructuredKeyScan structuredKeyScan =
@@ -96,6 +99,7 @@ final class QS {
     }
 
     Map<String, dynamic> obj = {};
+    copiedContainers.add(obj);
 
     // Merge each parsed key into the accumulator using the same rules as Node `qs`.
     final Iterable<MapEntry<String, dynamic>> entries =

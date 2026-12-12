@@ -293,6 +293,8 @@ extension _$Decode on QS {
 
     // 5) Parse each `key=value` pair, honoring bracket-`]=` short-circuit for speed.
     final Map<String, dynamic> obj = {};
+    // Lists created by combining duplicate keys here (safe to append in place).
+    final HashSet<Object> ownedLists = HashSet<Object>.identity();
 
     for (i = 0; i < parts.length; ++i) {
       if (i == skipIndex) continue;
@@ -390,12 +392,31 @@ extension _$Decode on QS {
         case (true, Duplicates.combine):
         case (true, _) when isEmptyBracketKey:
           // Combine by policy, and always combine bracket-notation duplicates.
-          obj[mapKey] = Utils.combine(
-            obj[mapKey],
+          final dynamic current = obj[mapKey];
+          // A list this loop built itself is appended to in place while it
+          // stays within `listLimit`; copying it for every duplicate would
+          // make a long run of repeated keys quadratic.
+          if (ownedLists.contains(current) &&
+              !Utils.isOverflow(val) &&
+              (current as List).length + (val is Iterable ? val.length : 1) <=
+                  options.listLimit) {
+            if (val is Iterable) {
+              current.addAll(val);
+            } else {
+              current.add(val);
+            }
+            break;
+          }
+          final dynamic combined = Utils.combine(
+            current,
             val,
             listLimit: options.listLimit,
             throwOnLimitExceeded: options.throwOnLimitExceeded,
           );
+          if (combined is List && !identical(combined, current)) {
+            ownedLists.add(combined);
+          }
+          obj[mapKey] = combined;
           break;
         case (false, _):
         case (true, Duplicates.last):
@@ -534,12 +555,12 @@ extension _$Decode on QS {
           // Numeric segment treated as list index when lists are enabled and the
           // token was actually bracketed (to disambiguate bare numeric keys).
           final int listIndex = index.toInt();
-          obj = List<dynamic>.filled(
-            listIndex + 1,
-            const Undefined(),
-            growable: true,
-          );
-          obj[listIndex] = leaf;
+          // Index 0 is a plain one-element list. A later index stands for the
+          // `Undefined`-padded list without allocating the padding (see
+          // `SparseSlotList`), so a run of `a[i]=…` keys stays linear.
+          obj = listIndex == 0
+              ? <dynamic>[leaf]
+              : SparseSlotList(listIndex, leaf);
         } else if (isValidListIndex && options.throwOnLimitExceeded) {
           Utils.throwListLimitExceeded(options.listLimit);
         } else if (isValidListIndex) {
@@ -551,6 +572,9 @@ extension _$Decode on QS {
         }
       }
 
+      if (!identical(obj, leaf) && obj is! SparseSlotList) {
+        copiedContainers?.add(obj as Object);
+      }
       leaf = obj;
     }
 
