@@ -371,7 +371,7 @@ void main() {
       expect(
         QS.encode(
           {
-            'a': {'b': 1, 'c': 2},
+            'a': {'b': 1, null: 'bad', 'c': 2},
           },
           const EncodeOptions(filter: <String?>['a', 'b', null, 'c']),
         ),

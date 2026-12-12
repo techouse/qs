@@ -2213,10 +2213,40 @@ void main() {
       final liveProvA = outLiveProv['a'] as Map<dynamic, dynamic>;
       // Node qs 6.17.2 keeps `old` (a named-key overflow merge does not append).
       expect(liveProvA['9007199254740992'], equals('old'));
+      // The colliding generated value is appended one level down, where the
+      // child merge put it, and the outer map generated nothing.
+      final liveProvFirst = liveProvA['first'] as Map<dynamic, dynamic>;
+      expect(liveProvFirst['9007199254740993'], equals('generated'));
+      expect(
+        Utils.getOverflowGeneratedIndices(liveProvFirst),
+        equals(<BigInt>{BigInt.parse('9007199254740993')}),
+      );
+      expect(Utils.getOverflowGeneratedIndices(liveProvA), isNull);
       // `liveProvA` holds no `0` slot, so the scalar goes first and nothing shifts.
       final shifted = Utils.merge('s', liveProvA) as Map<dynamic, dynamic>;
       expect(shifted['0'], equals('s'));
       expect(shifted['9007199254740992'], equals('old'));
+
+      // 5. A container the source shares with the target is appended to under
+      // one key and read live under the next, with its generated slots.
+      final sharedOv = QS.decode('a[9007199254740991]=cap&a=generated')['a']
+          as Map<String, dynamic>;
+      final outShared = QS.decode(<String, dynamic>{
+        'a': <String, dynamic>{'p': sharedOv},
+        '[a]': <String, dynamic>{'p': 'z', 'q': sharedOv},
+      })['a'] as Map<dynamic, dynamic>;
+      final readLive = outShared['q'] as Map<dynamic, dynamic>;
+      expect(readLive, same(outShared['p']));
+      expect(readLive['9007199254740993'], equals('z'));
+      expect(
+        Utils.getOverflowGeneratedIndices(readLive),
+        equals(<BigInt>{
+          BigInt.parse('9007199254740992'),
+          BigInt.parse('9007199254740993'),
+        }),
+      );
+      // the caller's map is untouched
+      expect(sharedOv.length, equals(2));
     });
 
     test('compacting a generated overflow hole clears only its provenance', () {
