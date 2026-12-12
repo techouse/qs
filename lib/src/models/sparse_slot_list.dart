@@ -8,9 +8,11 @@ import 'package:qs_dart/src/models/undefined.dart';
 /// The decoder builds one for a bracketed index such as `a[16000]=x`. It reads
 /// like the `Undefined`-padded list it stands for, but costs `O(1)` to create
 /// and lets `Utils.merge` jump straight to [slot] instead of walking the holes,
-/// which keeps long runs of `a[0]=…&a[1]=…` keys linear. It never leaves the
-/// decoder: `Utils.merge` copies it before changing anything and
-/// `Utils.compact` replaces it with a plain list.
+/// which keeps long runs of `a[0]=…&a[1]=…` keys linear. `Utils.merge` copies
+/// it before changing anything and `Utils.compact` replaces it with a plain
+/// list. `compact` does not walk into a `Set`, so one that structured input
+/// merged into a caller's `Set` stays in the result, read-only, with the same
+/// `Undefined` padding that such a `Set` element has always kept.
 @internal
 final class SparseSlotList extends ListBase<dynamic> {
   SparseSlotList(this.slot, this.value) : assert(slot >= 0);
