@@ -6,7 +6,7 @@
 
 A query string encoding and decoding library for Dart.
 
-Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (targeting `qs` **v6.17.1** parity).
+Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (targeting `qs` **v6.17.2** parity).
 
 [![Pub Version](https://img.shields.io/pub/v/qs_dart)](https://pub.dev/packages/qs_dart)
 [![Pub Publisher](https://img.shields.io/pub/publisher/qs_dart)](https://pub.dev/publishers/tusar.dev/packages)
@@ -600,6 +600,8 @@ Note the difference between repeated keys and empty-bracket keys when `comma: tr
 
 (_[decode] cannot convert nested [Map]s, such as `'a={b:1},{c:d}'`_)
 
+When [DecodeOptions.interpretNumericEntities] is enabled, a numeric entity above `U+10FFFF` or a lone surrogate-half entity decodes to `U+FFFD`; a high half directly followed by a low half still combines into one code point.
+
 ### Decoding primitive/scalar values (`num`, `bool`, `null`, etc.)
 
 By default, all values are parsed as [String]s.
@@ -809,6 +811,7 @@ expect(
 
 **Note:** When using [EncodeOptions.listFormat] set to [ListFormat.comma], you can also pass the [EncodeOptions.commaRoundTrip]
 option set to `true` or `false`, to append `[]` on single-item [List]s, so that they can round trip through a parse.
+Each item is encoded on its own and the separator is a literal `,`, so `{'a': ['c,d', 'e']}` is `a=c%2Cd,e` (as of Node `qs` `6.17.2`; earlier releases wrote `%2C` for the separator).
 Set [EncodeOptions.commaCompactNulls] to `true` with the same format when you'd like to drop `null` entries instead of keeping empty slots (for example, `[true, false, null, true]` becomes `true,false,true`).
 
 When [Map]s are encoded, by default they use bracket notation:
@@ -1203,7 +1206,7 @@ expect(
 );
 ```
 
-Characters that don't exist in [latin1] will be converted to numeric entities, similar to what browsers do:
+Characters that don't exist in [latin1] will be converted to numeric entities, similar to what browsers do (one entity per code point, so `😀` is `&#128512;`):
 
 ```dart
 expect(
@@ -1356,14 +1359,15 @@ expect(
 );
 ```
 
-### Node `qs` v6.17.1 parity & intentional divergences
+### Node `qs` v6.17.2 parity & intentional divergences
 
-`qs_dart` targets Node [`qs`](https://github.com/ljharb/qs) **v6.17.1** parity across Dart VM and `dart2js`, with the following explicit intentional divergences:
+`qs_dart` targets Node [`qs`](https://github.com/ljharb/qs) **v6.17.2** parity across Dart VM and `dart2js`, with the following explicit intentional divergences:
 
 - **Safe array-index cap (`2^53 - 1`)**: Canonical numeric bracket/overflow/conflict indices are capped at `9007199254740991` (`2^53 - 1`, with exact `BigInt` overflow arithmetic across Dart VM and `dart2js`). Keys `>= 2^53` stay ordinary string map keys instead of reproducing JS IEEE-754 precision-loss overwrites at `2^53`.
-- **HTML numeric entities above `U+10FFFF`**: Out-of-range decimal entities (`> 0x10FFFF`) are preserved literally with bounded ASCII digit accumulation instead of wrapping or truncating.
 - **Structured-input cyclic merge safety**: Decoding pre-parsed `Map` inputs iteratively copies caller-owned `Map`/`List` containers without mutation and includes an active-pair cycle guard (derived from upstream `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping infinitely.
-- **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true`, and `a.[b]` skips the degenerate dot before `[`.
+- **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true` (Node accepts an explicit `allowDots: false` and keeps the encoded dot), and `a.[b]` with `allowDots: true` skips the degenerate dot before `[` (Node keeps `a.` as the key).
+- **JavaScript-only behaviours**: Node drops keys that collide with `Object.prototype` members (`toString`, `hasOwnProperty`, `__proto__`, `constructor[prototype]`) and writes a `Map`/object inside a comma list as `[object Object]`; Dart maps have no prototype, so those keys are kept as ordinary keys and a `Map` inside a comma list is written as its Dart text (for example `{b: 1}`). With `listLimit: -1` the `RangeError` carries no `limit` value.
+- **`skipNulls` and `['']`**: with `ListFormat.comma` and `skipNulls: true`, a list holding only `''` writes nothing, where Node writes `a=`.
 - **Custom map key equality**. Copies retain value equality for standard maps and key identity for
   verified `Map.identity()` and `HashMap.identity()` types. For other map types, distinct keys
   that compare equal under `==` remain separate entries through identity equality. For example,

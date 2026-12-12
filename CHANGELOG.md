@@ -14,6 +14,9 @@
 * [FIX] encode: a `null` `filter` whitelist entry is skipped below the top level too
 * [FIX] encode: `charsetSentinel` and `addQueryPrefix` write nothing when no pair is written, so the result is `''` rather than `'utf8=%E2%9C%93&'` or `'?'`
 
+* [CHORE] pin the Node `qs` comparison suite to `6.17.2`
+* [DOCS] document `qs` `6.17.2` parity, the comma wire format, numeric-entity replacement and the remaining intentional divergences (prototype keys, `[object Object]`, `skipNulls` with `['']`, `a.[b]`, `decodeDotInKeys`)
+
 ### Upgrade Notes (`2.0.1` → next)
 
 - **Comma lists:** `ListFormat.comma` output changes from `a=b%2Cc` to `a=b,c`. Anything that compares the encoded string, signs it, or feeds it to a server that expects `%2C` needs the new spelling; a parser that decodes `%2C` and `,` alike (including `QS.decode(..., DecodeOptions(comma: true))`) is unaffected. There is no switch for the old output.
