@@ -250,6 +250,7 @@ final class Utils {
     final Map<dynamic, dynamic> map,
     final BigInt min,
   ) {
+    assert(_countWork(map.length));
     BigInt max = min;
     for (final dynamic key in map.keys) {
       if (key is String) {
@@ -350,6 +351,7 @@ final class Utils {
   static Set<String> _collectExactStringKeys(
     final Map<dynamic, dynamic> target,
   ) {
+    assert(_countWork(target.length));
     final Set<String> keys = HashSet<String>();
     for (final dynamic key in target.keys) {
       if (key is String) {
@@ -588,6 +590,7 @@ final class Utils {
 
   static int _countDefinedElements(final List<dynamic> list) {
     if (list is SparseList) return list.definedCount;
+    assert(_countWork(list.length));
     int count = 0;
     for (int i = 0; i < list.length; i++) {
       if (list[i] is! Undefined) {
@@ -599,6 +602,7 @@ final class Utils {
 
   static Map<String, dynamic> _createDefinedIndexMap(final List<dynamic> list) {
     final Map<String, dynamic> map = <String, dynamic>{};
+    assert(_countWork(_definedCount(list)));
     for (final int i in _definedIndices(list)) {
       final dynamic value = list[i];
       if (value is! Undefined) {
@@ -614,6 +618,21 @@ final class Utils {
       list is SparseList
           ? list.definedIndices
           : Iterable<int>.generate(list.length);
+
+  /// How many indices [_definedIndices] yields.
+  static int _definedCount(final List<dynamic> list) =>
+      list is SparseList ? list.definedCount : list.length;
+
+  /// Elements visited or copied while merging and compacting. It counts only
+  /// when assertions are on, so that a test can check how decoding scales
+  /// without timing it.
+  @visibleForTesting
+  static int debugDecodeWork = 0;
+
+  static bool _countWork(final int elements) {
+    debugDecodeWork += elements;
+    return true;
+  }
 
   static bool _isMergeContainer(final dynamic value) =>
       value is Map || value is Iterable;
@@ -1090,6 +1109,7 @@ final class Utils {
               final List<dynamic> sourceList = currentSource is List
                   ? currentSource
                   : currentSource.toList(growable: false);
+              if (!canReuseList) assert(_countWork(targetList.length));
               if (!canReuseList &&
                   !copyTargetElements &&
                   copiedContainers != null) {
@@ -1149,7 +1169,10 @@ final class Utils {
               final List<dynamic> merged = canReuseList
                   ? (currentTarget..add(currentSource))
                   : (List<dynamic>.of(currentTarget)..add(currentSource));
-              if (!canReuseList) copiedContainers?.add(merged);
+              if (!canReuseList) {
+                assert(_countWork(merged.length));
+                copiedContainers?.add(merged);
+              }
               if (!canReuseList && isConflict(currentTarget)) {
                 markConflict(merged, _getConflictIndex(currentTarget));
               }
@@ -1187,6 +1210,7 @@ final class Utils {
                         stringKeyed: currentTarget is Map<String, dynamic>,
                       );
                 if (!targetIsCopied) {
+                  assert(_countWork(currentTarget.length));
                   for (final MapEntry<dynamic, dynamic> entry
                       in currentTarget.entries) {
                     mergeTarget[entry.key] = entry.value;
@@ -1197,6 +1221,7 @@ final class Utils {
                 }
                 final List<int> definedIndices = <int>[];
                 final List<String> definedKeys = <String>[];
+                assert(_countWork(_definedCount(currentSource)));
                 for (final int i in _definedIndices(currentSource)) {
                   if (currentSource[i] is! Undefined) {
                     definedIndices.add(i);
@@ -1323,6 +1348,7 @@ final class Utils {
               _mapKeyMode(currentTarget),
               stringKeyed: currentTarget is Map<String, dynamic>,
             );
+            assert(_countWork(currentTarget.length));
             for (final MapEntry<dynamic, dynamic> entry
                 in currentTarget.entries) {
               mergeTarget[entry.key] = entry.value;
@@ -1387,6 +1413,9 @@ final class Utils {
             copiedContainers?.add(mergeTarget);
             final bool copyTargetElements =
                 copyMemo != null && currentTarget is! List;
+            if (currentTarget is List) {
+              assert(_countWork(_definedCount(currentTarget)));
+            }
             final Iterable<(int, dynamic)> targetElements =
                 currentTarget is SparseList
                     ? currentTarget.definedIndices
@@ -1604,6 +1633,7 @@ final class Utils {
         final bool destIsPureIdentity =
             combinedMode == _MapKeyMode.pureIdentity;
         if (!canReuseMap) {
+          assert(_countWork(currentTarget.length));
           for (final MapEntry<dynamic, dynamic> entry
               in currentTarget.entries) {
             mergeTarget[entry.key] = entry.value;
@@ -1684,6 +1714,7 @@ final class Utils {
               stringKeyed: mergeTarget is Map<String, dynamic> &&
                   liveSourceMap is Map<String, dynamic>,
             );
+            assert(_countWork(mergeTarget.length));
             for (final MapEntry<dynamic, dynamic> entry
                 in mergeTarget.entries) {
               widened[entry.key] = entry.value;
@@ -1899,6 +1930,7 @@ final class Utils {
         continue;
       }
 
+      assert(_countWork(1));
       final int position = frame.listIndex++;
       final int idx = frame.sourceList is SparseList
           ? frame.sourceListIndices![position]
@@ -1948,6 +1980,7 @@ final class Utils {
         continue;
       }
       while (targetList.length < idx) {
+        assert(_countWork(1));
         targetList.add(const Undefined());
       }
       if (targetList.length == idx) {
@@ -2400,6 +2433,7 @@ final class Utils {
   static Map<dynamic, dynamic> copyMap(final Map<dynamic, dynamic> map) {
     final Map<dynamic, dynamic> copy =
         _allocateShallowCopy(map) as Map<dynamic, dynamic>;
+    assert(_countWork(map.length));
     for (final MapEntry<dynamic, dynamic> entry in map.entries) {
       copy[entry.key] = entry.value;
     }
@@ -2477,6 +2511,7 @@ final class Utils {
       final Object node = stack.removeLast();
 
       if (node is Map) {
+        assert(_countWork(node.length));
         final Set<BigInt>? genIndices = _overflowGeneratedIndices[node];
         final bool trackGenerated = genIndices != null && genIndices.isNotEmpty;
         final bool isPureIdentity = trackGenerated && _isPureIdentityMap(node);
@@ -2543,6 +2578,7 @@ final class Utils {
         }
       } else if (node is List) {
         // Close the gaps in one pass: `removeAt` per hole would be quadratic.
+        assert(_countWork(node.length));
         int write = 0;
         for (int i = 0; i < node.length; i++) {
           final dynamic element = node[i];
@@ -2686,6 +2722,7 @@ final class Utils {
       if (a is Iterable) ...a else a,
       if (b is Iterable) ...b else b,
     ];
+    assert(_countWork(result.length));
 
     if (listLimit != null && result.length > listLimit) {
       if (throwOnLimitExceeded) {
