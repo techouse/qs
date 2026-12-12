@@ -211,7 +211,8 @@ expect(
 );
 ```
 
-`parameterLimit` bounds the number of parameters. A single parameter can produce multiple values
+`parameterLimit` bounds the number of parameters. Empty parts, such as the one in `a=b&&c=d`, are not
+counted (Node `qs` counts them). A single parameter can produce multiple values
 when `comma: true` is enabled. With [DecodeOptions.throwOnLimitExceeded] enabled,
 [DecodeOptions.listLimit] applies to each list or comma group built by the parser. Their total
 can reach `parameterLimit * listLimit`. For untrusted input, bound the raw input size as well.
@@ -503,8 +504,8 @@ expect(
 
 [DecodeOptions.listLimit] sets the representation threshold for each list. With the default limit of
 20, `a[19]=b` can still become a [List], while `a[20]=b` falls back to a [Map] without discarding values.
-List-to-list merges count occupied slots. Prepending a scalar instead checks the resulting list's
-full length, including holes, so `a=x&a[19]=y` produces `{'a': {'0': 'x', '20': 'y'}}`.
+Merges count the elements that exist, not the span of a sparse list, so `a=x&a[19]=y` produces
+`{'a': ['x', 'y']}`.
 With `comma: true`, a single value can expand into more elements than the threshold. Set
 [DecodeOptions.throwOnLimitExceeded] to `true` to reject an oversized list or comma group (including one under `[]=`).
 In strict mode, `listLimit` applies to each list built by the parser, and their total can reach

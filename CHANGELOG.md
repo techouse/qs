@@ -24,8 +24,8 @@
 
 ### Upgrade Notes (`2.0.1` → next)
 
-- **Comma lists:** `ListFormat.comma` output changes from `a=b%2Cc` to `a=b,c`. Anything that compares the encoded string, signs it, or feeds it to a server that expects `%2C` needs the new spelling; a parser that decodes `%2C` and `,` alike (including `QS.decode(..., DecodeOptions(comma: true))`) is unaffected. There is no switch for the old output.
-- **Nested comma lists:** a nested list used to render as Dart's `List.toString()` (`[1, 2]`); it now renders as its joined elements, like Node.
+- **Comma lists:** `ListFormat.comma` output changes from `a=b%2Cc` to `a=b,c`. Anything that compares the encoded string, signs it, or feeds it to a server that expects `%2C` needs the new spelling. There is no switch for the old output. A parser that percent-decodes the whole value before splitting reads both the same, but `QS.decode(..., DecodeOptions(comma: true))`, like Node `qs`, does not: it splits on literal commas first, so `a=b%2Cc` is the string `'b,c'` and `a=b,c` is the list `['b', 'c']`. Stored output from an earlier version therefore cannot be read back as a list without knowing that it was one.
+- **Nested comma lists:** a nested list used to render as Dart's `List.toString()` (`[1, 2]`); it now renders as its joined elements, like Node. Its nesting counts toward `depth`, and a custom `encoder` receives the nested `List` or `Map` itself.
 - **Numeric entities:** if you relied on `&#1114112;` staying literal, or on a lone `&#55357;` producing an unpaired surrogate, handle those values before decoding. Both now give `U+FFFD`.
 
 ## 2.0.1
