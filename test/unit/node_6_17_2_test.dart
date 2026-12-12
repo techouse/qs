@@ -3,7 +3,7 @@
 import 'dart:convert' show Encoding, jsonDecode, latin1;
 
 import 'package:qs_dart/qs_dart.dart';
-import 'package:qs_dart/src/models/sparse_slot_list.dart';
+import 'package:qs_dart/src/models/sparse_list.dart';
 import 'package:qs_dart/src/models/undefined.dart';
 import 'package:qs_dart/src/utils.dart';
 import 'package:test/test.dart';
@@ -902,10 +902,14 @@ void main() {
     }
   });
 
-  group('SparseSlotList', () {
+  group('SparseList', () {
+    SparseList sparse(final int index, final dynamic value) =>
+        SparseList()..put(index, value);
+
     test('reads like the Undefined-padded list it stands for', () {
-      final list = SparseSlotList(3, 'x');
+      final list = sparse(3, 'x');
       expect(list.length, 4);
+      expect(list.definedCount, 1);
       expect(list.toList(), [
         const Undefined(),
         const Undefined(),
@@ -915,26 +919,40 @@ void main() {
       expect(() => list[4], throwsRangeError);
     });
 
-    test('is read-only', () {
-      final list = SparseSlotList(1, 'x');
-      expect(() => list[0] = 'y', throwsUnsupportedError);
-      expect(() => list.add('y'), throwsUnsupportedError);
-      expect(() => list.length = 5, throwsUnsupportedError);
+    test('writes, grows and shrinks like a list', () {
+      final list = sparse(2, 'c')
+        ..add('d')
+        ..add(const Undefined())
+        ..[0] = null;
+      expect(list.length, 5);
+      expect(list.definedIndices, [0, 2, 3]);
+      expect(list.definedValues(), [null, 'c', 'd']);
+      list[2] = const Undefined();
+      expect(list.definedIndices, [0, 3]);
+      list.length = 3;
+      expect(list.definedIndices, [0]);
+      expect(
+          SparseList.from(<dynamic>[const Undefined(), 'b']).definedIndices, [
+        1,
+      ]);
     });
 
-    test('Utils.merge copies it and leaves the source untouched', () {
-      final source = SparseSlotList(2, 'c');
+    test('Utils.merge copies one it does not own', () {
+      final source = sparse(2, 'c');
       final merged = Utils.merge(<dynamic>['a', 'b'], source) as List;
       expect(merged, ['a', 'b', 'c']);
       expect(source.length, 3);
       final other = Utils.merge(source, <dynamic>['a', 'b']) as List;
       expect(other, ['a', 'b', 'c']);
+      expect(source.definedIndices, [2]);
     });
 
-    test('Utils.compact replaces it with a plain list', () {
+    test('Utils.compact replaces it with a plain growable list', () {
+      final shared = sparse(4, 'x');
       final root = <String, dynamic>{
-        'a': SparseSlotList(4, 'x'),
-        'b': <dynamic>[SparseSlotList(2, SparseSlotList(1, 'y'))],
+        'a': shared,
+        'b': <dynamic>[sparse(2, sparse(1, 'y'))],
+        'c': shared,
       };
       Utils.compact(root);
       expect(root, {
@@ -944,7 +962,11 @@ void main() {
             ['y'],
           ],
         ],
+        'c': ['x'],
       });
+      expect(root['a'], isNot(isA<SparseList>()));
+      expect(root['c'], same(root['a']));
+      (root['a'] as List).add('more');
     });
   });
 }

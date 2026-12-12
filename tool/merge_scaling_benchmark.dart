@@ -69,6 +69,46 @@ final List<_Workload> _workloads = <_Workload>[
     (n) => _decode(_join(n, (i) => 'a[$i][${i % 7}]=v$i'), _big(n)),
   ),
   _Workload(
+    'sparse rows a[i][n] then a[i][0]',
+    (n) => _decode(
+      _join(n, (i) => 'a[$i][$n]=x&a[$i][0]=y'),
+      DecodeOptions(listLimit: n + 1, parameterLimit: n * 2 + 1),
+    ),
+  ),
+  _Workload(
+    'sparse rows a[i][n] then a[i][b]',
+    (n) => _decode(
+      _join(n, (i) => 'a[$i][$n]=x&a[$i][b]=y'),
+      DecodeOptions(listLimit: n + 1, parameterLimit: n * 2 + 1),
+    ),
+  ),
+  _Workload(
+    'sparse rows a[i][0] then a[i][n]',
+    (n) => _decode(
+      _join(n, (i) => 'a[$i][0]=y&a[$i][$n]=x'),
+      DecodeOptions(listLimit: n + 1, parameterLimit: n * 2 + 1),
+    ),
+  ),
+  _Workload(
+    'object input sparse rows',
+    (n) => _decode(
+      <String, dynamic>{
+        for (int i = 0; i < n; i++) ...<String, dynamic>{
+          'a[$i][0]': 'y',
+          'a[$i][$n]': 'x',
+        },
+      },
+      DecodeOptions(listLimit: n + 1),
+    ),
+  ),
+  _Workload(
+    'wide gaps a[100i]',
+    (n) => _decode(
+      _join(n, (i) => 'a[${i * 100}]=v$i'),
+      DecodeOptions(listLimit: n * 100 + 1, parameterLimit: n + 1),
+    ),
+  ),
+  _Workload(
     'mixed scalar/container',
     (n) => _decode(
       _join(n, (i) => i.isEven ? 'a=v$i' : 'a[b$i]=v$i'),

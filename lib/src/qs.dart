@@ -12,7 +12,7 @@ import 'package:qs_dart/src/models/encode_config.dart';
 import 'package:qs_dart/src/models/encode_frame.dart';
 import 'package:qs_dart/src/models/encode_options.dart';
 import 'package:qs_dart/src/models/key_path_node.dart';
-import 'package:qs_dart/src/models/sparse_slot_list.dart';
+import 'package:qs_dart/src/models/sparse_list.dart';
 import 'package:qs_dart/src/models/structured_key_scan.dart';
 import 'package:qs_dart/src/models/undefined.dart';
 import 'package:qs_dart/src/models/value_sentinel.dart';

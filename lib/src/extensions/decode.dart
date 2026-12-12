@@ -510,9 +510,10 @@ extension _$Decode on QS {
       // Anonymous list segment `[]` — either an empty list (when allowed) or a
       // single-element list with the leaf combined in.
       if (root == '[]' && options.parseLists) {
-        if (Utils.isOverflow(leaf)) {
+        if (Utils.isOverflow(leaf) || leaf is SparseList) {
           // leaf can already be overflow (e.g. duplicates combine/listLimit),
-          // so preserve it instead of re-wrapping into a list.
+          // so preserve it instead of re-wrapping into a list; a sparse list
+          // is already within `listLimit`.
           obj = leaf;
         } else {
           final dynamic combineLeaf =
@@ -560,10 +561,10 @@ extension _$Decode on QS {
           final int listIndex = index.toInt();
           // Index 0 is a plain one-element list. A later index stands for the
           // `Undefined`-padded list without allocating the padding (see
-          // `SparseSlotList`), so a run of `a[i]=…` keys stays linear.
+          // `SparseList`), so a run of `a[i]=…` keys stays linear.
           obj = listIndex == 0
               ? <dynamic>[leaf]
-              : SparseSlotList(listIndex, leaf);
+              : (SparseList()..put(listIndex, leaf));
         } else if (isValidListIndex && options.throwOnLimitExceeded) {
           Utils.throwListLimitExceeded(options.listLimit);
         } else if (isValidListIndex) {
@@ -575,7 +576,7 @@ extension _$Decode on QS {
         }
       }
 
-      if (!identical(obj, leaf) && obj is! SparseSlotList) {
+      if (!identical(obj, leaf)) {
         copiedContainers?.add(obj as Object);
       }
       leaf = obj;

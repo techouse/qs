@@ -311,4 +311,58 @@ void main() {
       });
     }
   });
+
+  group('no decoder-internal list reaches the caller', () {
+    test('a list nested in a caller Set stays growable', () {
+      final input = <dynamic>{'s'};
+      final out = QS.decode({'a': input, 'a[3][4]': 'x'})['a'] as Set;
+      final list = out.whereType<List>().single;
+      expect(list, hasLength(5));
+      expect(list.last, 'x');
+      list.add('new');
+      expect(list, hasLength(6));
+      expect(input, {'s'});
+    });
+
+    test('deeper values in a caller Set are growable too', () {
+      final out = QS.decode({
+        'a': <dynamic>{'s'},
+        'a[3][4][b][2]': 'x',
+      })['a'] as Set;
+      final list = out.whereType<List>().single;
+      final inner = (list.last as Map)['b'] as List;
+      list.add('new');
+      inner.add('new');
+      expect(inner, hasLength(4));
+    });
+
+    test('every list in a decoded result is growable', () {
+      for (final query in [
+        'a[5]=x',
+        'a[5]=x&a[2]=y',
+        'a[0]=x&a[1000]=y',
+        'a=s&a[5]=x',
+        'a[][5]=x',
+        'a[3][4][5]=x',
+        'a[2]=x&a[b]=y&c[4][d]=z',
+      ]) {
+        final result = QS.decode(query, const DecodeOptions(listLimit: 2000));
+        void check(final Object? value) {
+          if (value is Map) {
+            value.values.forEach(check);
+          } else if (value is List) {
+            value.toList().forEach(check);
+            expect(
+              value.runtimeType.toString(),
+              isNot(contains('Sparse')),
+              reason: query,
+            );
+            value.add('new');
+          }
+        }
+
+        check(result);
+      }
+    });
+  });
 }
