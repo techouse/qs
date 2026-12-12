@@ -216,9 +216,10 @@ extension _$Decode on QS {
   /// - Comma‑split growth honors `throwOnLimitExceeded` (see `_parseListValue`);
   ///   empty‑bracket pushes (`[]=`) are created during structure building in `_parseObject`.
   static Map<String, dynamic> _parseQueryStringValues(
-    final String str, [
-    final DecodeOptions options = const DecodeOptions(),
-  ]) {
+    final String str,
+    final DecodeOptions options,
+    final Set<Object> copiedContainers,
+  ) {
     // 1) Normalize the incoming string (drop `?`, normalize %5B/%5D to brackets).
     //    The raw string is kept: only a literal `]=` may end a key after the
     //    first `=` (see the split-point rule in step 5).
@@ -293,8 +294,6 @@ extension _$Decode on QS {
 
     // 5) Parse each `key=value` pair, honoring bracket-`]=` short-circuit for speed.
     final Map<String, dynamic> obj = {};
-    // Lists created by combining duplicate keys here (safe to append in place).
-    final HashSet<Object> ownedLists = HashSet<Object>.identity();
 
     for (i = 0; i < parts.length; ++i) {
       if (i == skipIndex) continue;
@@ -396,9 +395,10 @@ extension _$Decode on QS {
           // A list this loop built itself is appended to in place while it
           // stays within `listLimit`; copying it for every duplicate would
           // make a long run of repeated keys quadratic.
-          if (ownedLists.contains(current) &&
+          if (current is List &&
+              copiedContainers.contains(current) &&
               !Utils.isOverflow(val) &&
-              (current as List).length + (val is Iterable ? val.length : 1) <=
+              current.length + (val is Iterable ? val.length : 1) <=
                   options.listLimit) {
             if (val is Iterable) {
               current.addAll(val);
@@ -407,15 +407,18 @@ extension _$Decode on QS {
             }
             break;
           }
+          // `combine` appends to an overflow map in place, so copy one that
+          // a custom decoder handed us.
           final dynamic combined = Utils.combine(
-            current,
+            Utils.isOverflow(current) && !copiedContainers.contains(current)
+                ? Utils.copyMap(current as Map<dynamic, dynamic>)
+                : current,
             val,
             listLimit: options.listLimit,
             throwOnLimitExceeded: options.throwOnLimitExceeded,
           );
-          if (combined is List && !identical(combined, current)) {
-            ownedLists.add(combined);
-          }
+          // Whatever `combine` returns is ours from now on.
+          copiedContainers.add(combined as Object);
           obj[mapKey] = combined;
           break;
         case (false, _):

@@ -1,9 +1,45 @@
 // Regression tests for the independent review of the Node qs 6.17.2 sync.
 // Expected values that Node can express were recorded from npm qs@6.17.2.
+import 'dart:collection' show ListBase;
 import 'dart:convert' show Encoding, jsonDecode;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:test/test.dart';
+
+/// A writable list that counts `[]=` calls, standing in for a decoder value the
+/// caller still holds.
+final class _CountingList extends ListBase<dynamic> {
+  _CountingList(this._items);
+
+  final List<dynamic> _items;
+  int writes = 0;
+
+  @override
+  int get length => _items.length;
+
+  @override
+  set length(final int value) {
+    writes++;
+    _items.length = value;
+  }
+
+  @override
+  dynamic operator [](final int index) => _items[index];
+
+  @override
+  void operator []=(final int index, final dynamic value) {
+    writes++;
+    _items[index] = value;
+  }
+}
+
+/// Returns [value] for every value token `w`, and the token otherwise.
+DecodeOptions _returning(final Object? value, {final int listLimit = 20}) =>
+    DecodeOptions(
+      listLimit: listLimit,
+      decoder: (v, {charset, kind}) =>
+          kind != DecodeKind.key && v == 'w' ? value : v,
+    );
 
 void main() {
   group('overflow keeps the destination maximum, not the source maximum', () {
@@ -228,5 +264,51 @@ void main() {
         'a=D,D,',
       );
     });
+  });
+
+  group('decoder values the caller still holds are not written to', () {
+    test('a constant list', () {
+      expect(QS.decode('a=w', _returning(const <String>['x'])), {
+        'a': ['x'],
+      });
+    });
+
+    test('an unmodifiable list nested in a map', () {
+      final value = <String, dynamic>{
+        'k': List<String>.unmodifiable(['x']),
+      };
+      expect(QS.decode('a=w', _returning(value)), {
+        'a': {
+          'k': ['x'],
+        },
+      });
+    });
+
+    test('a writable list sees no write', () {
+      final value = _CountingList(['x', 'y']);
+      QS.decode('a=w', _returning(value));
+      QS.decode('a=w&[a]=z', _returning(value));
+      QS.decode('a=w&a=z', _returning(value));
+      expect(value.writes, 0);
+      expect(value, ['x', 'y']);
+    });
+
+    for (final query in [
+      'a=w&[a]=y',
+      'a=w&a=y',
+      'a=w&a[]=y',
+      'a[]=w&a[]=y',
+      'a=w&a[b]=y',
+      'a[b]=1&a=w&a=y',
+    ]) {
+      test('an overflow map from an earlier decode: $query', () {
+        final held = QS.decode('a[21]=x')['a'] as Map;
+        final first = QS.decode(query, _returning(held));
+        expect(held, {'21': 'x'});
+        expect(first['a'], isNot(same(held)));
+        // The copy still behaves as an overflow map.
+        expect(QS.decode(query, _returning(held)), first);
+      });
+    }
   });
 }

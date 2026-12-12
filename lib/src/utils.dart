@@ -1235,30 +1235,34 @@ final class Utils {
               continue;
             }
             if (isOverflow(currentTarget)) {
+              final Map<dynamic, dynamic> appendTarget =
+                  _owned(currentTarget, copyMemo, copiedContainers);
               final (BigInt newIndex, String newKeyStr) = _nextFreeIndex(
-                currentTarget,
-                _getOverflowIndex(currentTarget),
-                liveNumericKeys: _isPureIdentityMap(currentTarget) ||
-                        currentTarget is SplayTreeMap
-                    ? getLiveUniqueNumericKeys(currentTarget)
+                appendTarget,
+                _getOverflowIndex(appendTarget),
+                liveNumericKeys: _isPureIdentityMap(appendTarget) ||
+                        appendTarget is SplayTreeMap
+                    ? getLiveUniqueNumericKeys(appendTarget)
                     : null,
               );
-              currentTarget[newKeyStr] = currentSource;
-              recordLiveNumericKey(currentTarget, newKeyStr);
-              _setOverflowIndex(currentTarget, newIndex);
-              _recordOverflowGenerated(currentTarget, newIndex, newKeyStr);
+              appendTarget[newKeyStr] = currentSource;
+              recordLiveNumericKey(appendTarget, newKeyStr);
+              _setOverflowIndex(appendTarget, newIndex);
+              _recordOverflowGenerated(appendTarget, newIndex, newKeyStr);
               stack.removeLast();
-              frame.onResult(currentTarget);
+              frame.onResult(appendTarget);
               continue;
             }
             if ((frame.options?.strictMerge ?? true) &&
                 isConflict(currentTarget)) {
+              final Map<dynamic, dynamic> appendTarget =
+                  _owned(currentTarget, copyMemo, copiedContainers);
               final (BigInt nextConflict, String nextKeyStr) = _nextFreeIndex(
-                currentTarget,
-                _getConflictIndex(currentTarget),
-                liveNumericKeys: _isPureIdentityMap(currentTarget) ||
-                        currentTarget is SplayTreeMap
-                    ? getLiveUniqueNumericKeys(currentTarget)
+                appendTarget,
+                _getConflictIndex(appendTarget),
+                liveNumericKeys: _isPureIdentityMap(appendTarget) ||
+                        appendTarget is SplayTreeMap
+                    ? getLiveUniqueNumericKeys(appendTarget)
                     : null,
               );
               if (frame.options != null &&
@@ -1266,11 +1270,11 @@ final class Utils {
                   nextConflict >= BigInt.from(frame.options!.listLimit)) {
                 throwListLimitExceeded(frame.options!.listLimit);
               }
-              currentTarget[nextKeyStr] = currentSource;
-              recordLiveNumericKey(currentTarget, nextKeyStr);
-              markConflict(currentTarget, nextConflict);
+              appendTarget[nextKeyStr] = currentSource;
+              recordLiveNumericKey(appendTarget, nextKeyStr);
+              markConflict(appendTarget, nextConflict);
               stack.removeLast();
-              frame.onResult(currentTarget);
+              frame.onResult(appendTarget);
               continue;
             }
             if (frame.options?.strictMerge ?? true) {
@@ -2322,6 +2326,36 @@ final class Utils {
     }
   }
 
+  /// [map] itself, or a copy when the decoder does not own it: a custom decoder
+  /// can return a map from an earlier result, which must not change. Structured
+  /// input has been copied up front.
+  static Map<dynamic, dynamic> _owned(
+    final Map<dynamic, dynamic> map,
+    final Map<Object, Object>? copyMemo,
+    final Set<Object>? copiedContainers,
+  ) {
+    if (copyMemo != null ||
+        copiedContainers == null ||
+        copiedContainers.contains(map)) {
+      return map;
+    }
+    final Map<dynamic, dynamic> copy = copyMap(map);
+    copiedContainers.add(copy);
+    return copy;
+  }
+
+  /// A shallow copy of [map] with its key equality and overflow metadata.
+  @internal
+  static Map<dynamic, dynamic> copyMap(final Map<dynamic, dynamic> map) {
+    final Map<dynamic, dynamic> copy =
+        _allocateShallowCopy(map) as Map<dynamic, dynamic>;
+    for (final MapEntry<dynamic, dynamic> entry in map.entries) {
+      copy[entry.key] = entry.value;
+    }
+    _copyMapMetadata(map, copy);
+    return copy;
+  }
+
   /// A plain list holding the one defined element of [list] (if any).
   static List<dynamic> _sparseToList(final SparseSlotList list) =>
       list.value is Undefined ? <dynamic>[] : <dynamic>[list.value];
@@ -2418,7 +2452,8 @@ final class Utils {
         // Close the gaps in one pass: `removeAt` per hole would be quadratic.
         int write = 0;
         for (int i = 0; i < node.length; i++) {
-          dynamic v = node[i];
+          final dynamic element = node[i];
+          dynamic v = element;
           if (hasReplacements) {
             v = _resolveReplacement(v, widenedReplacements);
           }
@@ -2433,7 +2468,10 @@ final class Utils {
             default:
               break;
           }
-          node[write++] = v;
+          // Write only what moves or changes: a custom decoder's list may be
+          // read-only.
+          if (write != i || !identical(v, element)) node[write] = v;
+          write++;
         }
         if (write < node.length) node.removeRange(write, node.length);
       }

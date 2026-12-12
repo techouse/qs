@@ -33,7 +33,7 @@ part 'extensions/encode.dart';
 /// - Duplicate handling on decode via [Duplicates].
 /// - Pluggable encoder/decoder, custom key sorting and filtering hooks.
 /// - Optional query prefix and charset sentinel emission.
-/// - Targets Node `qs` v6.17.1 compatibility across Dart VM and `dart2js`.
+/// - Targets Node `qs` v6.17.2 compatibility across Dart VM and `dart2js`.
 final class QS {
   /// Decode a query string or a pre-parsed map into a structured map.
   ///
@@ -79,7 +79,7 @@ final class QS {
         decodeFromString ? null : Map<Object, Object>.identity();
 
     final Map<String, dynamic>? tempObj = decodeFromString
-        ? _$Decode._parseQueryStringValues(input, options)
+        ? _$Decode._parseQueryStringValues(input, options, copiedContainers)
         : null;
     final List<MapEntry<String, dynamic>>? structuredEntries = decodeFromString
         ? null
@@ -123,7 +123,11 @@ final class QS {
         copiedContainers,
       );
 
-      if (obj.isEmpty && parsed is Map<String, dynamic>) {
+      // Adopt the first parsed map, unless it is a value a custom decoder
+      // returned for a `[]` key, which later keys must not change.
+      if (obj.isEmpty &&
+          parsed is Map<String, dynamic> &&
+          copiedContainers.contains(parsed)) {
         obj = parsed;
       } else {
         obj = Utils.merge(
