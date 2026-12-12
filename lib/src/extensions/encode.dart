@@ -222,8 +222,13 @@ extension _$Encode on QS {
               final String keyValue = config.encodeValuesOnly
                   ? materializedPath()
                   : config.encoder!(materializedPath());
-              // A comma-joined value was encoded item by item already.
-              final String valueText = frame.valueEncoded && obj is String
+              // A comma-joined value was encoded item by item already, so it
+              // is written as it is. A string a `filter` returned in its place
+              // is encoded like any other (except under `encodeValuesOnly`,
+              // where Node qs writes it as given).
+              final String valueText = frame.valueEncoded &&
+                      obj is String &&
+                      (config.encodeValuesOnly || obj == frame.object)
                   ? obj
                   : config.encoder!(obj);
               fragment =

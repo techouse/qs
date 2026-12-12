@@ -66,4 +66,46 @@ void main() {
           [for (var i = 1; i <= 20; i++) '$i']);
     });
   });
+
+  group('comma filter replacements are encoded', () {
+    String encode(final Object replacement, {final bool valuesOnly = false}) =>
+        QS.encode(
+          {
+            'a': ['b', 'c'],
+          },
+          EncodeOptions(
+            listFormat: ListFormat.comma,
+            encodeValuesOnly: valuesOnly,
+            filter: (String k, dynamic v) =>
+                k == 'a' && v is String ? replacement : v,
+          ),
+        );
+
+    test('a replaced string is encoded', () {
+      expect(encode('d&e=f'), 'a=d%26e%3Df');
+    });
+
+    test('a replaced object is encoded', () {
+      expect(encode({'x': 'd&e=f'}), 'a%5Bx%5D=d%26e%3Df');
+    });
+
+    test('encodeValuesOnly writes a replacement as given, like Node', () {
+      expect(encode('d&e=f', valuesOnly: true), 'a=d&e=f');
+    });
+
+    test('an unchanged joined value is not encoded twice', () {
+      expect(
+        QS.encode(
+          {
+            'a': ['b,c', 'd'],
+          },
+          EncodeOptions(
+            listFormat: ListFormat.comma,
+            filter: (String k, dynamic v) => v is String ? '$v' : v,
+          ),
+        ),
+        'a=b%2Cc,d',
+      );
+    });
+  });
 }
