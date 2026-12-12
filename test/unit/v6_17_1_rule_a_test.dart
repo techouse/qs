@@ -1341,8 +1341,10 @@ void main() {
       expect(Utils.merge(plain, 'next'), equals({'3': 'keep', '25': 'next'}));
 
       final overflow = Utils.markOverflow(<String, dynamic>{'20': 'keep'}, 20);
+      // Two arrays merge key by key, so an empty source adds nothing: the
+      // next append follows the target's own maximum (Node qs 6.17.2).
       final merged = Utils.merge(overflow, source);
-      expect(Utils.merge(merged, 'next'), equals({'20': 'keep', '25': 'next'}));
+      expect(Utils.merge(merged, 'next'), equals({'20': 'keep', '21': 'next'}));
       expect(source, isEmpty);
     });
 

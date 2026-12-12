@@ -14,6 +14,7 @@
 * [FIX] encode: a `null` `filter` whitelist entry is skipped below the top level too
 * [FIX] encode: `charsetSentinel` and `addQueryPrefix` write nothing when no pair is written, so the result is `''` rather than `'utf8=%E2%9C%93&'` or `'?'`
 
+* [FIX] decode: when two values past `listLimit` merge as arrays, the highest index now grows one element at a time, so a later collision no longer jumps over free slots and reorders values (`a[1]=x&a[]=r&a[]=s&a[]=t` with `listLimit: 2` is `{0: r, 1: x, 2: s, 3: t}`)
 * [PERF] decode: decoding no longer takes quadratic time for long runs of repeated keys (`a=1&a=2&…`), `a[]=` pushes, sequential, reversed or sparse indices (`a[0]=…&a[1]=…`), nested indices or mixed scalar/object keys. Duplicate keys append to the list being built, an index key stands for its `Undefined`-padded list without allocating the padding, and the decoder reuses containers it created instead of copying them on every merge (16,000 repeated keys: 209 ms → 3 ms; 16,000 sequential indices: 1.4 s → 26 ms). Results are unchanged
 * [CHORE] pin the Node `qs` comparison suite to `6.17.2`
 * [DOCS] document `qs` `6.17.2` parity, the comma wire format, numeric-entity replacement and the remaining intentional divergences (prototype keys, `[object Object]`, `skipNulls` with `['']`, `a.[b]`, `decodeDotInKeys`)

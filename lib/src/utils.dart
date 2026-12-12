@@ -703,10 +703,16 @@ final class Utils {
     final Map<dynamic, dynamic> activeTarget,
     final Map<dynamic, dynamic>? liveSourceMap,
     final dynamic rawKey,
-    final dynamic targetKey,
-  ) {
+    final dynamic targetKey, {
+    required final bool appendCollisions,
+  }) {
     if (liveSourceMap != null && isOverflow(liveSourceMap)) {
-      final BigInt sMax = _getOverflowIndex(liveSourceMap);
+      // Merging as arrays, the target's maximum grows key by key: taking the
+      // source's whole maximum at once would reserve slots not yet visited,
+      // and a later collision would be appended past them (Node qs 6.17.2).
+      final BigInt sMax = appendCollisions && isOverflow(activeTarget)
+          ? _getOverflowIndex(activeTarget)
+          : _getOverflowIndex(liveSourceMap);
       if (!isOverflow(activeTarget)) {
         markOverflowBigInt(
           activeTarget,
@@ -1770,6 +1776,7 @@ final class Utils {
                     activeSource,
                     rawKey,
                     writeKey,
+                    appendCollisions: frame.appendCollisions,
                   );
                 },
               ),
@@ -1784,6 +1791,7 @@ final class Utils {
             liveSourceMap,
             rawKey,
             targetKey,
+            appendCollisions: frame.appendCollisions,
           );
           if (frame.appendCollisions &&
               (rawKey is! String ||
@@ -1795,7 +1803,9 @@ final class Utils {
           continue;
         }
 
-        if (liveSourceMap != null && isOverflow(liveSourceMap)) {
+        if (!frame.appendCollisions &&
+            liveSourceMap != null &&
+            isOverflow(liveSourceMap)) {
           final BigInt sMax = _getOverflowIndex(liveSourceMap);
           if (!isOverflow(mergeTarget)) {
             markOverflowBigInt(
