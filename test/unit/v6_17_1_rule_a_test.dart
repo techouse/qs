@@ -1589,6 +1589,7 @@ void main() {
           shift1,
           equals({
             '0': 's1',
+            '1': 'w',
             '9007199254740992': 'x',
             '9007199254740993': ['y', 'kept'],
           }),
@@ -1598,6 +1599,7 @@ void main() {
           equals({
             '0': 's2',
             '1': 's1',
+            '2': 'w',
             '9007199254740993': 'x',
             '9007199254740994': ['y', 'kept'],
           }),
@@ -2371,7 +2373,9 @@ void main() {
         expect(aLiveSrcWiden[source21], equals('fromSource'));
       } else {
         expect(entries21.length, equals(1));
-        expect(entries21.single.value, equals(['fromTarget', 'fromSource']));
+        // Equal text collides: the source value is appended (Node qs 6.17.2).
+        expect(entries21.single.value, equals('fromTarget'));
+        expect(aLiveSrcWiden['22'], equals('fromSource'));
       }
 
       // 5. Deeply nested suspended frames sharing one pure-identity target stay O(n)
