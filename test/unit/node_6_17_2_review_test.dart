@@ -313,27 +313,140 @@ void main() {
   });
 
   group('no decoder-internal list reaches the caller', () {
-    test('a list nested in a caller Set stays growable', () {
+    void assertNoInternalLeak(final Object? value) {
+      final Set<Object> visited = Set<Object>.identity();
+      final List<Object?> stack = <Object?>[value];
+      while (stack.isNotEmpty) {
+        final Object? current = stack.removeLast();
+        expect(current.runtimeType.toString(), isNot(contains('Undefined')));
+        expect(current.runtimeType.toString(), isNot(contains('Sparse')));
+        if (current is Map && visited.add(current)) {
+          stack.addAll(current.values);
+        } else if (current is Iterable && visited.add(current)) {
+          stack.addAll(current);
+        }
+      }
+    }
+
+    test('a list nested in a caller Set stays growable and drops holes', () {
       final input = <dynamic>{'s'};
       final out = QS.decode({'a': input, 'a[3][4]': 'x'})['a'] as Set;
+      assertNoInternalLeak(out);
       final list = out.whereType<List>().single;
-      expect(list, hasLength(5));
-      expect(list.last, 'x');
+      expect(list, equals(['x']));
       list.add('new');
-      expect(list, hasLength(6));
+      expect(list, equals(['x', 'new']));
       expect(input, {'s'});
     });
 
-    test('deeper values in a caller Set are growable too', () {
+    test('deeper values in a caller Set are growable and hole-free too', () {
       final out = QS.decode({
         'a': <dynamic>{'s'},
         'a[3][4][b][2]': 'x',
       })['a'] as Set;
+      assertNoInternalLeak(out);
       final list = out.whereType<List>().single;
-      final inner = (list.last as Map)['b'] as List;
+      final inner = (list.single as Map)['b'] as List;
+      expect(inner, equals(['x']));
       list.add('new');
       inner.add('new');
-      expect(inner, hasLength(4));
+      expect(inner, equals(['x', 'new']));
+    });
+
+    test('returned Set list and unmodifiable copy survive a second decode', () {
+      final first = QS.decode(
+        {'a': <Object?>{}, 'a[0][12]': 'x'},
+        const DecodeOptions(listLimit: 20),
+      );
+      assertNoInternalLeak(first);
+      final List<dynamic> list = (first['a'] as Set).single as List<dynamic>;
+      expect(list, equals(['x']));
+
+      final second = QS.decode(
+        'b=entry',
+        DecodeOptions(
+          decoder: (final s, {final charset, final kind}) =>
+              kind == DecodeKind.value ? list : s,
+        ),
+      );
+      expect(
+          second,
+          equals({
+            'b': ['x']
+          }));
+      expect(identical(list, second['b']), isTrue);
+
+      final List<Object?> frozen = List<Object?>.unmodifiable(list);
+      final third = QS.decode(
+        'b=entry',
+        DecodeOptions(
+          decoder: (final s, {final charset, final kind}) =>
+              kind == DecodeKind.value ? frozen : s,
+        ),
+      );
+      expect(
+          third,
+          equals({
+            'b': ['x']
+          }));
+      expect(identical(frozen, third['b']), isTrue);
+    });
+
+    test('strict limit rejects overflow maps returned by a custom decoder', () {
+      final Map<String, dynamic> prior = QS.decode(
+        'a[3]=x',
+        const DecodeOptions(listLimit: 2),
+      );
+      for (final int limit in <int>[1, -1]) {
+        expect(
+          () => QS.decode(
+            'a=plain&a=prior',
+            DecodeOptions(
+              listLimit: limit,
+              throwOnLimitExceeded: true,
+              decoder: (final s, {final charset, final kind}) =>
+                  s == 'prior' && kind == DecodeKind.value ? prior['a'] : s,
+            ),
+          ),
+          throwsRangeError,
+        );
+      }
+      expect(prior['a'], equals({'3': 'x'}));
+    });
+
+    test('sparse promotion preserves alias and self-cycle list identity', () {
+      final List<Object?> shared = <Object?>['old'];
+      final Map<String, dynamic> aliased = QS.decode(
+        {'a': shared, 'b': shared, 'a[1500]': 'new'},
+        const DecodeOptions(listLimit: 2000),
+      );
+      expect(identical(aliased['a'], aliased['b']), isTrue);
+      expect(aliased['a'], equals(['old', 'new']));
+      expect(shared, equals(['old']));
+
+      final List<Object?> cyclic = <Object?>[];
+      cyclic.add(cyclic);
+      final Map<String, dynamic> cycled = QS.decode(
+        {'a': cyclic, 'a[1500]': 'x'},
+        const DecodeOptions(listLimit: 2000),
+      );
+      final List<dynamic> out = cycled['a'] as List<dynamic>;
+      expect(identical(out[0], out), isTrue);
+      expect(out[1], equals('x'));
+    });
+
+    test('allowDots splits segments starting with an encoded dot', () {
+      expect(
+        QS.decode(
+          'a.%252ex=1&a.%252Ex=2',
+          const DecodeOptions(allowDots: true, decodeDotInKeys: true),
+        ),
+        equals({
+          'a': {
+            '.x': ['1', '2'],
+          },
+        }),
+      );
     });
 
     test('every list in a decoded result is growable', () {

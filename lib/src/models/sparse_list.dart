@@ -13,16 +13,23 @@ import 'package:qs_dart/src/models/undefined.dart';
 /// before the result reaches the caller.
 @internal
 final class SparseList extends ListBase<dynamic> {
-  SparseList([this._length = 0]);
+  SparseList([this._length = 0, this.origin]);
 
   /// A copy of [source] without its `Undefined` elements, of the same length.
-  factory SparseList.from(final List<dynamic> source) {
-    final SparseList list = SparseList(source.length);
+  factory SparseList.from(
+    final List<dynamic> source, {
+    final List<dynamic>? origin,
+  }) {
+    final SparseList list = SparseList(source.length, origin);
     for (int i = 0; i < source.length; i++) {
       list[i] = source[i];
     }
     return list;
   }
+
+  /// Backing list to update in place on compaction so aliased/cyclic input
+  /// lists keep one identity across sparse promotion.
+  final List<dynamic>? origin;
 
   final SplayTreeMap<int, dynamic> _entries = SplayTreeMap<int, dynamic>();
   int _length;

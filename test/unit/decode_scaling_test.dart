@@ -59,6 +59,27 @@ void main() {
           },
       roomy,
     ),
+    'object input, sparse rows with unrelated list': (
+      (n) => <String, dynamic>{
+            'unrelated': <String>['stable'],
+            for (int i = 0; i < n; i++) ...<String, dynamic>{
+              'a[$i][0]': 'y',
+              'a[$i][$n]': 'x',
+            },
+          },
+      roomy,
+    ),
+    'object input, scalar rows with far index and unrelated list': (
+      (n) => <String, dynamic>{
+            'unrelated': <String>['stable'],
+            for (int i = 0; i < n; i++) ...<String, dynamic>{
+              'a[k$i]': 'y',
+              'a[k$i][$n]': 'x',
+            },
+          },
+      roomy,
+    ),
+    'strided gaps': ((n) => join(n, (i) => 'a[${i * 8}]=v$i'), roomy),
     'scalar/container mix': (
       (n) => join(n, (i) => i.isEven ? 'a=v$i' : 'a[b$i]=v$i'),
       defaultLimit,

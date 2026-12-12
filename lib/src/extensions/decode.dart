@@ -710,6 +710,14 @@ extension _$Decode on QS {
         _ => false,
       };
 
+  /// Returns whether [s] at [start] begins with an encoded dot (`%2E`/`%2e`).
+  static bool _startsWithEncodedDot(final String s, final int start) =>
+      start + 2 < s.length &&
+      s.codeUnitAt(start) == 0x25 /* % */ &&
+      s.codeUnitAt(start + 1) == 0x32 /* 2 */ &&
+      (s.codeUnitAt(start + 2) == 0x45 /* E */ ||
+          s.codeUnitAt(start + 2) == 0x65 /* e */);
+
   /// Convert top‑level dots to bracket segments (depth‑aware).
   /// - Only dots at depth == 0 split.
   /// - Dots inside `[...]` are preserved.
@@ -752,11 +760,14 @@ extension _$Decode on QS {
             sb.write('.');
             i++;
           } else {
-            // Normal split: convert top-level ".a" or "a.b" into a bracket segment.
+            // Normal split: convert top-level ".a" or "a.b" (including encoded
+            // dots like "a.%2Ex") into a bracket segment.
             final int start = ++i;
             int j = start;
-            if (start >= s.length || !_isDotSegmentStart(s.codeUnitAt(start))) {
-              // keep as literal if next char isn't an ident start
+            if (start >= s.length ||
+                (!_isDotSegmentStart(s.codeUnitAt(start)) &&
+                    !_startsWithEncodedDot(s, start))) {
+              // keep as literal if next char isn't an ident or encoded-dot start
               sb.write('.');
               continue;
             }
