@@ -722,7 +722,7 @@ extension _$Decode on QS {
   /// - Only dots at depth == 0 split.
   /// - Dots inside `[...]` are preserved.
   /// - Degenerate cases are preserved and do not create empty segments:
-  ///   * ".[" (e.g., "a.[b]") skips the dot so "a.[b]" behaves like "a[b]".
+  ///   * ".[" (e.g., "a.[b]") keeps the dot literal so "a.[b]" has parent key "a." (matching Node `qs`).
   ///   * leading '.' (e.g., ".a") starts a new segment → "[a]" (leading dot is ignored).
   ///   * double dots ("a..b") keep the first dot literal.
   ///   * trailing dot ("a.") keeps the trailing dot (ignored by the splitter).
@@ -752,11 +752,9 @@ extension _$Decode on QS {
           final bool hasNext = i + 1 < s.length;
           final String next = hasNext ? s[i + 1] : '\u0000';
 
-          if (hasNext && next == '[') {
-            // Degenerate ".[" → skip the dot so "a.[b]" behaves like "a[b]".
-            i++; // consume the '.'
-          } else if (!hasNext || next == '.') {
-            // Preserve literal dot for trailing/duplicate dots.
+          if (!hasNext || next == '.' || next == '[') {
+            // Preserve literal dot for trailing/duplicate dots or a dot right
+            // before '[' (e.g., "a.[b]" -> "a.[b]", matching Node qs).
             sb.write('.');
             i++;
           } else {

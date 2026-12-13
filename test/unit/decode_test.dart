@@ -3565,7 +3565,7 @@ void main() {
       expect(
           QS.decode('a%2E[b]=x', opt),
           equals({
-            'a': {'b': 'x'}
+            'a.': {'b': 'x'}
           }));
     });
 
@@ -3648,16 +3648,72 @@ void main() {
       expect(
           QS.decode('a%2e[b]=x', opt),
           equals({
-            'a': {'b': 'x'}
+            'a.': {'b': 'x'}
           }));
     });
 
-    test('plain dot before bracket with allowDots=true', () {
+    test('plain dot before bracket with allowDots=true stays literal', () {
       const opt = DecodeOptions(allowDots: true, decodeDotInKeys: true);
       expect(
           QS.decode('a.[b]=x', opt),
           equals({
-            'a': {'b': 'x'}
+            'a.': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('a.[b]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('a.[b].c=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': {
+              'b': {'c': 'x'}
+            }
+          }));
+      expect(
+          QS.decode('a..[b]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a..': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('.[b]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            '.': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('a[b].[c]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a': {
+              'b': {'c': 'x'}
+            }
+          }));
+      expect(
+          QS.decode('a.[b]=x', const DecodeOptions(allowDots: true, depth: 0)),
+          equals({'a.[b]': 'x'}));
+      expect(
+          QS.decode('a.=1&a.[b]=2', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': [
+              '1',
+              {'b': '2'}
+            ]
+          }));
+      expect(
+          QS.decode('a=1&a.[b]=2', const DecodeOptions(allowDots: true)),
+          equals({
+            'a': '1',
+            'a.': {'b': '2'}
+          }));
+      expect(
+          QS.decode('a.[]=1', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': ['1']
+          }));
+      expect(
+          QS.decode('a.%5Bb%5D=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': {'b': 'x'}
           }));
     });
 
@@ -3686,9 +3742,13 @@ void main() {
   });
 
   group('encoded dot behavior in keys (%2E / %2e)', () {
-    test('leading dot before bracket: skip the dot (.[a]=x)', () {
+    test('leading dot before bracket: preserve literal dot (.[a]=x)', () {
       const opt = DecodeOptions(allowDots: true, decodeDotInKeys: true);
-      expect(QS.decode('.[a]=x', opt), equals({'a': 'x'}));
+      expect(
+          QS.decode('.[a]=x', opt),
+          equals({
+            '.': {'a': 'x'}
+          }));
     });
 
     test('depth=0 with encoded dot: do not split key', () {
