@@ -2205,10 +2205,10 @@ final class Utils {
   /// - Accepts `ByteBuffer` (decoded using `charset`) and any other scalar via
   ///   `toString()`; doubles are written like JavaScript (see [formatDouble]).
   /// - Chunks long strings in `_segmentLimit` pieces for throughput.
-  /// - When `format == Format.rfc1738`, allows `(` and `)` as unreserved.
-  /// - When `charset == latin1`, falls back to [escape] and converts JavaScript
-  ///   `%uXXXX` sequences into percent-encoded numeric entities
-  ///   (`%26%23NNNN%3B`, i.e. `&#NNNN;`) to match Node’s `qs`.
+  /// - When `format == Format.rfc1738` and `charset == utf8`, allows `(` and `)` as unreserved.
+  /// - When `charset == latin1`, encodes per ISO-8859-1 rules (`A-Za-z0-9@*_-./` unreserved,
+  ///   `(` and `)` percent-encoded in every format, and code points beyond Latin-1 as
+  ///   percent-encoded numeric entities `%26%23NNNN%3B`) to match Node’s `qs`.
   ///
   /// Note: Higher-level encoders are responsible for key assembly and joining.
   static String encode(
@@ -2248,7 +2248,7 @@ final class Utils {
       return '';
     }
 
-    if (charset == latin1) return _encodeLatin1(str!, format);
+    if (charset == latin1) return _encodeLatin1(str!);
 
     final StringBuffer buffer = StringBuffer();
     final String s = str!;
@@ -2284,11 +2284,9 @@ final class Utils {
   ///
   /// Browsers write one entity per code point, so a surrogate pair is one
   /// entity and a lone surrogate (not a character) is `U+FFFD`. `+` is
-  /// `%2B` (it would otherwise decode back to a space).
-  ///
-  /// Documented divergence (README): with [Format.rfc1738] `(` and `)` stay
-  /// literal, where Node qs writes `%28`/`%29` in every format.
-  static String _encodeLatin1(final String s, final Format? format) {
+  /// `%2B` (it would otherwise decode back to a space), and `(` / `)` are
+  /// percent-encoded in every format, matching Node `qs` `6.17.2`.
+  static String _encodeLatin1(final String s) {
     final StringBuffer buffer = StringBuffer();
     final int len = s.length;
     for (int i = 0; i < len; ++i) {
@@ -2301,8 +2299,8 @@ final class Utils {
           c == 0x5F || // _
           c == 0x2D || // -
           c == 0x2E || // .
-          c == 0x2F || // /
-          (format == Format.rfc1738 && (c == 0x28 || c == 0x29))) {
+          c == 0x2F) {
+        // /
         buffer.writeCharCode(c);
       } else if (c < 256) {
         buffer.write(hexTable[c]);

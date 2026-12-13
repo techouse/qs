@@ -1,6 +1,6 @@
 // Regression tests for the Node qs v6.17.2 behaviours (expected values were
 // recorded from npm qs@6.17.2). Grouped by the area they exercise.
-import 'dart:convert' show Encoding, jsonDecode, latin1;
+import 'dart:convert' show Encoding, jsonDecode, latin1, utf8;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:qs_dart/src/models/sparse_list.dart';
@@ -281,22 +281,38 @@ void main() {
       expect(QS.encode({'a': 'é +'}, iso), 'a=%E9%20%2B');
     });
 
-    test('encodes parentheses, except under RFC1738 (documented divergence)',
-        () {
-      for (final Format f in <Format>[Format.rfc3986, Format.whatwg]) {
+    test('encodes parentheses in every format, matching Node qs 6.17.2', () {
+      for (final Format f in <Format>[
+        Format.rfc3986,
+        Format.rfc1738,
+        Format.whatwg,
+      ]) {
         expect(
           QS.encode({'a': '(x)'}, EncodeOptions(charset: latin1, format: f)),
           'a=%28x%29',
         );
       }
-      // Node qs writes `a=%28x%29+y` here; qs_dart keeps `(` and `)` literal
-      // for ISO-8859-1 + RFC1738 (README, "intentional divergences").
       expect(
         QS.encode(
           {'a': '(x) y'},
           const EncodeOptions(charset: latin1, format: Format.rfc1738),
         ),
-        'a=(x)+y',
+        'a=%28x%29+y',
+      );
+      // Adjacent Latin-1 and UTF-8 RFC1738 encoding parity checks
+      expect(
+        QS.encode(
+          {'a': 'foo(bar) ~*+@/_-.!'},
+          const EncodeOptions(charset: latin1, format: Format.rfc1738),
+        ),
+        'a=foo%28bar%29+%7E*%2B@/_-.%21',
+      );
+      expect(
+        QS.encode(
+          {'a': 'foo(bar) ~*+@/_-.!'},
+          const EncodeOptions(charset: utf8, format: Format.rfc1738),
+        ),
+        'a=foo(bar)+~%2A%2B%40%2F_-.%21',
       );
     });
 

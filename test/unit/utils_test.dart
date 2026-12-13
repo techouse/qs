@@ -127,11 +127,11 @@ void main() {
       expect(Utils.encode('foo.bar', charset: latin1), equals('foo.bar'));
       // space
       expect(Utils.encode('foo bar', charset: latin1), equals('foo%20bar'));
-      // parentheses
+      // parentheses (percent-encoded in ISO-8859-1 under every format, matching Node qs)
       expect(Utils.encode('foo(bar)', charset: latin1), equals('foo%28bar%29'));
       expect(
         Utils.encode('foo(bar)', charset: latin1, format: Format.rfc1738),
-        equals('foo(bar)'),
+        equals('foo%28bar%29'),
       );
       expect(
         Utils.encode('foo(bar)', charset: latin1, format: Format.whatwg),
