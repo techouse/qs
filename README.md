@@ -1315,7 +1315,7 @@ expect(
 ### RFC 3986, RFC 1738, and WHATWG encoding formats
 
 The default [EncodeOptions.format] is [Format.rfc3986] which encodes `' '` to `%20` which is backward compatible.
-You can also set [EncodeOptions.format] to [Format.rfc1738] (which encodes `' '` to `+` and leaves `(` / `)` unencoded)
+You can also set [EncodeOptions.format] to [Format.rfc1738] (which encodes `' '` to `+`, and in UTF-8 leaves `(` / `)` unencoded; in `latin1` mode `(` and `)` are always percent-encoded as `%28`/`%29` like Node `qs`)
 or [Format.whatwg] (which matches WHATWG `URLSearchParams` in UTF-8: `' '` to `+`, `*` unencoded, and `~`, `(`, `)` percent-encoded).
 Note that adding [Format.whatwg] to the [Format] enum requires Dart callers with an exhaustive `switch (format)` (without a `default` branch) to handle the new value.
 
@@ -1366,7 +1366,7 @@ expect(
 
 - **Safe array-index cap (`2^53 - 1`)**: Canonical numeric bracket/overflow/conflict indices are capped at `9007199254740991` (`2^53 - 1`, with exact `BigInt` overflow arithmetic across Dart VM and `dart2js`). Keys `>= 2^53` stay ordinary string map keys instead of reproducing JS IEEE-754 precision-loss overwrites at `2^53`.
 - **Structured-input cyclic merge safety**: Decoding pre-parsed `Map` inputs iteratively copies caller-owned `Map`/`List` containers without mutation and includes an active-pair cycle guard (derived from upstream `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping infinitely.
-- **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true` (Node accepts an explicit `allowDots: false` and keeps the encoded dot), and `a.[b]` with `allowDots: true` skips the degenerate dot before `[` (Node keeps `a.` as the key).
+- **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true` (Node accepts an explicit `allowDots: false` and keeps the encoded dot).
 - **JavaScript-only behaviours**: Node drops keys that collide with `Object.prototype` members (`toString`, `hasOwnProperty`, `__proto__`, `constructor[prototype]`) and writes a `Map`/object inside a comma list as `[object Object]`; Dart maps have no prototype, so those keys are kept as ordinary keys and a `Map` inside a comma list is written as its Dart text (for example `{b: 1}`). With `listLimit: -1` the `RangeError` carries no `limit` value.
 - **`skipNulls` and `['']`**: with `ListFormat.comma` and `skipNulls: true`, a list holding only `''` writes nothing, where Node writes `a=`.
 - **Custom map key equality**. Copies retain value equality for standard maps and key identity for
@@ -1378,7 +1378,6 @@ expect(
   equality. To retain key identity before any collision is visible, use a recognized type such as
   `Map<String, dynamic>.identity()` or `Map<Object?, dynamic>.identity()`.
 - **`dart2js` JS-string identity in `Map.identity()`**: On the Dart VM, `Map.identity()` keeps distinct `String` object instances with equal text separate (for example, an explicit string key colliding with a generated overflow key across consecutive shifts); under `dart2js`, JavaScript strings are primitives compared by value, so equal-text `String` keys merge by value.
-- **Latin-1 `Format.rfc1738` parentheses**: When encoding with `charset: latin1` and `format: Format.rfc1738`, `Utils.escape` leaves `(` and `)` unescaped (for example `{'a': '()'}` encodes as `a=()`, whereas Node `qs` emits `a=%28%29` under `iso-8859-1` + `RFC1738`).
 - **Numeric-root `[]` list-length checks (Decision D10)**: When decoding structured `Map` inputs whose key ends in `[]` with a canonical numeric root (such as `{'0[]': [['a', 'b']]}`), with `throwOnLimitExceeded: true` the existing `List` length or UTF-16 `String` length at that index counts toward `listLimit` (independent of `parseLists`); map-owned `'length'` keys and JavaScript `Array.prototype` properties are intentionally not duck-typed as list lengths.
 
 ---
