@@ -530,12 +530,10 @@ extension _$Decode on QS {
               Utils.createDefinedIndexMap(leaf),
               leaf.length - 1,
             );
-          } else if (leaf.origin != null) {
-            // Detach a promoted alias so `b[]` keeps point-in-time snapshot
-            // semantics without materializing sparse holes.
-            final SparseList snapshot = leaf.cloneDetached();
-            Utils.copyConflictMetadata(leaf, snapshot);
-            obj = snapshot;
+          } else if (leaf.origin != null || Utils.isConflict(leaf)) {
+            // Detach a promoted/conflict list with ordinary list semantics,
+            // matching dense `Utils.combine([], ...)` and Node `[].concat(s)`.
+            obj = leaf.cloneDetached();
           } else {
             obj = leaf;
           }

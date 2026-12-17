@@ -515,17 +515,6 @@ final class Utils {
   ) =>
       _resolveReplacement(value, replacements);
 
-  /// Copies any strict-merge conflict marker from [from] onto [to].
-  @internal
-  static void copyConflictMetadata(
-    final List<dynamic> from,
-    final List<dynamic> to,
-  ) {
-    if (isConflict(from)) {
-      markConflict(to, _getConflictIndex(from));
-    }
-  }
-
   /// Iteratively copies structured input containers (`Map` and `List`),
   /// preserving shared references, cycles, overflow/conflict metadata, and
   /// key-equality semantics while leaving `Set`, generic non-`List` `Iterable`,
@@ -1163,7 +1152,14 @@ final class Utils {
               final List<dynamic> targetList = copyTargetElements
                   ? <dynamic>[
                       for (final dynamic el in currentTarget)
-                        copyInputValue(el, copyMemo, copiedContainers),
+                        _resolveReplacement(
+                          copiedContainers != null &&
+                                  el is Object &&
+                                  copiedContainers.contains(el)
+                              ? el
+                              : copyInputValue(el, copyMemo, copiedContainers),
+                          widenedReplacements,
+                        ),
                     ]
                   : canReuseList
                       ? currentTarget
@@ -1249,6 +1245,7 @@ final class Utils {
             if (currentTarget is Set) {
               final Set<dynamic> merged = Set<dynamic>.of(currentTarget)
                 ..add(currentSource);
+              copiedContainers?.add(merged);
               stack.removeLast();
               frame.onResult(merged);
               continue;
@@ -1970,6 +1967,7 @@ final class Utils {
               out.add(_compactForSet(el, copiedContainers));
             }
           }
+          copiedContainers?.add(out);
           frame.onResult(out);
           continue;
         }
@@ -2652,6 +2650,7 @@ final class Utils {
   static Map<String, dynamic> compact(
     final Map<String, dynamic> root, [
     final Map<Object, Object>? widenedReplacements,
+    final Set<Object>? copiedContainers,
   ]) {
     final bool hasReplacements =
         widenedReplacements != null && widenedReplacements.isNotEmpty;
@@ -2678,7 +2677,10 @@ final class Utils {
     if (hasReplacements) {
       for (final Object replacement in widenedReplacements.values) {
         if (replacement is SparseList) {
-          dense(replacement);
+          final List<dynamic> materialized = dense(replacement);
+          if (visited.add(materialized)) {
+            stack.add(materialized);
+          }
         }
       }
     }
@@ -2748,6 +2750,11 @@ final class Utils {
               }
             case Map() || List() when visited.add(value):
               stack.add(value);
+            case Set()
+                when copiedContainers != null &&
+                    copiedContainers.contains(value) &&
+                    visited.add(value):
+              stack.add(value);
             default:
               break;
           }
@@ -2770,6 +2777,11 @@ final class Utils {
               continue;
             case Map() || List() when visited.add(v):
               stack.add(v);
+            case Set()
+                when copiedContainers != null &&
+                    copiedContainers.contains(v) &&
+                    visited.add(v):
+              stack.add(v);
             default:
               break;
           }
@@ -2779,6 +2791,44 @@ final class Utils {
           write++;
         }
         if (write < node.length) node.removeRange(write, node.length);
+      } else if (node is Set) {
+        // Only merged sets owned by this decode reach here; caller-owned sets
+        // are never traversed or mutated.
+        bool changed = false;
+        final List<dynamic> rebuilt = <dynamic>[];
+        for (final dynamic element in node) {
+          dynamic v = element;
+          if (hasReplacements) {
+            v = _resolveReplacement(v, widenedReplacements);
+          }
+          if (v is SparseList) {
+            v = dense(v);
+          }
+          if (v is Undefined) {
+            changed = true;
+            continue;
+          }
+          if (!identical(v, element)) {
+            changed = true;
+          }
+          rebuilt.add(v);
+          switch (v) {
+            case Map() || List() when visited.add(v):
+              stack.add(v);
+            case Set()
+                when copiedContainers != null &&
+                    copiedContainers.contains(v) &&
+                    visited.add(v):
+              stack.add(v);
+            default:
+              break;
+          }
+        }
+        if (changed) {
+          node
+            ..clear()
+            ..addAll(rebuilt);
+        }
       }
     }
 

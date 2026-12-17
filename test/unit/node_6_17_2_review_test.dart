@@ -689,5 +689,165 @@ void main() {
       expect((cycMixed['b'] as Map<dynamic, dynamic>)['17'], equals('new'));
       expect(cycMap.keys, equals(['0']));
     });
+
+    test(
+        'merged Set members never leak Undefined or SparseList after later alias writes and drop b[] conflict state',
+        () {
+      void expectNoHelpers(final Object? value, final Set<Object> seen) {
+        if (value == null || value is String || value is num || value is bool) {
+          return;
+        }
+        final String rt = value.runtimeType.toString();
+        expect(rt, isNot(contains('Sparse')));
+        expect(rt, isNot(contains('Undefined')));
+        if (!seen.add(value)) return;
+        if (value is Map) {
+          for (final MapEntry<dynamic, dynamic> e in value.entries) {
+            expectNoHelpers(e.key, seen);
+            expectNoHelpers(e.value, seen);
+          }
+        } else if (value is List) {
+          for (final dynamic item in value) {
+            expectNoHelpers(item, seen);
+          }
+        } else if (value is Set) {
+          for (final dynamic item in value) {
+            expectNoHelpers(item, seen);
+          }
+        }
+      }
+
+      // Case 1: Set member list later receives SparseList child, then alias converts to Map
+      final List<dynamic> l1 = <dynamic>['old'];
+      final Map<String, dynamic> r1 = QS.decode(
+        {
+          'b': <dynamic>{'base'},
+          'b[1]': l1,
+          'a': l1,
+          'a[1][17]': 'x',
+          'a[k]': 'v',
+        },
+        const DecodeOptions(listLimit: 2000),
+      );
+      expectNoHelpers(r1, Set<Object>.identity());
+      expect(
+          r1['a'],
+          equals({
+            '0': 'old',
+            '1': ['x'],
+            'k': 'v'
+          }));
+      expect(
+        r1['b'],
+        equals(<dynamic>{
+          'base',
+          [
+            'old',
+            ['x']
+          ],
+        }),
+      );
+      expect(l1, equals(['old']));
+
+      // Case 2: Set member list later receives dense Undefined holes, then alias converts to Map or overflows
+      final List<dynamic> l2 = <dynamic>['old'];
+      final Map<String, dynamic> r2 = QS.decode(
+        {
+          'b': <dynamic>{'base'},
+          'b[1]': l2,
+          'a': l2,
+          'a[5]': 'x',
+          'a[k]': 'v',
+        },
+        const DecodeOptions(listLimit: 2000),
+      );
+      expectNoHelpers(r2, Set<Object>.identity());
+      expect(
+        r2['b'],
+        equals(<dynamic>{
+          'base',
+          ['old', 'x'],
+        }),
+      );
+
+      final List<dynamic> l3 = <dynamic>['old', 'two'];
+      final Map<String, dynamic> r3 = QS.decode(
+        {
+          'b': <dynamic>{'base'},
+          'b[1]': l3,
+          'a': l3,
+          'a[3]': 'new',
+          'a[4]': 'x',
+          'a[5]': 'y',
+        },
+        const DecodeOptions(listLimit: 4),
+      );
+      expectNoHelpers(r3, Set<Object>.identity());
+      expect(
+        r3['b'],
+        equals(<dynamic>{
+          'base',
+          ['old', 'two', 'new'],
+        }),
+      );
+
+      // Case 3: Subsequent merge into merged Set preserves promoted member updates
+      final List<dynamic> l4 = <dynamic>['old'];
+      final Map<String, dynamic> r4 = QS.decode(
+        {
+          'b': <dynamic>{'base'},
+          'b[1]': l4,
+          'a': l4,
+          'a[17]': 'new',
+          'b[2]': 'end',
+        },
+        const DecodeOptions(listLimit: 2000),
+      );
+      expectNoHelpers(r4, Set<Object>.identity());
+      expect(
+        r4['b'],
+        equals(<dynamic>{
+          'base',
+          ['old', 'new'],
+          'end',
+        }),
+      );
+
+      // Case 4: b[] bracket snapshot drops ConflictList state consistently across dense and promoted indices
+      for (final int idx in <int>[9, 10, 17, 18, 19]) {
+        for (final bool hard in <bool>[false, true]) {
+          final List<dynamic> s = QS.decode('x[k]=q&x=v')['x'] as List<dynamic>;
+          final Map<String, dynamic> res = QS.decode(
+            {
+              'a': s,
+              'a[$idx]': 'x',
+              'c[]': s,
+              'c[k]': 'val',
+              '[c]': 'end',
+            },
+            DecodeOptions(throwOnLimitExceeded: hard),
+          );
+          expect(
+            res['c'],
+            equals([
+              {
+                '0': {'k': 'q'},
+                '1': 'v',
+                '$idx': 'x',
+                'k': 'val',
+              },
+              'end',
+            ]),
+            reason: 'idx=$idx hard=$hard',
+          );
+          expect(
+              s,
+              equals([
+                {'k': 'q'},
+                'v'
+              ]));
+        }
+      }
+    });
   });
 }

@@ -179,7 +179,7 @@ final class QS {
     }
 
     // Drop undefined/empty leaves (and rewrite any widened map aliases) to match reference behavior.
-    return Utils.compact(obj, widenedReplacements);
+    return Utils.compact(obj, widenedReplacements, copiedContainers);
   }
 
   /// Encode a map/iterable into a query string.
