@@ -946,6 +946,31 @@ extension _$Decode on QS {
     }
 
     if (structuredKeys.isEmpty) return const StructuredKeyScan.empty();
+
+    // A repeated top-level `[]` group contributes indices `0..n-1` (or its
+    // overflow map's numeric keys). Add any colliding plain numeric key from
+    // `tempObj` to `roots` so it merges instead of taking the flat overwrite
+    // fast path and silently dropping values.
+    final dynamic appendGroup = tempObj['[]'];
+    if (appendGroup is List) {
+      final BigInt groupLen = BigInt.from(appendGroup.length);
+      for (final String key in tempObj.keys) {
+        if (structuredKeys.contains(key)) continue;
+        final BigInt? index = Utils.parseCanonicalIndex(key);
+        if (index != null && index < groupLen) {
+          roots.add(key);
+        }
+      }
+    } else if (appendGroup is Map) {
+      for (final String key in tempObj.keys) {
+        if (structuredKeys.contains(key)) continue;
+        if (appendGroup.containsKey(key) &&
+            Utils.parseCanonicalIndex(key) != null) {
+          roots.add(key);
+        }
+      }
+    }
+
     return StructuredKeyScan(
       hasAnyStructuredSyntax: true,
       structuredRoots: roots,

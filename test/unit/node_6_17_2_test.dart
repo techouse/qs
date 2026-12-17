@@ -833,6 +833,69 @@ void main() {
       expect(withExtra['extra'], 'y');
       expect(cyclic.containsKey('extra'), isFalse);
     });
+
+    test('top-level [] and [index] keys colliding with plain numeric keys', () {
+      // Recorded against Node qs@6.17.2: colliding plain JS array indices
+      // merge in JS key-enumeration order without dropping values.
+      expect(
+        QS.decode('[]=a&[]=b&1=c'),
+        equals({
+          '0': 'a',
+          '1': ['c', 'b'],
+        }),
+      );
+      expect(
+        QS.decode('[]=a&[]=b&0=c&1=d'),
+        equals({
+          '0': ['c', 'a'],
+          '1': ['d', 'b'],
+        }),
+      );
+      expect(
+        QS.decode('[]=a&[]=b&1=d&0=c'),
+        equals({
+          '0': ['c', 'a'],
+          '1': ['d', 'b'],
+        }),
+      );
+      expect(
+        QS.decode('[]=a&[]=b&[]=e&1=d'),
+        equals({
+          '0': 'a',
+          '1': ['d', 'b'],
+          '2': 'e',
+        }),
+      );
+      expect(
+        QS.decode('[]=x&0=y'),
+        equals({
+          '0': ['y', 'x'],
+        }),
+      );
+      expect(
+        QS.decode('[0]=x&0=y'),
+        equals({
+          '0': ['y', 'x'],
+        }),
+      );
+      expect(
+        QS.decode('[]=a&[]=b&1=c', const DecodeOptions(listLimit: 0)),
+        equals({
+          '0': 'a',
+          '1': {'0': 'c', '1': 'b'},
+        }),
+      );
+      expect(
+        QS.decode('[25]=x&25=y'),
+        equals({
+          '25': ['y', 'x'],
+        }),
+      );
+      expect(
+        QS.decode('[25]=x&a=b'),
+        equals({'25': 'x', 'a': 'b'}),
+      );
+    });
   });
 
   group('decode: indexed keys (sparse slots), recorded from qs 6.17.2', () {

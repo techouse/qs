@@ -102,43 +102,78 @@ final class QS {
     copiedContainers.add(obj);
 
     // Merge each parsed key into the accumulator using the same rules as Node `qs`.
-    final Iterable<MapEntry<String, dynamic>> entries =
-        decodeFromString ? tempObj!.entries : structuredEntries!;
-    for (final MapEntry<String, dynamic> entry in entries) {
-      if (decodeFromString) {
-        final String key = entry.key;
-        if (!structuredKeyScan.structuredKeys.contains(key) &&
-            !structuredKeyScan.structuredRoots.contains(key)) {
-          obj[entry.key] = entry.value;
-          continue;
-        }
+    final DecodeOptions effectiveOptions = options;
+    void processEntry(final String key, final dynamic value) {
+      if (decodeFromString &&
+          !structuredKeyScan.structuredKeys.contains(key) &&
+          !structuredKeyScan.structuredRoots.contains(key)) {
+        obj[key] = value;
+        return;
       }
 
       final dynamic parsed = _$Decode._parseKeys(
-        entry.key,
-        entry.value,
-        options,
+        key,
+        value,
+        effectiveOptions,
         decodeFromString,
         copyMemo,
         copiedContainers,
       );
 
       // Adopt the first parsed map, unless it is a value a custom decoder
-      // returned for a `[]` key, which later keys must not change.
+      // returned for a `[]` key (which later keys must not change) or an
+      // overflow list fragment (which must merge into the root object).
       if (obj.isEmpty &&
           parsed is Map<String, dynamic> &&
-          copiedContainers.contains(parsed)) {
+          copiedContainers.contains(parsed) &&
+          !Utils.isOverflow(parsed)) {
         obj = parsed;
       } else {
         obj = Utils.merge(
           obj,
           parsed,
-          options,
+          effectiveOptions,
           copyMemo,
           !decodeFromString,
           copiedContainers,
           widenedReplacements,
         ) as Map<String, dynamic>;
+      }
+    }
+
+    if (decodeFromString) {
+      // JavaScript enumerates array-index property names (< 2^32 - 1) before
+      // bracket and dot keys. Move only plain canonical-index keys that collide
+      // with a structured root (including positions from a top-level `[]`
+      // group) while keeping insertion order for unrelated keys.
+      final List<(BigInt, String)> prioritizedList = <(BigInt, String)>[];
+      final Set<String> prioritizedKeys = <String>{};
+      final BigInt jsMaxArrayIndex = BigInt.from(4294967295);
+      for (final String key in tempObj!.keys) {
+        if (structuredKeyScan.structuredKeys.contains(key) ||
+            !structuredKeyScan.structuredRoots.contains(key)) {
+          continue;
+        }
+        final BigInt? index = Utils.parseCanonicalIndex(key);
+        if (index != null && index < jsMaxArrayIndex) {
+          prioritizedList.add((index, key));
+          prioritizedKeys.add(key);
+        }
+      }
+      if (prioritizedList.length > 1) {
+        prioritizedList.sort((a, b) => a.$1.compareTo(b.$1));
+      }
+      for (final (_, String key) in prioritizedList) {
+        processEntry(key, tempObj[key]);
+      }
+      for (final MapEntry<String, dynamic> entry in tempObj.entries) {
+        if (!prioritizedKeys.contains(entry.key)) {
+          processEntry(entry.key, entry.value);
+        }
+      }
+    } else {
+      for (final MapEntry<String, dynamic> entry in structuredEntries!) {
+        processEntry(entry.key, entry.value);
       }
     }
 
