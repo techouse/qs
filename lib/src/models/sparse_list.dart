@@ -43,6 +43,14 @@ final class SparseList extends ListBase<dynamic> {
   /// The defined elements in index order, as a plain growable list.
   List<dynamic> definedValues() => List<dynamic>.of(_entries.values);
 
+  /// A detached shallow copy with the same length and defined entries, without
+  /// an [origin] link (for `b[]` snapshot semantics without materializing holes).
+  SparseList cloneDetached() {
+    final SparseList copy = SparseList(_length);
+    copy._entries.addAll(_entries);
+    return copy;
+  }
+
   /// Stores [value] at [index], growing the list to reach it.
   void put(final int index, final dynamic value) {
     RangeError.checkNotNegative(index, 'index');

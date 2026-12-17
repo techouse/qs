@@ -467,7 +467,11 @@ extension _$Decode on QS {
     final bool valuesParsed, {
     final Map<Object, Object>? copyMemo,
     final Set<Object>? copiedContainers,
+    final Map<Object, Object>? widenedReplacements,
   }) {
+    final dynamic resolvedVal =
+        Utils.resolveReplacement(val, widenedReplacements);
+
     // Determine the current list length if we are appending into `[]` with a
     // canonical numeric root path (matching Node qs `lib/parse.js`, independent
     // of `options.parseLists`; Decision D10: only `List` and `String` UTF-16
@@ -478,9 +482,12 @@ extension _$Decode on QS {
       final BigInt? parentIndex = Utils.parseCanonicalIndex(parentPath);
 
       if (parentIndex != null &&
-          val is List &&
-          parentIndex < BigInt.from(val.length)) {
-        final dynamic parent = val[parentIndex.toInt()];
+          resolvedVal is List &&
+          parentIndex < BigInt.from(resolvedVal.length)) {
+        final dynamic parent = Utils.resolveReplacement(
+          resolvedVal[parentIndex.toInt()],
+          widenedReplacements,
+        );
         if (parent is List) {
           currentListLength = parent.length;
         } else if (parent is String) {
@@ -491,15 +498,15 @@ extension _$Decode on QS {
 
     // Lazily parse comma-lists once per leaf unless the caller already did.
     dynamic leaf = valuesParsed
-        ? val
+        ? resolvedVal
         : _parseListValue(
-            val,
+            resolvedVal,
             options,
             currentListLength,
           );
     // A comma group split here (object input) is subject to `listLimit` like
     // one split while tokenizing a query string: past it, it becomes an object.
-    if (!valuesParsed && !identical(leaf, val) && leaf is List) {
+    if (!valuesParsed && !identical(leaf, resolvedVal) && leaf is List) {
       leaf = _promoteCommaListIfNeeded(leaf, options);
     }
 
@@ -510,17 +517,41 @@ extension _$Decode on QS {
       // Anonymous list segment `[]` — either an empty list (when allowed) or a
       // single-element list with the leaf combined in.
       if (root == '[]' && options.parseLists) {
-        if (Utils.isOverflow(leaf) || leaf is SparseList) {
+        if (Utils.isOverflow(leaf)) {
           // leaf can already be overflow (e.g. duplicates combine/listLimit),
-          // so preserve it instead of re-wrapping into a list; a sparse list
-          // is already within `listLimit`.
+          // so preserve it instead of re-wrapping into a list.
           obj = leaf;
+        } else if (leaf is SparseList) {
+          if (leaf.length > options.listLimit) {
+            if (options.throwOnLimitExceeded) {
+              Utils.throwListLimitExceeded(options.listLimit);
+            }
+            obj = Utils.markOverflow(
+              Utils.createDefinedIndexMap(leaf),
+              leaf.length - 1,
+            );
+          } else if (leaf.origin != null) {
+            // Detach a promoted alias so `b[]` keeps point-in-time snapshot
+            // semantics without materializing sparse holes.
+            final SparseList snapshot = leaf.cloneDetached();
+            Utils.copyConflictMetadata(leaf, snapshot);
+            obj = snapshot;
+          } else {
+            obj = leaf;
+          }
         } else {
           final dynamic combineLeaf =
               copyMemo != null && leaf is Iterable && leaf is! List
                   ? <dynamic>[
                       for (final dynamic item in leaf)
-                        Utils.copyInputValue(item, copyMemo, copiedContainers),
+                        Utils.resolveReplacement(
+                          Utils.copyInputValue(
+                            item,
+                            copyMemo,
+                            copiedContainers,
+                          ),
+                          widenedReplacements,
+                        ),
                     ]
                   : leaf;
           obj = options.allowEmptyLists &&
@@ -595,6 +626,7 @@ extension _$Decode on QS {
     final bool valuesParsed = false,
     final Map<Object, Object>? copyMemo,
     final Set<Object>? copiedContainers,
+    final Map<Object, Object>? widenedReplacements,
   ]) {
     if (givenKey == null || givenKey.isEmpty) return null;
 
@@ -612,6 +644,7 @@ extension _$Decode on QS {
       valuesParsed,
       copyMemo: copyMemo,
       copiedContainers: copiedContainers,
+      widenedReplacements: widenedReplacements,
     );
   }
 

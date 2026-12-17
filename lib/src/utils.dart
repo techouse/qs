@@ -507,6 +507,25 @@ final class Utils {
     return cur;
   }
 
+  /// Resolves [value] to its latest promoted/widened container representative.
+  @internal
+  static dynamic resolveReplacement(
+    final dynamic value,
+    final Map<Object, Object>? replacements,
+  ) =>
+      _resolveReplacement(value, replacements);
+
+  /// Copies any strict-merge conflict marker from [from] onto [to].
+  @internal
+  static void copyConflictMetadata(
+    final List<dynamic> from,
+    final List<dynamic> to,
+  ) {
+    if (isConflict(from)) {
+      markConflict(to, _getConflictIndex(from));
+    }
+  }
+
   /// Iteratively copies structured input containers (`Map` and `List`),
   /// preserving shared references, cycles, overflow/conflict metadata, and
   /// key-equality semantics while leaving `Set`, generic non-`List` `Iterable`,
@@ -605,6 +624,14 @@ final class Utils {
     }
     return count;
   }
+
+  @internal
+  static Map<String, dynamic> createDefinedIndexMap(final List<dynamic> list) =>
+      _createDefinedIndexMap(list);
+
+  static bool _hasUndefinedHoles(final List<dynamic> list) => list is SparseList
+      ? list.definedCount < list.length
+      : list.any((final el) => el is Undefined);
 
   static Map<String, dynamic> _createDefinedIndexMap(final List<dynamic> list) {
     final Map<String, dynamic> map = <String, dynamic>{};
@@ -1142,7 +1169,11 @@ final class Utils {
                       ? currentTarget
                       : List<dynamic>.of(currentTarget);
               final List<dynamic> sourceList = currentSource is List
-                  ? currentSource
+                  ? (identical(targetList, currentSource)
+                      ? (currentSource is SparseList
+                          ? currentSource.cloneDetached()
+                          : List<dynamic>.of(currentSource))
+                      : currentSource)
                   : currentSource.toList(growable: false);
               if (!canReuseList) assert(_countWork(targetList.length));
               if (!canReuseList &&
@@ -1191,7 +1222,7 @@ final class Utils {
               }
               final bool willPromoteSparse =
                   frame.options?.parseLists == false &&
-                      currentTarget.any((final el) => el is Undefined);
+                      _hasUndefinedHoles(currentTarget);
               if (willPromoteSparse) {
                 final List<dynamic> merged = List<dynamic>.of(currentTarget)
                   ..add(currentSource);
@@ -1397,14 +1428,14 @@ final class Utils {
             if (currentSource is Iterable) {
               final bool copySourceElements =
                   copyMemo != null && currentSource is! List;
-              if (currentSource is SparseList && copiedContainers != null) {
+              if (currentSource is SparseList) {
                 // The target goes first; the sparse elements move up by one.
                 final SparseList shifted = SparseList(currentSource.length + 1)
                   ..[0] = currentTarget;
                 for (final int i in currentSource.definedIndices) {
                   shifted[i + 1] = currentSource[i];
                 }
-                copiedContainers.add(shifted);
+                copiedContainers?.add(shifted);
                 stack.removeLast();
                 frame.onResult(_enforceListLimit(shifted, frame.options));
                 continue;
@@ -1957,7 +1988,7 @@ final class Utils {
           continue;
         }
         if (frame.options?.parseLists == false &&
-            targetList.any((final el) => el is Undefined)) {
+            _hasUndefinedHoles(targetList)) {
           stack.removeLast();
           frame.onResult(_createDefinedIndexMap(targetList));
           continue;

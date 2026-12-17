@@ -118,6 +118,7 @@ final class QS {
         decodeFromString,
         copyMemo,
         copiedContainers,
+        widenedReplacements,
       );
 
       // Adopt the first parsed map, unless it is a value a custom decoder

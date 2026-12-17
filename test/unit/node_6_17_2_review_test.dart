@@ -4,6 +4,7 @@ import 'dart:collection' show ListBase;
 import 'dart:convert' show Encoding, jsonDecode;
 
 import 'package:qs_dart/qs_dart.dart';
+import 'package:qs_dart/src/utils.dart';
 import 'package:test/test.dart';
 
 /// A writable list that counts `[]=` calls, standing in for a decoder value the
@@ -476,6 +477,217 @@ void main() {
 
         check(result);
       }
+    });
+
+    test(
+        'promoted sparse alias retains values across b[] and [b] for all destinations and thresholds',
+        () {
+      const DecodeOptions opts = DecodeOptions(listLimit: 2000);
+      for (final int idx in <int>[1, 8, 9, 10, 17, 1500]) {
+        for (final String key in <String>['b[]', '[b]']) {
+          // Scalar target (Stage C3 High D1 exact repro)
+          final List<String> lScalar = <String>['old'];
+          expect(
+            QS.decode(
+              {'a': lScalar, 'a[$idx]': 'new', 'b': 'base', key: lScalar},
+              opts,
+            ),
+            equals({
+              'a': ['old', 'new'],
+              'b': ['base', 'old', 'new'],
+            }),
+            reason: 'scalar idx=$idx key=$key',
+          );
+          expect(lScalar, equals(['old']));
+
+          // Empty and non-empty list targets
+          final List<String> lList = <String>['old'];
+          expect(
+            QS.decode(
+              {
+                'a': lList,
+                'a[$idx]': 'new',
+                'b': <String>['base'],
+                key: lList,
+              },
+              opts,
+            ),
+            equals({
+              'a': ['old', 'new'],
+              'b': ['base', 'old', 'new'],
+            }),
+            reason: 'list idx=$idx key=$key',
+          );
+          expect(lList, equals(['old']));
+
+          // Map target preserves sparse index key
+          final List<String> lMap = <String>['old'];
+          expect(
+            QS.decode(
+              {
+                'a': lMap,
+                'a[$idx]': 'new',
+                'b': <String, dynamic>{'p': 'base'},
+                key: lMap,
+              },
+              opts,
+            ),
+            equals({
+              'a': ['old', 'new'],
+              'b': {'p': 'base', '0': 'old', '$idx': 'new'},
+            }),
+            reason: 'map idx=$idx key=$key',
+          );
+          expect(lMap, equals(['old']));
+
+          // Set target
+          final List<String> lSet = <String>['old'];
+          final Map<String, dynamic> setRes = QS.decode(
+            {
+              'a': lSet,
+              'a[$idx]': 'new',
+              'b': <dynamic>{'base'},
+              key: lSet,
+            },
+            opts,
+          );
+          expect(setRes['a'], equals(['old', 'new']));
+          expect(setRes['b'], equals(<dynamic>{'base', 'old', 'new'}));
+          expect(lSet, equals(['old']));
+        }
+      }
+    });
+
+    test(
+        'promoted sparse alias preserves b[] snapshot vs [b] live alias without hole padding',
+        () {
+      const DecodeOptions opts = DecodeOptions(listLimit: 50000);
+
+      // `b[]` takes a detached point-in-time snapshot without padding holes
+      final List<String> lSnap = <String>['old'];
+      Utils.debugDecodeWork = 0;
+      final Map<String, dynamic> snapRes = QS.decode(
+        {'a': lSnap, 'a[40000]': 'new', 'b[]': lSnap, 'a[40001]': 'later'},
+        opts,
+      );
+      expect(snapRes['a'], equals(['old', 'new', 'later']));
+      expect(snapRes['b'], equals(['old', 'new']));
+      expect(identical(snapRes['a'], snapRes['b']), isFalse);
+      expect(lSnap, equals(['old']));
+      expect(Utils.debugDecodeWork, lessThan(200));
+
+      // `[b]` without pre-existing target stays aliased to `a`
+      final List<String> lAlias = <String>['old'];
+      final Map<String, dynamic> aliasRes = QS.decode(
+        {'a': lAlias, 'a[40000]': 'new', '[b]': lAlias, 'a[40001]': 'later'},
+        opts,
+      );
+      expect(aliasRes['a'], equals(['old', 'new', 'later']));
+      expect(aliasRes['b'], equals(['old', 'new', 'later']));
+      expect(identical(aliasRes['a'], aliasRes['b']), isTrue);
+      expect(lAlias, equals(['old']));
+    });
+
+    test(
+        'promoted sparse alias enforces b[] listLimit, numeric root 0[], self-merge and cycles',
+        () {
+      // Soft overflow on `b[]` when promoted sparse list length > listLimit (21 > 20)
+      final List<String> lSoft = <String>['old'];
+      expect(
+        QS.decode(
+          {
+            'a': lSoft,
+            'b': <dynamic>[],
+            'a[19]': 'x',
+            'a[]': 'z',
+            'b[]': lSoft
+          },
+        ),
+        equals({
+          'a': ['old', 'x', 'z'],
+          'b': {'0': 'old', '19': 'x', '20': 'z'},
+        }),
+      );
+      expect(lSoft, equals(['old']));
+
+      // Strict limit on `b[]` and numeric root `0[]`
+      final List<String> lStrict = <String>['old'];
+      expect(
+        () => QS.decode(
+          {
+            'a': lStrict,
+            'b': <dynamic>[],
+            'a[19]': 'x',
+            'a[]': 'z',
+            'b[]': lStrict,
+          },
+          const DecodeOptions(throwOnLimitExceeded: true),
+        ),
+        throwsRangeError,
+      );
+      expect(lStrict, equals(['old']));
+
+      final List<String> innerStrict = <String>['old'];
+      final List<dynamic> outerStrict = <dynamic>[innerStrict];
+      expect(
+        () => QS.decode(
+          {
+            'a': innerStrict,
+            'a[19]': 'x',
+            'a[]': 'z',
+            '0[]': outerStrict,
+          },
+          const DecodeOptions(throwOnLimitExceeded: true),
+        ),
+        throwsRangeError,
+      );
+      expect(innerStrict, equals(['old']));
+
+      // Self-merge via `[a]` and `a[]`
+      for (final String key in <String>['[a]', 'a[]']) {
+        final List<String> lSelf = <String>['old'];
+        expect(
+          QS.decode({'a': lSelf, 'a[17]': 'new', key: lSelf}),
+          equals({
+            'a': ['old', 'new', 'old', 'new'],
+          }),
+          reason: 'self-merge $key',
+        );
+        expect(lSelf, equals(['old']));
+      }
+
+      // Cyclic promoted list (self-merge and snapshot) & cyclic map+list terminate cleanly
+      final List<dynamic> cyclic = <dynamic>['old'];
+      cyclic.add(cyclic);
+      final Map<String, dynamic> cycSelf = QS.decode(
+        {'a': cyclic, 'a[17]': 'new', '[a]': cyclic},
+      );
+      final List<dynamic> cycList = cycSelf['a'] as List<dynamic>;
+      expect(cycList[0], equals('old'));
+      expect(identical(cycList[1], cycList), isTrue);
+      expect(cycList.sublist(2), equals(['new', 'old', 'new']));
+      expect(cyclic.length, equals(2));
+      expect(identical(cyclic[1], cyclic), isTrue);
+
+      final Map<String, dynamic> cycSnap = QS.decode(
+        {'a': cyclic, 'a[17]': 'new', 'b[]': cyclic},
+      );
+      final List<dynamic> snapA = cycSnap['a'] as List<dynamic>;
+      final List<dynamic> snapB = cycSnap['b'] as List<dynamic>;
+      expect(identical(snapA[1], snapA), isTrue);
+      expect(identical(snapB[1], snapA), isTrue);
+      expect(snapB[0], equals('old'));
+      expect(snapB[2], equals('new'));
+
+      final Map<String, dynamic> cycMap = <String, dynamic>{};
+      final List<dynamic> cycHolder = <dynamic>[cycMap];
+      cycMap['0'] = cycHolder;
+      final Map<String, dynamic> cycMixed = QS.decode(
+        {'a': cycHolder, 'b': cycMap, 'a[17]': 'new', '[b]': cycHolder},
+      );
+      expect((cycMixed['a'] as List<dynamic>)[1], equals('new'));
+      expect((cycMixed['b'] as Map<dynamic, dynamic>)['17'], equals('new'));
+      expect(cycMap.keys, equals(['0']));
     });
   });
 }
