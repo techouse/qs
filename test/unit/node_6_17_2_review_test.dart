@@ -4,6 +4,7 @@ import 'dart:collection' show ListBase;
 import 'dart:convert' show Encoding, jsonDecode;
 
 import 'package:qs_dart/qs_dart.dart';
+import 'package:qs_dart/src/models/undefined.dart';
 import 'package:qs_dart/src/utils.dart';
 import 'package:test/test.dart';
 
@@ -847,6 +848,167 @@ void main() {
                 'v'
               ]));
         }
+      }
+
+      // Case 5 (Stage C3-R2 D2): owned Set members stay live through all merges so
+      // indexed writes and map conversions keep original indices and alias identity.
+      for (final int idx in <int>[5, 8, 9, 10, 19]) {
+        for (final bool remergeSet in <bool>[false, true]) {
+          final List<dynamic> l = <dynamic>['old'];
+          final Set<dynamic> s = <dynamic>{'base'};
+          final Map<String, dynamic> input = <String, dynamic>{
+            'a': l,
+            'a[$idx]': 'x',
+            'b': s,
+            'b[1]': l,
+            if (remergeSet) 'b[2]': 'mid',
+            'a[1]': 'filled',
+            'a[k]': 'v',
+          };
+          final Map<String, dynamic> r = QS.decode(
+            input,
+            const DecodeOptions(listLimit: 2000),
+          );
+          expectNoHelpers(r, Set<Object>.identity());
+          expect(
+            r['a'],
+            equals({'0': 'old', '1': 'filled', '$idx': 'x', 'k': 'v'}),
+            reason: 'idx=$idx remergeSet=$remergeSet',
+          );
+          expect(
+            r['b'],
+            equals(<dynamic>{
+              'base',
+              ['old', 'filled', 'x'],
+              if (remergeSet) 'mid',
+            }),
+            reason: 'idx=$idx remergeSet=$remergeSet',
+          );
+          expect(l, equals(['old']));
+          expect(s, equals({'base'}));
+        }
+      }
+
+      for (final int idx in <int>[9, 10, 19, 1500]) {
+        final List<dynamic> l = <dynamic>['old'];
+        final Set<dynamic> s = <dynamic>{'base'};
+        final Map<String, dynamic> r = QS.decode(
+          {
+            'b': s,
+            'b[1]': l,
+            'a': l,
+            'a[$idx]': 'x',
+            'b[2]': 'end',
+            'a[${idx + 1}]': 'later',
+          },
+          const DecodeOptions(listLimit: 2000),
+        );
+        expectNoHelpers(r, Set<Object>.identity());
+        final List<dynamic> aOut = r['a'] as List<dynamic>;
+        final Set<dynamic> bOut = r['b'] as Set<dynamic>;
+        final List<dynamic> member = bOut.whereType<List<dynamic>>().single;
+        expect(aOut, equals(['old', 'x', 'later']), reason: 'idx=$idx');
+        expect(identical(member, aOut), isTrue, reason: 'idx=$idx');
+        expect(bOut.toList(), equals(['base', aOut, 'end']));
+        expect(l, equals(['old']));
+        expect(s, equals({'base'}));
+
+        // Simpler a-first variant without remerge also preserves alias identity
+        final List<dynamic> lSimple = <dynamic>['old'];
+        final Set<dynamic> sSimple = <dynamic>{'base'};
+        final Map<String, dynamic> rSimple = QS.decode(
+          {
+            'a': lSimple,
+            'a[$idx]': 'x',
+            'b': sSimple,
+            'b[1]': lSimple,
+            'a[${idx + 1}]': 'later',
+          },
+          const DecodeOptions(listLimit: 2000),
+        );
+        expectNoHelpers(rSimple, Set<Object>.identity());
+        final List<dynamic> aSimple = rSimple['a'] as List<dynamic>;
+        final List<dynamic> mSimple =
+            (rSimple['b'] as Set<dynamic>).whereType<List<dynamic>>().single;
+        expect(aSimple, equals(['old', 'x', 'later']));
+        expect(identical(mSimple, aSimple), isTrue);
+      }
+
+      // Self-referential cyclic member keeps identity and back-reference after Set remerge
+      for (final int idx in <int>[19, 1500]) {
+        final List<dynamic> cyc = <dynamic>['old'];
+        cyc.add(cyc);
+        final Set<dynamic> s = <dynamic>{'base'};
+        final Map<String, dynamic> r = QS.decode(
+          {
+            'b': s,
+            'b[1]': cyc,
+            'a': cyc,
+            'a[$idx]': 'x',
+            'b[2]': 'end',
+            'a[${idx + 1}]': 'later',
+          },
+          const DecodeOptions(listLimit: 2000),
+        );
+        expectNoHelpers(r, Set<Object>.identity());
+        final List<dynamic> aOut = r['a'] as List<dynamic>;
+        final List<dynamic> member =
+            (r['b'] as Set<dynamic>).whereType<List<dynamic>>().single;
+        expect(identical(member, aOut), isTrue, reason: 'idx=$idx');
+        expect(identical(aOut[1], aOut), isTrue, reason: 'idx=$idx');
+        expect(aOut[0], equals('old'));
+        expect(aOut[2], equals('x'));
+        expect(aOut[3], equals('later'));
+        expect(cyc.length, equals(2));
+        expect(s, equals({'base'}));
+      }
+
+      // Borrowed unmodifiable container returned by a custom decoder into a Set is not mutated
+      final List<dynamic> borrowed =
+          List<dynamic>.unmodifiable(<dynamic>['x', const Undefined(), 'y']);
+      final Set<dynamic> borrowedSet = <dynamic>{'base'};
+      final Map<String, dynamic> borrowedRes = QS.decode(
+        'b=S&b[1]=L',
+        DecodeOptions(
+          decoder: (final String? v,
+                  {final Encoding? charset, final DecodeKind? kind}) =>
+              v == 'S'
+                  ? borrowedSet
+                  : v == 'L'
+                      ? borrowed
+                      : v,
+        ),
+      );
+      expectNoHelpers(borrowedRes, Set<Object>.identity());
+      expect(
+          borrowedRes['b'],
+          equals(<dynamic>{
+            'base',
+            ['x', 'y']
+          }));
+      expect(borrowed.length, equals(3));
+
+      // Case 6 (Stage C3-R2 D3): merging a promoted SparseList into a Set keeps
+      // O(occupied) work for both `b[]` and `[b]` spellings while preserving order.
+      for (final String spelling in <String>['b[]', '[b]']) {
+        final List<dynamic> lFar = <dynamic>['old'];
+        final Set<dynamic> sFar = <dynamic>{'base'};
+        Utils.debugDecodeWork = 0;
+        final Map<String, dynamic> rFar = QS.decode(
+          {
+            'a': lFar,
+            'a[40000]': 'new',
+            'b': sFar,
+            spelling: lFar,
+          },
+          const DecodeOptions(listLimit: 50000),
+        );
+        final int work = Utils.debugDecodeWork;
+        expect((rFar['b'] as Set<dynamic>).toList(),
+            equals(['base', 'old', 'new']));
+        expect(rFar['a'], equals(['old', 'new']));
+        // In debug (VM) mode, assertions record work; must stay tiny, not ~40,006.
+        expect(work, lessThan(100), reason: 'spelling=$spelling work=$work');
       }
     });
   });

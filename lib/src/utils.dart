@@ -1173,7 +1173,7 @@ final class Utils {
                   : currentSource.toList(growable: false);
               if (!canReuseList) assert(_countWork(targetList.length));
               if (!canReuseList &&
-                  !copyTargetElements &&
+                  currentTarget is! Set &&
                   copiedContainers != null) {
                 // A copy made here is ours, so later merges can extend it in place.
                 copiedContainers.add(targetList);
@@ -1243,8 +1243,20 @@ final class Utils {
               continue;
             }
             if (currentTarget is Set) {
-              final Set<dynamic> merged = Set<dynamic>.of(currentTarget)
-                ..add(currentSource);
+              final Set<dynamic> merged = <dynamic>{
+                for (final dynamic el in currentTarget)
+                  _resolveReplacement(
+                    copiedContainers != null &&
+                            el is Object &&
+                            copiedContainers.contains(el)
+                        ? el
+                        : copyMemo != null
+                            ? copyInputValue(el, copyMemo, copiedContainers)
+                            : el,
+                    widenedReplacements,
+                  ),
+                currentSource,
+              };
               copiedContainers?.add(merged);
               stack.removeLast();
               frame.onResult(merged);
@@ -1964,7 +1976,11 @@ final class Utils {
           for (final int i in _definedIndices(targetList)) {
             final dynamic el = targetList[i];
             if (el is! Undefined) {
-              out.add(_compactForSet(el, copiedContainers));
+              out.add(
+                copiedContainers != null
+                    ? el
+                    : _compactForSet(el, copiedContainers),
+              );
             }
           }
           copiedContainers?.add(out);
@@ -2012,9 +2028,14 @@ final class Utils {
       dynamic item = frame.copySourceElements
           ? copyInputValue(rawItem, copyMemo!, copiedContainers)
           : rawItem;
-      // `compact` does not walk into a `Set`, so compact lists/maps on the way in.
+      // Direct `Utils.merge` callers (`copiedContainers == null`) do not run
+      // `Utils.compact` afterwards, so compact Set entries eagerly there; during
+      // `QS.decode` (`copiedContainers != null`), keep owned members live until
+      // the shared final `Utils.compact` pass.
       final bool intoSet = frame.targetIsSet;
-      if (intoSet) item = _compactForSet(item, copiedContainers);
+      if (intoSet && copiedContainers == null) {
+        item = _compactForSet(item, copiedContainers);
+      }
 
       if (idx < targetList.length && targetList[idx] is! Undefined) {
         final dynamic childTarget = targetList[idx];
@@ -2026,8 +2047,9 @@ final class Utils {
               options: frame.options,
               onResult: (final dynamic value) {
                 final List<dynamic> liveTarget = frame.targetList!;
-                liveTarget[idx] =
-                    intoSet ? _compactForSet(value, copiedContainers) : value;
+                liveTarget[idx] = intoSet && copiedContainers == null
+                    ? _compactForSet(value, copiedContainers)
+                    : value;
               },
             ),
           );
@@ -2038,11 +2060,14 @@ final class Utils {
       }
 
       // A wide gap (or repeated striding past `_maxPaddedGap`) in a list of our
-      // own is kept sparse instead of padded with holes. Input-copied lists retain
-      // their `origin` identity so aliases and cycles stay intact on compaction.
-      if (targetList is! SparseList &&
-          copiedContainers != null &&
-          copiedContainers.contains(targetList) &&
+      // own — or in a temporary positional Set buffer — is kept sparse instead
+      // of padded with holes. Input-copied lists retain their `origin` identity
+      // so aliases and cycles stay intact on compaction.
+      final bool canPromoteTarget = targetList is! SparseList &&
+          (frame.targetIsSet ||
+              (copiedContainers != null &&
+                  copiedContainers.contains(targetList)));
+      if (canPromoteTarget &&
           (idx - targetList.length > _maxPaddedGap ||
               (idx > targetList.length &&
                   targetList.length >= _maxPaddedGap))) {
@@ -2059,7 +2084,7 @@ final class Utils {
           rewireSparseList(oldList, sparse);
         }
         targetList = sparse;
-        copiedContainers.add(targetList);
+        if (!frame.targetIsSet) copiedContainers?.add(targetList);
         frame.targetList = targetList;
       }
       if (targetList is SparseList) {
@@ -2672,7 +2697,9 @@ final class Utils {
             if (isConflict(list)) markConflict(origin, _getConflictIndex(list));
             return origin;
           }
-          return _denseList(list);
+          final List<dynamic> created = _denseList(list);
+          copiedContainers?.add(created);
+          return created;
         }();
     if (hasReplacements) {
       for (final Object replacement in widenedReplacements.values) {
@@ -2793,7 +2820,7 @@ final class Utils {
         if (write < node.length) node.removeRange(write, node.length);
       } else if (node is Set) {
         // Only merged sets owned by this decode reach here; caller-owned sets
-        // are never traversed or mutated.
+        // and borrowed member graphs are never mutated in place.
         bool changed = false;
         final List<dynamic> rebuilt = <dynamic>[];
         for (final dynamic element in node) {
@@ -2808,12 +2835,20 @@ final class Utils {
             changed = true;
             continue;
           }
+          if (copiedContainers != null &&
+              (v is Map || v is List) &&
+              !copiedContainers.contains(v)) {
+            v = _compactForSet(v, copiedContainers);
+          }
           if (!identical(v, element)) {
             changed = true;
           }
           rebuilt.add(v);
           switch (v) {
-            case Map() || List() when visited.add(v):
+            case Map() || List()
+                when (copiedContainers == null ||
+                        copiedContainers.contains(v)) &&
+                    visited.add(v):
               stack.add(v);
             case Set()
                 when copiedContainers != null &&
