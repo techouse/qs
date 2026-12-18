@@ -1265,6 +1265,81 @@ void main() {
       );
     });
   });
+
+  group('copy-on-write compaction keeps the metadata of borrowed containers',
+      () {
+    test('a dirty borrowed conflict list is copied once, still conflict-marked',
+        () {
+      final List<dynamic> conflict = Utils.markConflict(
+        <dynamic>[const Undefined(), 'first', 'second'],
+        BigInt.one,
+      );
+      final Map<String, dynamic> res =
+          QS.decode('a=w&b=w', _returning(conflict));
+
+      final List<dynamic> a = res['a'] as List<dynamic>;
+      expect(a, equals(<dynamic>['first', 'second']));
+      expect(identical(a, conflict), isFalse);
+      // Both references to the one borrowed list share a single copy.
+      expect(res['b'], same(a));
+      expect(Utils.isConflict(a), isTrue);
+      // The caller's list and its marker are untouched.
+      expect(conflict.length, equals(3));
+      expect(conflict[0], isA<Undefined>());
+      expect(Utils.isConflict(conflict), isTrue);
+    });
+
+    test(
+        'a dirty borrowed overflow map loses the hole and only that generated index',
+        () {
+      final BigInt removedIndex = BigInt.parse('9007199254740992');
+      final BigInt retainedIndex = removedIndex + BigInt.one;
+      final String removedKey = removedIndex.toString();
+      final String retainedKey = retainedIndex.toString();
+      final Map<String, dynamic> overflow = Utils.markOverflowBigInt(
+        <String, dynamic>{
+          removedKey: const Undefined(),
+          retainedKey: 'retained',
+        },
+        retainedIndex,
+        generatedIndices: <BigInt>{removedIndex, retainedIndex},
+      );
+      final Map<String, dynamic> res =
+          QS.decode('a=w&b=w', _returning(overflow));
+
+      final Map<dynamic, dynamic> a = res['a'] as Map<dynamic, dynamic>;
+      expect(a, equals(<String, dynamic>{retainedKey: 'retained'}));
+      expect(identical(a, overflow), isFalse);
+      expect(res['b'], same(a));
+      expect(Utils.isOverflow(a), isTrue);
+      expect(Utils.getOverflowIndex(a), equals(retainedIndex));
+      expect(
+        Utils.getOverflowGeneratedIndices(a),
+        equals(<BigInt>{retainedIndex}),
+      );
+      // The caller's map keeps its hole and all of its provenance.
+      expect(overflow[removedKey], isA<Undefined>());
+      expect(
+        Utils.getOverflowGeneratedIndices(overflow),
+        equals(<BigInt>{removedIndex, retainedIndex}),
+      );
+    });
+
+    test('a clean borrowed overflow map is returned as the caller gave it', () {
+      final BigInt index = BigInt.parse('9007199254740992');
+      final Map<String, dynamic> overflow = Utils.markOverflowBigInt(
+        <String, dynamic>{index.toString(): 'kept'},
+        index,
+        generatedIndices: <BigInt>{index},
+      );
+      final Map<String, dynamic> res =
+          QS.decode('a=w&b=w', _returning(overflow));
+
+      expect(res['a'], same(overflow));
+      expect(res['b'], same(overflow));
+      expect(Utils.getOverflowGeneratedIndices(overflow), equals({index}));
+    });
+  });
 }
 
 class _Post6172Holder {
