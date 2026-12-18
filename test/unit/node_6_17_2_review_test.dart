@@ -1415,6 +1415,51 @@ void main() {
       expect(dirty[0], isA<Undefined>());
     });
   });
+
+  group('structured input shared between keys', () {
+    test('a list merged into itself appends its own elements, like Node', () {
+      final List<dynamic> shared = <dynamic>['x', 'y'];
+      final Map<String, dynamic> res =
+          QS.decode(<String, dynamic>{'a': shared, 'b': shared, '[a]': shared});
+
+      // Node qs 6.17.2: {"a":["x","y","x","y"],"b":["x","y","x","y"]}
+      expect(
+        res,
+        equals(<String, dynamic>{
+          'a': ['x', 'y', 'x', 'y'],
+          'b': ['x', 'y', 'x', 'y'],
+        }),
+      );
+      expect(res['b'], same(res['a']));
+      // Unlike Node, the caller's list is not appended to.
+      expect(shared, equals(<dynamic>['x', 'y']));
+    });
+
+    test(
+        'a scalar merged into a caller Set copies its members, keeping aliases',
+        () {
+      final List<dynamic> member = <dynamic>['m'];
+      final Set<dynamic> callerSet = <dynamic>{'base', member};
+      final Map<String, dynamic> res =
+          QS.decode(<String, dynamic>{'a': member, 'b': callerSet, '[b]': 'x'});
+
+      final Set<dynamic> b = res['b'] as Set<dynamic>;
+      expect(
+        b,
+        equals(<dynamic>{
+          'base',
+          ['m'],
+          'x',
+        }),
+      );
+      expect(identical(b, callerSet), isFalse);
+      // The member list is the same copy `a` decoded to, not the caller's.
+      expect(b.any((final dynamic e) => identical(e, res['a'])), isTrue);
+      expect(b.any((final dynamic e) => identical(e, member)), isFalse);
+      expect(callerSet, hasLength(2));
+      expect(callerSet.any((final dynamic e) => identical(e, member)), isTrue);
+    });
+  });
 }
 
 class _Post6172Holder {
