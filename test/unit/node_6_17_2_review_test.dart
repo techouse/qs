@@ -1245,6 +1245,24 @@ void main() {
       );
       expect(identical(fromDecoder['a'], holder), isTrue);
       expect(holderList.length, equals(3));
+
+      // 8. Object-input comma split (List<String>) stays outside owned List<dynamic>
+      //    so merging nested lists raises RangeError (listLimit), not TypeError.
+      expect(
+        () => QS.decode(
+          <String, dynamic>{
+            'a[]': false,
+            'a[0]': 'a,b',
+            'a[1][1]': <dynamic>[]
+          },
+          const DecodeOptions(
+            comma: true,
+            listLimit: 2,
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsRangeError,
+      );
     });
   });
 }

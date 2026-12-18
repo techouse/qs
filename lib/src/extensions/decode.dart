@@ -517,9 +517,14 @@ extension _$Decode on QS {
           );
     // A comma group split here (object input) is subject to `listLimit` like
     // one split while tokenizing a query string: past it, it becomes an object.
+    // Keep the unpromoted `List<String>` outside `copiedContainers` because
+    // `Utils.merge` expects owned lists to be `List<dynamic>`.
     if (!valuesParsed && !identical(leaf, resolvedVal) && leaf is List) {
-      leaf = _promoteCommaListIfNeeded(leaf, options);
-      if (leaf is Object) copiedContainers?.add(leaf);
+      final dynamic promoted = _promoteCommaListIfNeeded(leaf, options);
+      if (!identical(promoted, leaf) && promoted is Object) {
+        copiedContainers?.add(promoted);
+      }
+      leaf = promoted;
     }
 
     for (int i = chain.length - 1; i >= 0; --i) {
