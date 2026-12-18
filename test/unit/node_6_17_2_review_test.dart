@@ -1460,6 +1460,81 @@ void main() {
       expect(callerSet.any((final dynamic e) => identical(e, member)), isTrue);
     });
   });
+
+  group('a duplicate overflow value is appended after the highest index', () {
+    test('comma lists past listLimit, like Node', () {
+      const DecodeOptions options = DecodeOptions(comma: true, listLimit: 1);
+      // Node qs 6.17.2 (arrayLimit: 1):
+      // {"a":{"0":"1","1":"2","2":"3","3":"4","4":"5","5":"6"}}
+      final Map<String, dynamic> two = QS.decode('a=1,2,3&a=4,5,6', options);
+      expect(
+        two,
+        equals(<String, dynamic>{
+          'a': {'0': '1', '1': '2', '2': '3', '3': '4', '4': '5', '5': '6'},
+        }),
+      );
+      expect(Utils.getOverflowIndex(two['a']), equals(BigInt.from(5)));
+      // Node qs 6.17.2: ... "6":"7","7":"8","8":"9"}}
+      final Map<String, dynamic> three =
+          QS.decode('a=1,2,3&a=4,5,6&a=7,8,9', options);
+      expect(
+        three['a'],
+        equals(<String, dynamic>{
+          '0': '1',
+          '1': '2',
+          '2': '3',
+          '3': '4',
+          '4': '5',
+          '5': '6',
+          '6': '7',
+          '7': '8',
+          '8': '9',
+        }),
+      );
+    });
+
+    test('borrowed overflow maps keep their gaps and are not appended to', () {
+      final Map<String, dynamic> first =
+          Utils.markOverflow(<String, dynamic>{'0': 'a', '5': 'b'}, 5);
+      final Map<String, dynamic> second =
+          Utils.markOverflow(<String, dynamic>{'0': 'c', '2': 'd'}, 2);
+      final Map<String, dynamic> res = QS.decode(
+        'a=p&a=q&a=e',
+        DecodeOptions(
+          decoder: (final String? v,
+                  {final Encoding? charset, final DecodeKind? kind}) =>
+              kind != DecodeKind.value
+                  ? v
+                  : v == 'p'
+                      ? first
+                      : v == 'q'
+                          ? second
+                          : v,
+        ),
+      );
+
+      // Node qs 6.17.2 `utils.combine` of the same overflow objects, then 'e':
+      // {"0":"a","5":"b","6":"c","8":"d","9":"e"}
+      final Map<dynamic, dynamic> a = res['a'] as Map<dynamic, dynamic>;
+      expect(
+        a,
+        equals(<String, dynamic>{
+          '0': 'a',
+          '5': 'b',
+          '6': 'c',
+          '8': 'd',
+          '9': 'e',
+        }),
+      );
+      expect(Utils.getOverflowIndex(a), equals(BigInt.from(9)));
+      // Unlike Node's `combine`, the decoder's maps are left as given.
+      expect(identical(a, first), isFalse);
+      expect(first, equals(<String, dynamic>{'0': 'a', '5': 'b'}));
+      expect(Utils.getOverflowIndex(first), equals(BigInt.from(5)));
+      expect(second, equals(<String, dynamic>{'0': 'c', '2': 'd'}));
+      expect(Utils.getOverflowIndex(second), equals(BigInt.from(2)));
+    });
+  });
 }
 
 class _Post6172Holder {
