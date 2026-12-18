@@ -2663,13 +2663,55 @@ final class Utils {
     return root;
   }
 
-  /// Removes [Undefined] markers from maps/lists **in place**.
+  static void _invalidateCompactedGeneratedKey(
+    final Map<dynamic, dynamic> map,
+    final String key,
+    final Set<BigInt> genIndices,
+    final bool isPureIdentity,
+    final Set<String>? genKeyRefs,
+    final int maxDigits,
+  ) {
+    if (isPureIdentity) {
+      if (genKeyRefs != null && genKeyRefs.remove(key)) {
+        final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
+        if (idx != null) {
+          bool stillHasRef = false;
+          for (final String ref in genKeyRefs) {
+            if (_parseBoundedGeneratedIndex(ref, maxDigits) == idx) {
+              stillHasRef = true;
+              break;
+            }
+          }
+          if (!stillHasRef) {
+            genIndices.remove(idx);
+          }
+        }
+        if (genKeyRefs.isEmpty) {
+          _overflowGeneratedKeyRefs[map] = null;
+        }
+      }
+    } else {
+      final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
+      if (idx != null) {
+        genIndices.remove(idx);
+      }
+    }
+    if (genIndices.isEmpty) {
+      _overflowGeneratedIndices[map] = null;
+    }
+  }
+
+  /// Removes [Undefined] markers from maps/lists **in place** for owned
+  /// containers, and copies-on-write any borrowed (unowned) container whose
+  /// reachable graph needs compaction.
   ///
   /// - Traverses iteratively with an **identity-based** visited set to tolerate
   ///   cycles without recursion.
   /// - Preserves insertion order of `Map`/`List`.
-  /// - Safe for decode results (decode builds a fresh structure), but be careful
-  ///   when calling with shared objects because this mutates them.
+  /// - Leaves borrowed containers that need no compaction untouched by identity.
+  /// - Safe for decode results (decode tracks owned containers in
+  ///   [copiedContainers]); when [copiedContainers] is `null`, all visited
+  ///   containers are treated as owned and mutated in place.
   ///
   /// Returns the same `root` instance for chaining.
   static Map<String, dynamic> compact(
@@ -2683,6 +2725,9 @@ final class Utils {
 
     // Identity-based visited set: ensures each concrete object is processed once
     final HashSet visited = HashSet.identity()..add(root);
+    // Lazily allocated when a borrowed (unowned) container is encountered.
+    Map<Object, Object>? cowCopies;
+    Set<Object>? cleanBorrowed;
     // A list held in two places must stay one list once it is expanded;
     // input-copied lists update their original backing `List` in place.
     final Map<SparseList, List<dynamic>> expanded =
@@ -2701,6 +2746,178 @@ final class Utils {
           copiedContainers?.add(created);
           return created;
         }();
+
+    // Iteratively compacts a borrowed (unowned) Map/List subgraph using
+    // copy-on-write: clean borrowed nodes keep their exact identity, while any
+    // borrowed node on a path (including cycles and read-only parents) to an
+    // Undefined hole, SparseList, or replacement is copied into a fresh owned
+    // container with aliases, cycles, key-equality mode, and metadata intact.
+    Object compactBorrowed(final Object entry) {
+      final Set<Object> ownedSet = copiedContainers!;
+      final Map<Object, Object> copies =
+          cowCopies ??= Map<Object, Object>.identity();
+      final Set<Object> clean = cleanBorrowed ??= Set<Object>.identity();
+
+      final Object? existingCopy = copies[entry];
+      if (existingCopy != null) return existingCopy;
+      if (clean.contains(entry)) return entry;
+
+      final List<Object> discovered = <Object>[];
+      final Set<Object> seenLocal = Set<Object>.identity()..add(entry);
+      final Map<Object, List<Object>> borrowedParents =
+          Map<Object, List<Object>>.identity();
+      final Set<Object> dirty = Set<Object>.identity();
+      final List<Object> dirtyQueue = <Object>[];
+      final List<Object> ownedDescendants = <Object>[];
+      final List<Object> bfs = <Object>[entry];
+
+      void markDirty(final Object node) {
+        if (dirty.add(node)) {
+          dirtyQueue.add(node);
+        }
+      }
+
+      void inspectChild(final Object parent, final dynamic rawChild) {
+        dynamic v = rawChild;
+        if (hasReplacements) {
+          v = _resolveReplacement(v, widenedReplacements);
+        }
+        if (v is SparseList) {
+          v = dense(v);
+        }
+        if (v is Undefined || !identical(v, rawChild)) {
+          markDirty(parent);
+        }
+        if (v is Undefined) return;
+        if (v is Map || v is List) {
+          final Object childObj = v as Object;
+          if (ownedSet.contains(childObj)) {
+            ownedDescendants.add(childObj);
+          } else if (copies.containsKey(childObj)) {
+            markDirty(parent);
+          } else if (!clean.contains(childObj)) {
+            (borrowedParents[childObj] ??= <Object>[]).add(parent);
+            if (seenLocal.add(childObj)) {
+              bfs.add(childObj);
+            }
+          }
+        } else if (v is Set && ownedSet.contains(v)) {
+          ownedDescendants.add(v);
+        }
+      }
+
+      while (bfs.isNotEmpty) {
+        final Object cur = bfs.removeLast();
+        discovered.add(cur);
+        if (cur is Map) {
+          assert(_countWork(cur.length));
+          for (final dynamic value in cur.values) {
+            inspectChild(cur, value);
+          }
+        } else if (cur is List) {
+          assert(_countWork(cur.length));
+          for (int i = 0; i < cur.length; i++) {
+            inspectChild(cur, cur[i]);
+          }
+        }
+      }
+
+      while (dirtyQueue.isNotEmpty) {
+        final Object d = dirtyQueue.removeLast();
+        final List<Object>? parents = borrowedParents[d];
+        if (parents == null) continue;
+        for (final Object parent in parents) {
+          if (dirty.add(parent)) {
+            dirtyQueue.add(parent);
+          }
+        }
+      }
+
+      for (final Object u in dirty) {
+        final Object copy = _allocateShallowCopy(u);
+        copies[u] = copy;
+        ownedSet.add(copy);
+        visited.add(copy);
+      }
+
+      for (final Object u in dirty) {
+        final Object dst = copies[u]!;
+        if (u is Map && dst is Map) {
+          assert(_countWork(u.length));
+          _copyMapMetadata(u, dst);
+          final Set<BigInt>? genIndices = _overflowGeneratedIndices[dst];
+          final bool trackGenerated =
+              genIndices != null && genIndices.isNotEmpty;
+          final bool isPureIdentity = trackGenerated && _isPureIdentityMap(dst);
+          final Set<String>? genKeyRefs =
+              isPureIdentity ? _overflowGeneratedKeyRefs[dst] : null;
+          final int maxDigits =
+              trackGenerated ? _getOverflowIndex(dst).toString().length : 0;
+
+          for (final MapEntry<dynamic, dynamic> e in u.entries) {
+            dynamic value = e.value;
+            if (hasReplacements) {
+              value = _resolveReplacement(value, widenedReplacements);
+            }
+            if (value is SparseList) {
+              value = dense(value);
+            }
+            if (value is Undefined) {
+              if (trackGenerated && e.key is String) {
+                _invalidateCompactedGeneratedKey(
+                  dst,
+                  e.key as String,
+                  genIndices,
+                  isPureIdentity,
+                  genKeyRefs,
+                  maxDigits,
+                );
+              }
+              continue;
+            }
+            if (value is Object) {
+              final Object? cow = copies[value];
+              if (cow != null) value = cow;
+            }
+            dst[e.key] = value;
+          }
+        } else if (u is List && dst is List) {
+          assert(_countWork(u.length));
+          for (int i = 0; i < u.length; i++) {
+            dynamic value = u[i];
+            if (hasReplacements) {
+              value = _resolveReplacement(value, widenedReplacements);
+            }
+            if (value is SparseList) {
+              value = dense(value);
+            }
+            if (value is Undefined) continue;
+            if (value is Object) {
+              final Object? cow = copies[value];
+              if (cow != null) value = cow;
+            }
+            dst.add(value);
+          }
+          if (isConflict(u)) {
+            markConflict(dst, _getConflictIndex(u));
+          }
+        }
+      }
+
+      for (final Object u in discovered) {
+        if (!dirty.contains(u)) {
+          clean.add(u);
+        }
+      }
+      for (final Object ownedChild in ownedDescendants) {
+        if (visited.add(ownedChild)) {
+          stack.add(ownedChild);
+        }
+      }
+
+      return copies[entry] ?? entry;
+    }
+
     if (hasReplacements) {
       for (final Object replacement in widenedReplacements.values) {
         if (replacement is SparseList) {
@@ -2739,41 +2956,27 @@ final class Utils {
             value = dense(value);
             node[key] = value;
           }
+          if (copiedContainers != null &&
+              (value is Map || value is List) &&
+              !copiedContainers.contains(value)) {
+            final Object compacted = compactBorrowed(value as Object);
+            if (!identical(compacted, value)) {
+              node[key] = compacted;
+            }
+            continue;
+          }
           switch (value) {
             case Undefined():
               node.remove(key);
               if (trackGenerated && key is String) {
-                if (isPureIdentity) {
-                  if (genKeyRefs != null && genKeyRefs.remove(key)) {
-                    final BigInt? idx =
-                        _parseBoundedGeneratedIndex(key, maxDigits);
-                    if (idx != null) {
-                      bool stillHasRef = false;
-                      for (final String ref in genKeyRefs) {
-                        if (_parseBoundedGeneratedIndex(ref, maxDigits) ==
-                            idx) {
-                          stillHasRef = true;
-                          break;
-                        }
-                      }
-                      if (!stillHasRef) {
-                        genIndices.remove(idx);
-                      }
-                    }
-                    if (genKeyRefs.isEmpty) {
-                      _overflowGeneratedKeyRefs[node] = null;
-                    }
-                  }
-                } else {
-                  final BigInt? idx =
-                      _parseBoundedGeneratedIndex(key, maxDigits);
-                  if (idx != null) {
-                    genIndices.remove(idx);
-                  }
-                }
-                if (genIndices.isEmpty) {
-                  _overflowGeneratedIndices[node] = null;
-                }
+                _invalidateCompactedGeneratedKey(
+                  node,
+                  key,
+                  genIndices,
+                  isPureIdentity,
+                  genKeyRefs,
+                  maxDigits,
+                );
               }
             case Map() || List() when visited.add(value):
               stack.add(value);
@@ -2799,21 +3002,26 @@ final class Utils {
           if (v is SparseList) {
             v = dense(v);
           }
-          switch (v) {
-            case Undefined():
-              continue;
-            case Map() || List() when visited.add(v):
-              stack.add(v);
-            case Set()
-                when copiedContainers != null &&
-                    copiedContainers.contains(v) &&
-                    visited.add(v):
-              stack.add(v);
-            default:
-              break;
+          if (v is Undefined) {
+            continue;
           }
-          // Write only what moves or changes: a custom decoder's list may be
-          // read-only.
+          if (copiedContainers != null &&
+              (v is Map || v is List) &&
+              !copiedContainers.contains(v)) {
+            v = compactBorrowed(v as Object);
+          } else {
+            switch (v) {
+              case Map() || List() when visited.add(v):
+                stack.add(v);
+              case Set()
+                  when copiedContainers != null &&
+                      copiedContainers.contains(v) &&
+                      visited.add(v):
+                stack.add(v);
+              default:
+                break;
+            }
+          }
           if (write != i || !identical(v, element)) node[write] = v;
           write++;
         }
@@ -2838,7 +3046,7 @@ final class Utils {
           if (copiedContainers != null &&
               (v is Map || v is List) &&
               !copiedContainers.contains(v)) {
-            v = _compactForSet(v, copiedContainers);
+            v = compactBorrowed(v as Object);
           }
           if (!identical(v, element)) {
             changed = true;

@@ -1011,5 +1011,245 @@ void main() {
         expect(work, lessThan(100), reason: 'spelling=$spelling work=$work');
       }
     });
+
+    test(
+        'post-6.17.2: copy-on-write compaction of borrowed custom-decoder containers preserves identity, cycles, aliases, metadata, and read-only inputs',
+        () {
+      const List<String> queries = <String>[
+        'a=1',
+        'a[b]=1',
+        'a[b]=1&a[c]=2',
+        'a=1&b[c]=2',
+      ];
+
+      dynamic extract(final Map<String, dynamic> res, final String query) =>
+          query.startsWith('a[b]')
+              ? (res['a'] as Map<dynamic, dynamic>)['b']
+              : res['a'];
+
+      // 1. Mutable, unmodifiable, const, and fixed-length lists with Undefined()
+      for (final String query in queries) {
+        final List<dynamic> mutable = <dynamic>[const Undefined(), 'd', null];
+        final List<dynamic> unmod =
+            List<dynamic>.unmodifiable(<dynamic>[const Undefined(), 'd', null]);
+        const List<dynamic> constList = <dynamic>[Undefined(), 'd', null];
+        final List<dynamic> fixed = List<dynamic>.filled(3, const Undefined());
+        fixed[1] = 'd';
+        fixed[2] = null;
+
+        for (final List<dynamic> candidate in <List<dynamic>>[
+          mutable,
+          unmod,
+          constList,
+          fixed,
+        ]) {
+          final Map<String, dynamic> res = QS.decode(
+            query,
+            DecodeOptions(
+              decoder: (final String? v,
+                      {final Encoding? charset, final DecodeKind? kind}) =>
+                  kind == DecodeKind.value && v == '1' ? candidate : v,
+            ),
+          );
+          final dynamic out = extract(res, query);
+          expect(out, equals(<dynamic>['d', null]), reason: 'query=$query');
+          expect(identical(out, candidate), isFalse);
+          expect(candidate.length, equals(3));
+          expect(candidate[0], isA<Undefined>());
+          expect(candidate[1], equals('d'));
+          expect(candidate[2], isNull);
+        }
+
+        // 2. Mutable and unmodifiable maps with Undefined()
+        final Map<String, dynamic> mutMap = <String, dynamic>{
+          'drop': const Undefined(),
+          'keep': 'k',
+          'nil': null,
+        };
+        final Map<String, dynamic> unmodMap =
+            Map<String, dynamic>.unmodifiable(<String, dynamic>{
+          'drop': const Undefined(),
+          'keep': 'k',
+          'nil': null,
+        });
+        for (final Map<String, dynamic> candidate in <Map<String, dynamic>>[
+          mutMap,
+          unmodMap,
+        ]) {
+          final Map<String, dynamic> res = QS.decode(
+            query,
+            DecodeOptions(
+              decoder: (final String? v,
+                      {final Encoding? charset, final DecodeKind? kind}) =>
+                  kind == DecodeKind.value && v == '1' ? candidate : v,
+            ),
+          );
+          final dynamic out = extract(res, query);
+          expect(out, equals(<String, dynamic>{'keep': 'k', 'nil': null}),
+              reason: 'query=$query');
+          expect(identical(out, candidate), isFalse);
+          expect(candidate.containsKey('drop'), isTrue);
+          expect(candidate['drop'], isA<Undefined>());
+        }
+      }
+
+      // 3. Frozen parent with dirty child + unchanged sibling identity
+      final List<dynamic> unchanged = <dynamic>['stay'];
+      final List<dynamic> dirtyChild =
+          List<dynamic>.unmodifiable(<dynamic>[const Undefined(), 'y']);
+      final Map<String, dynamic> frozenParent =
+          Map<String, dynamic>.unmodifiable(<String, dynamic>{
+        'same': unchanged,
+        'dirty': dirtyChild,
+      });
+      final List<dynamic> frozenListParent =
+          List<dynamic>.unmodifiable(<dynamic>[unchanged, dirtyChild]);
+      final Map<String, dynamic> parentRes = QS.decode(
+        'a=1&b=2',
+        DecodeOptions(
+          decoder: (final String? v,
+                  {final Encoding? charset, final DecodeKind? kind}) =>
+              kind != DecodeKind.value
+                  ? v
+                  : v == '1'
+                      ? frozenParent
+                      : frozenListParent,
+        ),
+      );
+      final Map<dynamic, dynamic> outMap =
+          parentRes['a'] as Map<dynamic, dynamic>;
+      final List<dynamic> outList = parentRes['b'] as List<dynamic>;
+      expect(
+          outMap,
+          equals(<String, dynamic>{
+            'same': ['stay'],
+            'dirty': ['y']
+          }));
+      expect(
+          outList,
+          equals(<dynamic>[
+            ['stay'],
+            ['y']
+          ]));
+      expect(identical(outMap['same'], unchanged), isTrue);
+      expect(identical(outList[0], unchanged), isTrue);
+      expect(identical(outMap['dirty'], outList[1]), isTrue);
+      expect(dirtyChild.length, equals(2));
+
+      // 4. Shared dirty cycle & clean borrowed cycle identity
+      final List<dynamic> cycList = <dynamic>[const Undefined()];
+      final Map<String, dynamic> cycMap = <String, dynamic>{
+        'list': cycList,
+        'same': unchanged,
+      };
+      cycList.add(cycMap);
+
+      final List<dynamic> cleanCyc = <dynamic>[];
+      cleanCyc.add(cleanCyc);
+
+      final Map<String, dynamic> cycRes = QS.decode(
+        'a=1&b=1&c=2',
+        DecodeOptions(
+          decoder: (final String? v,
+                  {final Encoding? charset, final DecodeKind? kind}) =>
+              kind != DecodeKind.value
+                  ? v
+                  : v == '1'
+                      ? cycList
+                      : cleanCyc,
+        ),
+      );
+      final List<dynamic> outCycA = cycRes['a'] as List<dynamic>;
+      expect(identical(outCycA, cycRes['b']), isTrue);
+      expect(identical(outCycA, cycList), isFalse);
+      expect(outCycA.length, equals(1));
+      final Map<dynamic, dynamic> outCycMap =
+          outCycA[0] as Map<dynamic, dynamic>;
+      expect(identical(outCycMap, cycMap), isFalse);
+      expect(identical(outCycMap['list'], outCycA), isTrue);
+      expect(identical(outCycMap['same'], unchanged), isTrue);
+      expect(cycList.length, equals(2));
+      expect(cycList[0], isA<Undefined>());
+      expect(identical(cycMap['list'], cycList), isTrue);
+      expect(identical(cycRes['c'], cleanCyc), isTrue);
+
+      // 5. Shared dirty borrowed list across root, frozen wrapper, and merged Set
+      final List<dynamic> sharedDirty = <dynamic>[const Undefined(), 'shared'];
+      final Map<String, dynamic> frozenWrap = Map<String, dynamic>.unmodifiable(
+          <String, dynamic>{'ref': sharedDirty});
+      final Set<dynamic> baseSet = <dynamic>{'seed'};
+      final Map<String, dynamic> setAliasRes = QS.decode(
+        'a=1&b=2&s=S&s[1]=1&s[2]=2',
+        DecodeOptions(
+          decoder: (final String? v,
+              {final Encoding? charset, final DecodeKind? kind}) {
+            if (kind != DecodeKind.value) return v;
+            if (v == '1') return sharedDirty;
+            if (v == '2') return frozenWrap;
+            if (v == 'S') return baseSet;
+            return v;
+          },
+        ),
+      );
+      final List<dynamic> outShared = setAliasRes['a'] as List<dynamic>;
+      final Map<dynamic, dynamic> outWrap =
+          setAliasRes['b'] as Map<dynamic, dynamic>;
+      final Set<dynamic> outSet = setAliasRes['s'] as Set<dynamic>;
+      expect(outShared, equals(<dynamic>['shared']));
+      expect(identical(outWrap['ref'], outShared), isTrue);
+      expect(outSet.any((final dynamic e) => identical(e, outShared)), isTrue);
+      expect(outSet.any((final dynamic e) => identical(e, outWrap)), isTrue);
+      expect(sharedDirty.length, equals(2));
+      expect(sharedDirty[0], isA<Undefined>());
+
+      // 6. Borrowed overflow map with Undefined retains overflow metadata
+      final Map<String, dynamic> borrowedOverflow = Utils.markOverflow(
+        <String, dynamic>{'0': 'a', '1': const Undefined(), '2': 'c'},
+        2,
+      );
+      final Map<String, dynamic> ovRes = QS.decode(
+        'a=1',
+        DecodeOptions(
+          decoder: (final String? v,
+                  {final Encoding? charset, final DecodeKind? kind}) =>
+              kind == DecodeKind.value ? borrowedOverflow : v,
+        ),
+      );
+      final Map<dynamic, dynamic> outOv = ovRes['a'] as Map<dynamic, dynamic>;
+      expect(outOv, equals(<String, dynamic>{'0': 'a', '2': 'c'}));
+      expect(Utils.isOverflow(outOv), isTrue);
+      expect(Utils.getOverflowIndex(outOv), equals(BigInt.from(2)));
+      expect(borrowedOverflow.containsKey('1'), isTrue);
+
+      // 7. Non-plain Holder object (mutable and const) stays untouched
+      final List<dynamic> holderList = <dynamic>['x', const Undefined(), 'y'];
+      final _Post6172Holder holder = _Post6172Holder(holderList);
+      final Map<String, dynamic> fromMap = QS.decode({'a': holder});
+      expect(identical(fromMap['a'], holder), isTrue);
+      expect(identical(holder.list, holderList), isTrue);
+      expect(holderList.length, equals(3));
+      expect(holderList[1], isA<Undefined>());
+
+      const _Post6172Holder constHolder =
+          _Post6172Holder(<dynamic>['x', Undefined(), 'y']);
+      final Map<String, dynamic> fromConstMap = QS.decode({'a': constHolder});
+      expect(identical(fromConstMap['a'], constHolder), isTrue);
+
+      final Map<String, dynamic> fromDecoder = QS.decode(
+        'a=1',
+        DecodeOptions(
+          decoder: (final String? v,
+                  {final Encoding? charset, final DecodeKind? kind}) =>
+              kind == DecodeKind.value ? holder : v,
+        ),
+      );
+      expect(identical(fromDecoder['a'], holder), isTrue);
+      expect(holderList.length, equals(3));
+    });
   });
+}
+
+class _Post6172Holder {
+  const _Post6172Holder(this.list);
+  final List<dynamic> list;
 }

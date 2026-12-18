@@ -294,6 +294,7 @@ extension _$Decode on QS {
 
     // 5) Parse each `key=value` pair, honoring bracket-`]=` short-circuit for speed.
     final Map<String, dynamic> obj = {};
+    copiedContainers.add(obj);
 
     for (i = 0; i < parts.length; ++i) {
       if (i == skipIndex) continue;
@@ -349,15 +350,19 @@ extension _$Decode on QS {
                 ? existingValue.length
                 : 0;
 
+        final dynamic parsedListValue = _parseListValue(
+          part.substring(pos + 1),
+          options,
+          currentListLength,
+        );
         val = Utils.apply<dynamic>(
-          _parseListValue(
-            part.substring(pos + 1),
-            options,
-            currentListLength,
-          ),
+          parsedListValue,
           (final dynamic v) =>
               options.decodeValue(v as String?, charset: charset),
         );
+        if (parsedListValue is List && val is Object) {
+          copiedContainers.add(val);
+        }
       }
 
       // Optional HTML numeric entity interpretation (legacy Latin-1 queries).
@@ -373,6 +378,7 @@ extension _$Decode on QS {
                   ? item
                   : Utils.interpretNumericEntities(item.toString()),
           ];
+          copiedContainers.add(val as Object);
         } else {
           val = Utils.interpretNumericEntities(val.toString());
         }
@@ -381,9 +387,14 @@ extension _$Decode on QS {
       // Quirk: a key ending in `[]=` wraps list values and always combines duplicates.
       if (isEmptyBracketKey && val is Iterable) {
         val = [val];
+        copiedContainers.add(val as Object);
       }
 
-      val = _promoteCommaListIfNeeded(val, options);
+      final dynamic promoted = _promoteCommaListIfNeeded(val, options);
+      if (!identical(promoted, val) && promoted is Object) {
+        copiedContainers.add(promoted);
+      }
+      val = promoted;
 
       // Duplicate key policy: combine/first/last (default: combine).
       final bool existing = obj.containsKey(mapKey);
@@ -508,6 +519,7 @@ extension _$Decode on QS {
     // one split while tokenizing a query string: past it, it becomes an object.
     if (!valuesParsed && !identical(leaf, resolvedVal) && leaf is List) {
       leaf = _promoteCommaListIfNeeded(leaf, options);
+      if (leaf is Object) copiedContainers?.add(leaf);
     }
 
     for (int i = chain.length - 1; i >= 0; --i) {

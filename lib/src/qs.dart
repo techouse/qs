@@ -95,7 +95,8 @@ final class QS {
             : const StructuredKeyScan.empty();
 
     if (decodeFromString && !structuredKeyScan.hasAnyStructuredSyntax) {
-      return Utils.compact(tempObj!);
+      copiedContainers.add(tempObj!);
+      return Utils.compact(tempObj, null, copiedContainers);
     }
 
     Map<String, dynamic> obj = {};
