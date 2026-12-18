@@ -1340,6 +1340,81 @@ void main() {
       expect(Utils.getOverflowGeneratedIndices(overflow), equals({index}));
     });
   });
+
+  group('Set ownership bounds compaction', () {
+    test('a merged Set inside a list has its borrowed members compacted', () {
+      final List<dynamic> dirty = <dynamic>[const Undefined(), 'z'];
+      final Set<dynamic> callerSet = <dynamic>{'base', dirty};
+      final Map<String, dynamic> res =
+          QS.decode('a[0]=w&a[0][]=y', _returning(callerSet));
+
+      final List<dynamic> a = res['a'] as List<dynamic>;
+      expect(a, hasLength(1));
+      final Set<dynamic> merged = a.single as Set<dynamic>;
+      expect(
+        merged,
+        equals(<dynamic>{
+          'base',
+          ['z'],
+          'y',
+        }),
+      );
+      expect(identical(merged, callerSet), isFalse);
+      expect(merged.any((final dynamic e) => identical(e, dirty)), isFalse);
+      // Neither the caller's Set nor its member list is written to.
+      expect(callerSet, hasLength(2));
+      expect(callerSet.any((final dynamic e) => identical(e, dirty)), isTrue);
+      expect(dirty, hasLength(2));
+      expect(dirty[0], isA<Undefined>());
+    });
+
+    test('a merged Set inside a merged Set has its borrowed members compacted',
+        () {
+      final List<dynamic> dirty = <dynamic>[const Undefined(), 'z'];
+      final Set<dynamic> inner = <dynamic>{'i', dirty};
+      final Set<dynamic> outer = <dynamic>{'o', inner};
+      final Map<String, dynamic> res =
+          QS.decode('s=w&s[1][]=u', _returning(outer));
+
+      final Set<dynamic> s = res['s'] as Set<dynamic>;
+      expect(
+        s,
+        equals(<dynamic>{
+          'o',
+          <dynamic>{
+            'i',
+            ['z'],
+            'u',
+          },
+        }),
+      );
+      expect(identical(s, outer), isFalse);
+      expect(s.any((final dynamic e) => identical(e, inner)), isFalse);
+      expect(outer, hasLength(2));
+      expect(outer.any((final dynamic e) => identical(e, inner)), isTrue);
+      expect(inner, hasLength(2));
+      expect(inner.any((final dynamic e) => identical(e, dirty)), isTrue);
+      expect(dirty, hasLength(2));
+      expect(dirty[0], isA<Undefined>());
+    });
+
+    test('a standalone caller Set inside a list is left as given', () {
+      final List<dynamic> dirty = <dynamic>[const Undefined(), 'z'];
+      final Set<dynamic> standalone = <dynamic>{'base', dirty};
+      final Map<String, dynamic> res =
+          QS.decode('a[]=w&a[]=x', _returning(standalone));
+
+      final List<dynamic> a = res['a'] as List<dynamic>;
+      expect(a, hasLength(2));
+      // An unmerged Set is outside Map/List compaction: same Set, same members.
+      expect(a[0], same(standalone));
+      expect(a[1], equals('x'));
+      expect(standalone, hasLength(2));
+      expect(standalone.any((final dynamic e) => identical(e, dirty)), isTrue);
+      expect(dirty, hasLength(2));
+      expect(dirty[0], isA<Undefined>());
+    });
+  });
 }
 
 class _Post6172Holder {
