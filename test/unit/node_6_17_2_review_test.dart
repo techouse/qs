@@ -4,6 +4,7 @@ import 'dart:collection' show ListBase;
 import 'dart:convert' show Encoding, jsonDecode;
 
 import 'package:qs_dart/qs_dart.dart';
+import 'package:qs_dart/src/models/sparse_list.dart';
 import 'package:qs_dart/src/models/undefined.dart';
 import 'package:qs_dart/src/utils.dart';
 import 'package:test/test.dart';
@@ -1533,6 +1534,159 @@ void main() {
       expect(Utils.getOverflowIndex(first), equals(BigInt.from(5)));
       expect(second, equals(<String, dynamic>{'0': 'c', '2': 'd'}));
       expect(Utils.getOverflowIndex(second), equals(BigInt.from(2)));
+    });
+  });
+
+  // `Utils.merge` called directly (no decode-owned containers) compacts what it
+  // stores in a Set at once, since no later `Utils.compact` pass reaches it.
+  // Node qs has no Set merge (a JS Set is an opaque value: Node 6.17.2's
+  // `utils.merge(new Set(['base']), [x])` is `[Set, [x]]`), so these are
+  // port-specific; Node's `utils.compact` drops `undefined` array holes the
+  // same way, e.g. `utils.compact({a: [undefined, 'v']})` is `{a: ['v']}`.
+  // Every caller container here is read-only: one that needs cleanup is copied.
+  group('a direct merge into a Set compacts the members it stores', () {
+    test('a member list with holes is stored without them', () {
+      final List<dynamic> holes =
+          List<dynamic>.unmodifiable(<dynamic>[const Undefined(), 'v']);
+      final Set<dynamic> target = <dynamic>{'base'};
+
+      final dynamic res = Utils.merge(target, <dynamic>[holes]);
+
+      expect(
+        res,
+        equals(<dynamic>{
+          'base',
+          ['v'],
+        }),
+      );
+      expect((res as Set<dynamic>).any((e) => identical(e, holes)), isFalse);
+      expect(target, equals(<dynamic>{'base'}));
+      expect(holes, hasLength(2));
+      expect(holes[0], isA<Undefined>());
+    });
+
+    test('a list with holes nested in a member list is compacted too', () {
+      final List<dynamic> inner =
+          List<dynamic>.unmodifiable(<dynamic>[const Undefined(), 'v']);
+      final List<dynamic> outer =
+          List<dynamic>.unmodifiable(<dynamic>[const Undefined(), inner, 'w']);
+
+      final Set<dynamic> res =
+          Utils.merge(<dynamic>{'base'}, <dynamic>[outer]) as Set<dynamic>;
+
+      expect(
+        res,
+        equals(<dynamic>{
+          'base',
+          [
+            ['v'],
+            'w',
+          ],
+        }),
+      );
+      expect(outer, hasLength(3));
+      expect(outer[1], same(inner));
+      expect(inner, hasLength(2));
+    });
+
+    test('a member map drops undefined values and compacts nested lists', () {
+      final List<dynamic> inner =
+          List<dynamic>.unmodifiable(<dynamic>[const Undefined(), 'v']);
+      final Map<String, dynamic> member = Map<String, dynamic>.unmodifiable(
+        <String, dynamic>{'gone': const Undefined(), 'inner': inner, 'keep': 1},
+      );
+
+      final Set<dynamic> res =
+          Utils.merge(<dynamic>{'base'}, <dynamic>[member]) as Set<dynamic>;
+
+      expect(
+        res,
+        equals(<dynamic>{
+          'base',
+          {
+            'inner': ['v'],
+            'keep': 1,
+          },
+        }),
+      );
+      expect(member, hasLength(3));
+      expect(member['gone'], isA<Undefined>());
+      expect(member['inner'], same(inner));
+      expect(inner, hasLength(2));
+    });
+
+    test('a SparseList member is stored as its defined values', () {
+      final SparseList sparse = SparseList(5)
+        ..[1] = 'x'
+        ..[4] = 'y';
+      Utils.markConflict(sparse, BigInt.from(4));
+
+      final Set<dynamic> res =
+          Utils.merge(<dynamic>{'base'}, <dynamic>[sparse]) as Set<dynamic>;
+
+      final List<dynamic> stored = res.whereType<List<dynamic>>().single;
+      expect(stored, isNot(isA<SparseList>()));
+      expect(stored, equals(<dynamic>['x', 'y']));
+      // The conflict marker goes with it, so later conflicts append to it.
+      expect(Utils.isConflict(stored), isTrue);
+      expect(sparse, hasLength(5));
+    });
+
+    test('a conflict list with holes keeps its marker on the copy', () {
+      final List<dynamic> conflict = Utils.markConflict(
+        <dynamic>[const Undefined(), 'c'],
+        BigInt.one,
+      );
+
+      final Set<dynamic> res =
+          Utils.merge(<dynamic>{'base'}, <dynamic>[conflict]) as Set<dynamic>;
+
+      final List<dynamic> stored = res.whereType<List<dynamic>>().single;
+      expect(stored, equals(<dynamic>['c']));
+      expect(Utils.isConflict(stored), isTrue);
+      expect(identical(stored, conflict), isFalse);
+      expect(conflict, hasLength(2));
+    });
+
+    test('a list held twice in a member stays one list', () {
+      final List<dynamic> shared =
+          List<dynamic>.unmodifiable(<dynamic>[const Undefined(), 's']);
+      final List<dynamic> holder = List<dynamic>.unmodifiable(
+        <dynamic>[const Undefined(), shared, shared],
+      );
+
+      final Set<dynamic> res =
+          Utils.merge(<dynamic>{'base'}, <dynamic>[holder]) as Set<dynamic>;
+
+      final List<dynamic> stored = res.whereType<List<dynamic>>().single;
+      expect(
+        stored,
+        equals(<dynamic>[
+          ['s'],
+          ['s'],
+        ]),
+      );
+      expect(stored[0], same(stored[1]));
+      expect(identical(stored[0], shared), isFalse);
+    });
+
+    test("the target Set's own members are compacted as well", () {
+      final List<dynamic> holes =
+          List<dynamic>.unmodifiable(<dynamic>[const Undefined(), 'x']);
+      final Set<dynamic> target = Set<dynamic>.unmodifiable(<dynamic>{holes});
+
+      final dynamic res = Utils.merge(target, <dynamic>['y']);
+
+      expect(
+        res,
+        equals(<dynamic>{
+          ['x'],
+          'y',
+        }),
+      );
+      expect(target, hasLength(1));
+      expect(target.single, same(holes));
+      expect(holes, hasLength(2));
     });
   });
 }
