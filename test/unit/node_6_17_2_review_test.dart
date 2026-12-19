@@ -1,6 +1,6 @@
 // Regression tests for the independent review of the Node qs 6.17.2 sync.
 // Expected values that Node can express were recorded from npm qs@6.17.2.
-import 'dart:collection' show ListBase;
+import 'dart:collection' show ListBase, SplayTreeMap;
 import 'dart:convert' show Encoding, jsonDecode;
 
 import 'package:qs_dart/qs_dart.dart';
@@ -1740,6 +1740,128 @@ void main() {
       expect(source, hasLength(2));
       expect(source['q'], same(ident));
       expect(ident, hasLength(isJs ? 1 : 2));
+    });
+  });
+
+  group('named overflow maps', () {
+    const DecodeOptions limit2 = DecodeOptions(listLimit: 2);
+
+    test('an index past listLimit raises the maximum, like Node', () {
+      // `a[x]` makes the overflow map a named one; `a[9]` (an overflow map of
+      // its own) merges into it as an object and raises its maximum, so `a=v`
+      // is appended after 9.
+      final Map<String, dynamic> res =
+          QS.decode('a[]=1&a[]=2&a[]=3&a[x]=n&a[9]=z&a=v', limit2);
+
+      // Node qs 6.17.2 (arrayLimit: 2):
+      // {"a":{"0":"1","1":"2","2":"3","9":"z","10":"v","x":"n"}}
+      expect(
+        res,
+        equals(<String, dynamic>{
+          'a': {
+            '0': '1',
+            '1': '2',
+            '2': '3',
+            '9': 'z',
+            '10': 'v',
+            'x': 'n',
+          },
+        }),
+      );
+      expect(Utils.getOverflowIndex(res['a']), equals(BigInt.from(10)));
+    });
+
+    test('a copy made for an identity source is still named, like Node', () {
+      // The (empty) identity map makes the merge copy the named overflow map
+      // into an identity map. The copy stays named, so the list from `a[0]`
+      // merges into it as an object (a conflict at 0) instead of being appended
+      // after 2. An empty source adds no key that would mark the copy named
+      // again, so only the copy step keeps the flag.
+      final Map<String, dynamic> ident = Map<String, dynamic>.identity();
+      final Map<String, dynamic> res = QS.decode(
+        <String, dynamic>{
+          'a[]': <dynamic>['1', '2', '3'],
+          'a[x]': 'n',
+          '[a]': ident,
+          'a[0]': 'q',
+        },
+        limit2,
+      );
+
+      // Node qs 6.17.2 (arrayLimit: 2, a plain object {} for `ident`):
+      // {"a":{"0":["1","q"],"1":"2","2":"3","x":"n"}}
+      expect(
+        res,
+        equals(<String, dynamic>{
+          'a': {
+            '0': ['1', 'q'],
+            '1': '2',
+            '2': '3',
+            'x': 'n',
+          },
+        }),
+      );
+      expect(ident, isEmpty);
+    });
+  });
+
+  group('overflow maps merged as arrays into an identity copy', () {
+    test('a taken index is appended after the highest one', () {
+      // Structured input keeps the overflow marker of `source` (Node's
+      // `qs.parse` drops it from object input, so the reference is Node's
+      // `utils.merge` of the same two overflow objects).
+      final Map<String, dynamic> source = Utils.markOverflow(
+        Map<String, dynamic>.identity()
+          ..['0'] = 'p'
+          ..['1'] = 'r',
+        1,
+      );
+      final Map<String, dynamic> res = QS.decode(
+        <String, dynamic>{
+          'a[]': <dynamic>['1', '2', '3'],
+          '[a]': source,
+        },
+        const DecodeOptions(listLimit: 2),
+      );
+
+      // Node qs 6.17.2: utils.merge(utils.combine([], ['1', '2', '3'], 2),
+      // utils.markOverflow({0: 'p', 1: 'r'}, 1)) is
+      // {"0":"1","1":"2","2":"3","3":"p","4":"r"}
+      final Map<dynamic, dynamic> a = res['a'] as Map<dynamic, dynamic>;
+      expect(
+        a,
+        equals(<String, dynamic>{
+          '0': '1',
+          '1': '2',
+          '2': '3',
+          '3': 'p',
+          '4': 'r',
+        }),
+      );
+      expect(Utils.getOverflowIndex(a), equals(BigInt.from(4)));
+      expect(source, equals(<String, dynamic>{'0': 'p', '1': 'r'}));
+      expect(Utils.getOverflowIndex(source), equals(BigInt.one));
+    });
+  });
+
+  group('combining two overflow maps into a sorted map', () {
+    test('keeps the gaps and appends after the highest index, like Node', () {
+      final SplayTreeMap<String, dynamic> target = Utils.markOverflow(
+        SplayTreeMap<String, dynamic>()..['0'] = 'a',
+        0,
+      );
+      final Map<String, dynamic> source =
+          Utils.markOverflow(<String, dynamic>{'0': 'p', '2': 'q'}, 2);
+
+      final dynamic res = Utils.combine(target, source);
+
+      // Node qs 6.17.2: utils.combine(utils.markOverflow({0: 'a'}, 0),
+      // utils.markOverflow({0: 'p', 2: 'q'}, 2)) returns the first object as
+      // {"0":"a","1":"p","3":"q"}
+      expect(res, same(target));
+      expect(res, equals(<String, dynamic>{'0': 'a', '1': 'p', '3': 'q'}));
+      expect(Utils.getOverflowIndex(target), equals(BigInt.from(3)));
+      expect(source, equals(<String, dynamic>{'0': 'p', '2': 'q'}));
     });
   });
 }
