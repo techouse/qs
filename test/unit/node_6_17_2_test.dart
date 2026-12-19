@@ -911,6 +911,114 @@ void main() {
     }
   });
 
+  // Upstream 33059e1 (after 6.17.2): a key sent both plain and with `[]`.
+  // Expected values are Node qs 6.17.2's. Cases needing options added after
+  // 6.17.2, Symbol keys or JavaScript prototype keys are not ported.
+  group('decode: plain and [] spellings of one key (upstream 33059e1)', () {
+    test('the spellings combine in order, as in Node', () {
+      expect(QS.decode('a[]=x&a[]=z&a=y'), {
+        'a': ['x', 'z', 'y'],
+      });
+      expect(
+        QS.decode('a[]=x&a=y', const DecodeOptions(depth: 0)),
+        {'a[]': 'x', 'a': 'y'},
+      );
+      expect(
+        QS.decode('a[]&a=x', const DecodeOptions(allowEmptyLists: true)),
+        {
+          'a': ['x'],
+        },
+      );
+      expect(QS.decode('a[0]=x&a[0][]=y'), {
+        'a': [
+          'x',
+          ['y'],
+        ],
+      });
+      expect(QS.decode('a[]=x&a[][]=y'), {
+        'a': ['x', 'y'],
+      });
+      expect(QS.decode('a[][b]=x&a[][b][]=y'), {
+        'a': [
+          {
+            'b': ['x', 'y'],
+          },
+        ],
+      });
+      expect(QS.decode('a[]x=v0&a[1]=v1&a[]x[]=v2'), {
+        'a': ['v0', 'v1', 'v2'],
+      });
+    });
+
+    test('a named sibling turns the list into a map', () {
+      expect(QS.decode('a[]=x&a=y&a[b]=z'), {
+        'a': {'0': 'x', '1': 'y', 'b': 'z'},
+      });
+      expect(
+        QS.decode('a[]=x&a=y&a.b=z', const DecodeOptions(allowDots: true)),
+        {
+          'a': {'0': 'x', '1': 'y', 'b': 'z'},
+        },
+      );
+    });
+
+    test('a comma group past the limit, a duplicate and a [] value', () {
+      expect(
+        QS.decode(
+          'a=x,y&a=z&a[]=w',
+          const DecodeOptions(comma: true, listLimit: 1),
+        ),
+        {
+          'a': {'0': 'x', '1': 'y', '2': 'z', '3': 'w'},
+        },
+      );
+    });
+
+    test('a key the decoder renames joins the other spellings', () {
+      expect(
+        QS.decode(
+          'a[]=1&b=2&b[]=3',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) {
+              final dynamic decoded = Utils.decode(value, charset: charset);
+              return kind == DecodeKind.key && decoded == 'a[]' ? 'b' : decoded;
+            },
+          ),
+        ),
+        {
+          'b': ['1', '2', '3'],
+        },
+      );
+    });
+
+    test('strictDepth still throws for another key', () {
+      expect(
+        () => QS.decode(
+          'a[]=x&a=y&b[c][d]=1',
+          const DecodeOptions(depth: 1, strictDepth: true),
+        ),
+        throwsA(isA<RangeError>()),
+      );
+    });
+
+    test('a list the decoder returns twice is not mutated', () {
+      final List<String> shared = ['s'];
+      expect(
+        QS.decode(
+          'a=S&a[]=x&a=S',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) =>
+                kind == DecodeKind.value && value == 'S' ? shared : value,
+          ),
+        ),
+        {
+          'a': ['s', 's', 'x'],
+        },
+      );
+      expect(shared, ['s']);
+    });
+  });
+
   group('decode: object input', () {
     test('comma-split value past listLimit becomes an index object', () {
       expect(
