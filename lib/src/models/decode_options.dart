@@ -180,6 +180,8 @@ final class DecodeOptions with Equatable {
   final bool ignoreQueryPrefix;
 
   /// Interpret HTML numeric entities like `&#...;` in tokens before decoding.
+  /// Applies only when the effective [charset] is ISO-8859-1 (`latin1`, set
+  /// directly or detected through [charsetSentinel]); UTF-8 leaves them as is.
   final bool interpretNumericEntities;
 
   /// Disable list parsing entirely when `false` (treat bracket indices as

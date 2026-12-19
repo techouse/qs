@@ -217,7 +217,7 @@ when `comma: true` is enabled. With [DecodeOptions.throwOnLimitExceeded] enabled
 [DecodeOptions.listLimit] applies to each list or comma group built by the parser. Their total
 can reach `parameterLimit * listLimit`. For untrusted input, bound the raw input size as well.
 
-**Bracket & parser-differential security note:** `qs` splits each token on the first `]=` before falling back to `=` (for example, `a=b[c]=d` decodes as `{'a=b': {'c': 'd'}}` and `role=guest%5D=admin` decodes as `{'role=guest]': 'admin'}`). When `qs_dart` sits behind a proxy, WAF, or gateway that parses query strings with standard flat `URLSearchParams` rules, validate authorization decisions against the exact structure produced by the downstream parser rather than assuming two parsers split brackets identically.
+**Bracket & parser-differential security note:** `qs` ends a key at the first `]=` instead of the first `=` when a bracket (literal or percent-encoded) opens before the first `=`, or when the pair contains a literal `]=` (for example, `a[>=]=23` decodes as `{'a': {'>=': '23'}}` and `a=b[c]=d` decodes as `{'a=b': {'c': 'd'}}`, while `role=guest%5D=admin` decodes as `{'role': 'guest]=admin'}`). When `qs_dart` sits behind a proxy, WAF, or gateway that parses query strings with standard flat `URLSearchParams` rules, validate authorization decisions against the exact structure produced by the downstream parser rather than assuming two parsers split brackets identically.
 
 To bypass the leading question mark, use [DecodeOptions.ignoreQueryPrefix]:
 
@@ -601,7 +601,7 @@ Note the difference between repeated keys and empty-bracket keys when `comma: tr
 
 (_[decode] cannot convert nested [Map]s, such as `'a={b:1},{c:d}'`_)
 
-When [DecodeOptions.interpretNumericEntities] is enabled, a numeric entity above `U+10FFFF` or a lone surrogate-half entity decodes to `U+FFFD`; a high half directly followed by a low half still combines into one code point.
+Numeric entities are only interpreted when the effective charset is ISO-8859-1 (`charset: latin1`, or a `utf8=%26%2310003%3B` sentinel detected with [DecodeOptions.charsetSentinel]); with UTF-8 they stay literal. When [DecodeOptions.interpretNumericEntities] is enabled, a numeric entity above `U+10FFFF` or a lone surrogate-half entity decodes to `U+FFFD`; a high half directly followed by a low half still combines into one code point.
 
 ### Decoding primitive/scalar values (`num`, `bool`, `null`, etc.)
 
