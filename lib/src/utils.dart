@@ -800,7 +800,9 @@ final class Utils {
   /// and list semantics used by `qs`.
   ///
   /// Rules of thumb:
-  /// - If `source == null`, returns `target` unchanged.
+  /// - If `source` is [Undefined] (no value), returns `target` unchanged.
+  ///   `null` is a value and is merged like any other (`merge('x', null)` is
+  ///   `['x', null]`), as in Node `qs` 6.17.2.
   /// - When **both** sides are maps, keys are stringified and values are merged
   ///   recursively.
   /// - When `target` is an **Iterable** and `source` is **not** a map:
