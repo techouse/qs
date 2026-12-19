@@ -1,7 +1,8 @@
 // Regression tests for the independent review of the Node qs 6.17.2 sync.
 // Expected values that Node can express were recorded from npm qs@6.17.2.
 import 'dart:collection' show ListBase, SplayTreeMap;
-import 'dart:convert' show Encoding, jsonDecode;
+import 'dart:convert' show Encoding, jsonDecode, utf8;
+import 'dart:typed_data' show ByteBuffer, Uint8List;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:qs_dart/src/models/sparse_list.dart';
@@ -1862,6 +1863,109 @@ void main() {
       expect(res, equals(<String, dynamic>{'0': 'a', '1': 'p', '3': 'q'}));
       expect(Utils.getOverflowIndex(target), equals(BigInt.from(3)));
       expect(source, equals(<String, dynamic>{'0': 'p', '2': 'q'}));
+    });
+  });
+
+  group('merge paths reached through decoder values', () {
+    test(
+        'strictMerge: false adds a key to a copy of a nested decoder map, '
+        'like Node', () {
+      final Map<String, dynamic> nested = <String, dynamic>{'x': 'y'};
+      final Map<String, dynamic> value = <String, dynamic>{'b': nested};
+      final Map<String, dynamic> res = QS.decode(
+        'a=w&a[b]=k',
+        _returning(value).copyWith(strictMerge: false),
+      );
+
+      // Node qs 6.17.2: {"a":{"b":{"x":"y","k":true}}}
+      expect(
+        res,
+        equals(<String, dynamic>{
+          'a': {
+            'b': {'x': 'y', 'k': true},
+          },
+        }),
+      );
+      // Node writes `k` into the decoder's object; here it stays as it was.
+      expect(value, hasLength(1));
+      expect(value['b'], same(nested));
+      expect(nested, equals(<String, dynamic>{'x': 'y'}));
+    });
+  });
+
+  group('the source of a merge is absent', () {
+    test('merging nothing returns the target as it is, like Node', () {
+      // Node qs 6.17.2: `utils.merge(t, undefined) === t`, also for arrays,
+      // strings and null.
+      final Map<String, dynamic> map = <String, dynamic>{'a': 'b'};
+      final List<dynamic> list = <dynamic>['x'];
+      expect(Utils.merge(map, const Undefined()), same(map));
+      expect(Utils.merge(list, const Undefined()), same(list));
+      expect(Utils.merge('s', const Undefined()), equals('s'));
+      expect(Utils.merge(null, const Undefined()), isNull);
+      expect(map, equals(<String, dynamic>{'a': 'b'}));
+      expect(list, equals(<dynamic>['x']));
+    });
+  });
+
+  group('allowDots splits before a lowercase encoded dot', () {
+    test('a top-level dot followed by %2e starts a segment, like Node', () {
+      // `%252e` decodes to the text `%2e`.
+      // Node qs 6.17.2 qs.parse('a.%252ex=1', {allowDots: true}):
+      // {"a":{"%2ex":"1"}}
+      expect(
+        QS.decode('a.%252ex=1', const DecodeOptions(allowDots: true)),
+        equals(<String, dynamic>{
+          'a': {'%2ex': '1'},
+        }),
+      );
+      // ... and with decodeDotInKeys: true: {"a":{".x":"1"}}
+      expect(
+        QS.decode(
+          'a.%252ex=1',
+          const DecodeOptions(allowDots: true, decodeDotInKeys: true),
+        ),
+        equals(<String, dynamic>{
+          'a': {'.x': '1'},
+        }),
+      );
+    });
+  });
+
+  group('ByteBuffer values in comma lists', () {
+    final ByteBuffer hi = Uint8List.fromList(utf8.encode('hi')).buffer;
+
+    test('are written as their text, like a Node Buffer', () {
+      // Node qs 6.17.2, with Buffer.from('hi'):
+      // qs.stringify({a: [buf, 'x']}, {arrayFormat: 'comma', encode: false})
+      // is 'a=hi,x'.
+      expect(
+        QS.encode(
+          <String, dynamic>{
+            'a': <dynamic>[hi, 'x'],
+          },
+          const EncodeOptions(listFormat: ListFormat.comma, encode: false),
+        ),
+        equals('a=hi,x'),
+      );
+    });
+
+    test('in a nested list are joined like the other elements, like Node', () {
+      // Node qs 6.17.2:
+      // qs.stringify({a: [[buf, 'y'], 'x']}, {arrayFormat: 'comma'})
+      // is 'a=hi%2Cy,x'.
+      expect(
+        QS.encode(
+          <String, dynamic>{
+            'a': <dynamic>[
+              <dynamic>[hi, 'y'],
+              'x',
+            ],
+          },
+          const EncodeOptions(listFormat: ListFormat.comma),
+        ),
+        equals('a=hi%2Cy,x'),
+      );
     });
   });
 }
