@@ -1541,7 +1541,7 @@ void main() {
   // `Utils.merge` called directly (no decode-owned containers) compacts what it
   // stores in a Set at once, since no later `Utils.compact` pass reaches it.
   // Node qs has no Set merge (a JS Set is an opaque value: Node 6.17.2's
-  // `utils.merge(new Set(['base']), [x])` is `[Set, [x]]`), so these are
+  // `utils.merge(new Set(['base']), [x])` is `[Set, x]`), so these are
   // port-specific; Node's `utils.compact` drops `undefined` array holes the
   // same way, e.g. `utils.compact({a: [undefined, 'v']})` is `{a: ['v']}`.
   // Every caller container here is read-only: one that needs cleanup is copied.
