@@ -16,6 +16,7 @@ final class EncodeFrame {
     required this.sideChannel,
     required this.path,
     required this.config,
+    this.valueEncoded = false,
   });
 
   /// Current value being encoded at this stack level.
@@ -32,6 +33,10 @@ final class EncodeFrame {
 
   /// Shared immutable options for this frame and its siblings.
   final EncodeConfig config;
+
+  /// `true` when [object] is already-encoded text (a comma-joined list), so the
+  /// encoder must only be applied to the key.
+  final bool valueEncoded;
 
   /// Current traversal phase for this frame.
   EncodePhase phase = EncodePhase.start;
