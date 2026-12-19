@@ -1689,6 +1689,59 @@ void main() {
       expect(holes, hasLength(2));
     });
   });
+
+  group('a source map widened while it is merged', () {
+    test('widens the map it is merged into, and the input is left as given',
+        () {
+      // On the VM an identity map keeps equal-text String keys apart; dart2js
+      // compares JS strings by value (README: dart2js JS-string identity).
+      const bool isJs = identical(0, 0.0);
+      String fresh(final String s) => String.fromCharCodes(s.codeUnits);
+
+      final Map<String, dynamic> ident = Map<String, dynamic>.identity()
+        ..[fresh('k')] = 'x'
+        ..[fresh('k')] = 'y';
+      final Map<String, dynamic> source = <String, dynamic>{
+        'q': ident,
+        'r': 'z',
+      };
+      final Map<String, dynamic> holder = <String, dynamic>{'q': source};
+      final Map<String, dynamic> root = <String, dynamic>{'p': holder};
+
+      // `source` merges into `holder`. Its key `q` merges `ident` into
+      // `holder['q']`, which is `source` itself, so `source` becomes an
+      // identity map halfway through; `holder` then takes the rest of its keys
+      // from an identity map and has to become one as well.
+      final Map<String, dynamic> res =
+          QS.decode(<String, dynamic>{'a': root, 'a[p]': source});
+
+      // Node qs 6.17.2, with a plain object {k: 'y'} for `ident`:
+      // {"a":{"p":{"q":{"q":{"k":"y"},"r":"z","k":"y"},"r":"z"}}}
+      final Map<dynamic, dynamic> p =
+          (res['a'] as Map<dynamic, dynamic>)['p'] as Map<dynamic, dynamic>;
+      final Map<dynamic, dynamic> q = p['q'] as Map<dynamic, dynamic>;
+      expect(p, hasLength(2));
+      expect(p['r'], equals('z'));
+      expect(q['q'], equals(ident));
+      expect(q['r'], equals('z'));
+      expect(
+        q.entries.skip(2).map((final MapEntry<dynamic, dynamic> e) => e.value),
+        equals(isJs ? <String>['y'] : <String>['x', 'y']),
+      );
+      // Both maps look keys up by identity now.
+      expect(p.containsKey(fresh('r')), isJs);
+      expect(q.containsKey(fresh('r')), isJs);
+
+      // Unlike Node, which merges into the caller's objects, nothing changed.
+      expect(root, hasLength(1));
+      expect(root['p'], same(holder));
+      expect(holder, hasLength(1));
+      expect(holder['q'], same(source));
+      expect(source, hasLength(2));
+      expect(source['q'], same(ident));
+      expect(ident, hasLength(isJs ? 1 : 2));
+    });
+  });
 }
 
 class _Post6172Holder {
