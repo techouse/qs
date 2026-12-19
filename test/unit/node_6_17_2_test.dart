@@ -394,6 +394,179 @@ void main() {
         'a%5Bb%5D=1&a%5Bc%5D=2',
       );
     });
+
+    test('a null entry is skipped at the top level and below it', () {
+      // Node: stringify({a: {b: 1, null: 2}}, {filter: ['a', 'b', null]})
+      expect(
+        QS.encode(
+          {
+            'a': {'b': 1, null: 2},
+          },
+          const EncodeOptions(filter: <String?>['a', 'b', null]),
+        ),
+        'a%5Bb%5D=1',
+      );
+      // Node: stringify({a: {null: 'x', b: 'y'}, null: 'z', b: 'w'},
+      //   {filter: ['a', null, 'b']})
+      expect(
+        QS.encode(
+          <String, dynamic>{
+            'a': {null: 'x', 'b': 'y'},
+            'null': 'z',
+            'b': 'w',
+          },
+          const EncodeOptions(filter: <String?>['a', null, 'b']),
+        ),
+        'a%5Bb%5D=y&b=w',
+      );
+    });
+  });
+
+  // A null key of a nested Map is a real key, written as "null" (base 3.x
+  // behaviour). Node expectations use the equivalent string key 'null'.
+  group('encode: null keys of nested maps', () {
+    test('a nested null key on its own', () {
+      expect(
+        QS.encode({
+          'a': {null: 'x'},
+        }),
+        'a%5Bnull%5D=x',
+      );
+    });
+
+    test('a nested null key next to string keys keeps its position', () {
+      expect(
+        QS.encode({
+          'a': {null: 'x', 'b': 'y'},
+        }),
+        'a%5Bnull%5D=x&a%5Bb%5D=y',
+      );
+      expect(
+        QS.encode({
+          'a': {'b': 'y', null: 'x'},
+        }),
+        'a%5Bb%5D=y&a%5Bnull%5D=x',
+      );
+    });
+
+    test('null keys at several depths', () {
+      expect(
+        QS.encode({
+          'a': {
+            null: {null: 'x'},
+            'b': {
+              'c': {null: 'y'},
+            },
+          },
+        }),
+        'a%5Bnull%5D%5Bnull%5D=x&a%5Bb%5D%5Bc%5D%5Bnull%5D=y',
+      );
+    });
+
+    test('with allowDots, list values and comma lists', () {
+      expect(
+        QS.encode(
+          {
+            'a': {null: 'x'},
+          },
+          const EncodeOptions(allowDots: true),
+        ),
+        'a.null=x',
+      );
+      expect(
+        QS.encode({
+          'a': {
+            null: ['x', 'y'],
+          },
+        }),
+        'a%5Bnull%5D%5B0%5D=x&a%5Bnull%5D%5B1%5D=y',
+      );
+      expect(
+        QS.encode(
+          {
+            'a': {
+              null: ['x', 'y'],
+            },
+          },
+          const EncodeOptions(listFormat: ListFormat.comma),
+        ),
+        'a%5Bnull%5D=x,y',
+      );
+    });
+
+    test('with skipNulls, strictNullHandling and encodeValuesOnly', () {
+      expect(
+        QS.encode(
+          {
+            'a': {null: 'x'},
+          },
+          const EncodeOptions(skipNulls: true),
+        ),
+        'a%5Bnull%5D=x',
+      );
+      expect(
+        QS.encode(
+          {
+            'a': {null: null},
+          },
+          const EncodeOptions(skipNulls: true),
+        ),
+        '',
+      );
+      expect(
+        QS.encode(
+          {
+            'a': {null: null},
+          },
+          const EncodeOptions(strictNullHandling: true),
+        ),
+        'a%5Bnull%5D',
+      );
+      expect(
+        QS.encode(
+          {
+            'a': {null: 'x'},
+          },
+          const EncodeOptions(encodeValuesOnly: true),
+        ),
+        'a[null]=x',
+      );
+    });
+
+    test('a function filter and a custom encoder see the null key', () {
+      final List<String> prefixes = [];
+      expect(
+        QS.encode(
+          {
+            'a': {null: 'x'},
+          },
+          EncodeOptions(
+            filter: (prefix, value) {
+              prefixes.add(prefix);
+              return prefix == 'a[null]' ? 'z' : value;
+            },
+          ),
+        ),
+        'a%5Bnull%5D=z',
+      );
+      expect(prefixes, ['', 'a', 'a[null]']);
+      expect(
+        QS.encode(
+          {
+            'a': {null: 'x'},
+          },
+          EncodeOptions(encoder: (value, {charset, format}) => '<$value>'),
+        ),
+        '<a[null]>=<x>',
+      );
+    });
+
+    test('a top-level map with a null key is still not encoded', () {
+      // Unchanged from base 3.x: such a map is not a Map<String, dynamic>, so
+      // the encoder writes nothing for it.
+      expect(QS.encode({null: 'x'}), '');
+      expect(QS.encode({null: 'x', 'a': 'b'}), '');
+    });
   });
 
   group('decode: numeric entities (Decision A)', () {

@@ -47,6 +47,11 @@ final class EncodeFrame {
   /// Keys/indices to iterate at this level.
   List<dynamic> objKeys = const [];
 
+  /// Whether [objKeys] came from an iterable `filter` (a whitelist) rather
+  /// than from the value itself. Only whitelist entries can be `null` names
+  /// to skip; a `null` key of a Map is a real key.
+  bool keysFromFilter = false;
+
   /// Current index into [objKeys].
   int index = 0;
 

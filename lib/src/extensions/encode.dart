@@ -313,6 +313,7 @@ extension _$Encode on QS {
           }
 
           late final List<dynamic> objKeys;
+          bool keysFromFilter = false;
           // Determine the set of keys/indices to traverse at this depth:
           // - For `.comma` lists we join values in-place.
           // - If `filter` is Iterable, it constrains the key set.
@@ -369,6 +370,7 @@ extension _$Encode on QS {
             }
           } else if (config.filter is Iterable) {
             objKeys = List<dynamic>.of(config.filter as Iterable);
+            keysFromFilter = true;
           } else if (obj is Map) {
             if (config.sort != null) {
               objKeys = obj.keys.toList(growable: false);
@@ -421,6 +423,7 @@ extension _$Encode on QS {
 
           frame.object = obj;
           frame.objKeys = objKeys;
+          frame.keysFromFilter = keysFromFilter;
           frame.seqList = seqList;
           frame.commaEffectiveLength = commaEffectiveLength;
           frame.adjustedPath = adjustedPath;
@@ -435,8 +438,9 @@ extension _$Encode on QS {
           }
 
           final dynamic key = frame.objKeys[frame.index++];
-          // A null whitelist (`filter`) entry names no key, at any depth.
-          if (key == null) continue;
+          // A null whitelist (`filter`) entry names no key, at any depth; a
+          // null key of a Map is a real key and is written as "null".
+          if (key == null && frame.keysFromFilter) continue;
           late final dynamic value;
           late final bool valueUndefined;
 
