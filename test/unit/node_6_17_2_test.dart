@@ -1,5 +1,7 @@
-// Regression tests for the Node qs v6.17.2 behaviours (expected values were
-// recorded from npm qs@6.17.2). Grouped by the area they exercise.
+// Regression tests for Node qs v6.17.2 behaviours plus explicitly approved
+// post-6.17.2 upstream corrections (such as 0ca5fa89 arrival-order folding) and
+// documented Dart-native exceptions (`__proto__` ordinary-key folding and lazy
+// Iterable single-pass handling). Grouped by the area they exercise.
 import 'dart:convert' show Encoding, jsonDecode, latin1, utf8;
 
 import 'package:qs_dart/qs_dart.dart';
@@ -1369,6 +1371,246 @@ void main() {
       );
       expect(borrowedOverflow, {'0': '1', '1': '2'});
     });
+
+    test(
+        'snapshots lazy and one-shot iterables once without losing elements or over-iterating',
+        () {
+      // Later-token sync* generator over a captured iterator (Astra Batch 1 High repro).
+      {
+        final Iterator<String> it = <String>['x'].iterator;
+        Iterable<String> values() sync* {
+          while (it.moveNext()) {
+            yield it.current;
+          }
+        }
+
+        expect(
+          QS.decode(
+            'a=t&a[]=b&a=S',
+            DecodeOptions(
+              decoder: (value, {charset, kind}) =>
+                  kind == DecodeKind.value && value == 'S' ? values() : value,
+            ),
+          ),
+          {
+            'a': ['t', 'b', 'x'],
+          },
+        );
+      }
+
+      // First-token sync* generator over a captured iterator.
+      {
+        final Iterator<String> it = <String>['x'].iterator;
+        Iterable<String> values() sync* {
+          while (it.moveNext()) {
+            yield it.current;
+          }
+        }
+
+        expect(
+          QS.decode(
+            'a=S&a[]=b&a=t',
+            DecodeOptions(
+              decoder: (value, {charset, kind}) =>
+                  kind == DecodeKind.value && value == 'S' ? values() : value,
+            ),
+          ),
+          {
+            'a': ['x', 'b', 't'],
+          },
+        );
+      }
+
+      // Single-use custom Iterable throwing on a second `.iterator` access.
+      Iterable<dynamic> singleUse(final List<dynamic> items) =>
+          _SingleUseIterable<dynamic>(items);
+
+      expect(
+        QS.decode(
+          'a=t&a[]=b&a=S',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) =>
+                kind == DecodeKind.value && value == 'S'
+                    ? singleUse(<dynamic>['x'])
+                    : value,
+          ),
+        ),
+        {
+          'a': ['t', 'b', 'x'],
+        },
+      );
+      expect(
+        QS.decode(
+          'a=S&a[]=b&a=t',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) =>
+                kind == DecodeKind.value && value == 'S'
+                    ? singleUse(<dynamic>['x'])
+                    : value,
+          ),
+        ),
+        {
+          'a': ['x', 'b', 't'],
+        },
+      );
+      expect(
+        QS.decode(
+          'a=S&a[]=b',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) =>
+                kind == DecodeKind.value && value == 'S'
+                    ? singleUse(<dynamic>['x'])
+                    : value,
+          ),
+        ),
+        {
+          'a': ['x', 'b'],
+        },
+      );
+      expect(
+        QS.decode(
+          'a[]=b&a=S',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) =>
+                kind == DecodeKind.value && value == 'S'
+                    ? singleUse(<dynamic>['x'])
+                    : value,
+          ),
+        ),
+        {
+          'a': ['b', 'x'],
+        },
+      );
+      expect(
+        QS.decode(
+          'a=S&a[]=b&a',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) =>
+                kind == DecodeKind.value && value == 'S'
+                    ? singleUse(<dynamic>['x'])
+                    : value,
+          ),
+        ),
+        {
+          'a': ['x', 'b', ''],
+        },
+      );
+      // With `comma: true` and `listLimit: 1`, single-use Iterable still iterates once.
+      expect(
+        QS.decode(
+          'a=S&a[]=b&a=t',
+          DecodeOptions(
+            comma: true,
+            listLimit: 1,
+            decoder: (value, {charset, kind}) =>
+                kind == DecodeKind.value && value == 'S'
+                    ? singleUse(<dynamic>['x', 'y'])
+                    : value,
+          ),
+        ),
+        {
+          'a': {'0': 'x', '1': 'y', '2': 'b', '3': 't'},
+        },
+      );
+
+      // Repeatable lazy Iterable with an iteration counter.
+      final _CountingIterable<dynamic> counted =
+          _CountingIterable<dynamic>(<dynamic>['x']);
+      final DecodeOptions countedOpts = DecodeOptions(
+        decoder: (value, {charset, kind}) =>
+            kind == DecodeKind.value && value == 'S' ? counted : value,
+      );
+
+      expect(QS.decode('a=t&a[]=b&a=S', countedOpts), {
+        'a': ['t', 'b', 'x'],
+      });
+      expect(counted.iterations, 1);
+
+      counted.iterations = 0;
+      expect(QS.decode('a=S&a[]=b&a=t', countedOpts), {
+        'a': ['x', 'b', 't'],
+      });
+      expect(counted.iterations, 1);
+
+      counted.iterations = 0;
+      expect(QS.decode('a=S&a[]=b&a=S', countedOpts), {
+        'a': ['x', 'b', 'x'],
+      });
+      expect(counted.iterations, 2);
+
+      // Single-occurrence lazy Iterable on another key stays opaque (0 iterations).
+      counted.iterations = 0;
+      final Map<String, dynamic> uncombined =
+          QS.decode('b=S&a=1&a[]=2&a=3', countedOpts);
+      expect(uncombined['a'], ['1', '2', '3']);
+      expect(identical(uncombined['b'], counted), isTrue);
+      expect(counted.iterations, 0);
+
+      // Raw `[]=` wrapper preserves the inner lazy Iterable without consuming it.
+      counted.iterations = 0;
+      final Map<String, dynamic> wrapped = QS.decode('a[]=S&a=t', countedOpts);
+      final List<dynamic> wrappedList = wrapped['a'] as List<dynamic>;
+      expect(wrappedList.length, 2);
+      expect(identical(wrappedList[0], counted), isTrue);
+      expect(wrappedList[1], 't');
+      expect(counted.iterations, 0);
+
+      // Set policy and detached caller ownership of inner containers stay intact.
+      final Set<String> sharedSet = <String>{'x'};
+      expect(
+        QS.decode(
+          'a=S&a[]=b&a=t',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) =>
+                kind == DecodeKind.value && value == 'S' ? sharedSet : value,
+          ),
+        ),
+        {
+          'a': ['x', 'b', 't'],
+        },
+      );
+      expect(sharedSet, <String>{'x'});
+
+      // Inner identity and detached caller outer-list ownership stay intact.
+      final Map<String, dynamic> innerMap = <String, dynamic>{'k': 'v'};
+      final Map<String, dynamic> withInner = QS.decode(
+        'a=S&a[]=b&a=t',
+        DecodeOptions(
+          decoder: (value, {charset, kind}) =>
+              kind == DecodeKind.value && value == 'S'
+                  ? singleUse(<dynamic>[innerMap])
+                  : value,
+        ),
+      );
+      expect(withInner, {
+        'a': [
+          {'k': 'v'},
+          'b',
+          't',
+        ],
+      });
+      expect(identical((withInner['a'] as List<dynamic>)[0], innerMap), isTrue);
+
+      final List<dynamic> callerList = <dynamic>[innerMap];
+      final Map<String, dynamic> withLiveList = QS.decode(
+        'a=S&b=S&a[]=T',
+        DecodeOptions(
+          decoder: (value, {charset, kind}) =>
+              kind == DecodeKind.value && value == 'S' ? callerList : value,
+        ),
+      );
+      final List<dynamic> foldedList = withLiveList['a'] as List<dynamic>;
+      expect(foldedList, [
+        {'k': 'v'},
+        'T',
+      ]);
+      expect(identical(foldedList, callerList), isFalse);
+      expect(identical(withLiveList['b'], callerList), isTrue);
+      expect(identical(foldedList[0], innerMap), isTrue);
+      expect(callerList, [
+        {'k': 'v'},
+      ]);
+    });
   });
 
   group('decode: object input', () {
@@ -1681,4 +1923,33 @@ void main() {
       (root['a'] as List).add('more');
     });
   });
+}
+
+final class _SingleUseIterable<T> extends Iterable<T> {
+  _SingleUseIterable(this._items);
+
+  final List<T> _items;
+  bool _consumed = false;
+
+  @override
+  Iterator<T> get iterator {
+    if (_consumed) {
+      throw StateError('Iterable can only be iterated once');
+    }
+    _consumed = true;
+    return _items.iterator;
+  }
+}
+
+final class _CountingIterable<T> extends Iterable<T> {
+  _CountingIterable(this._items);
+
+  final List<T> _items;
+  int iterations = 0;
+
+  @override
+  Iterator<T> get iterator {
+    iterations++;
+    return _items.iterator;
+  }
 }

@@ -309,6 +309,7 @@ extension _$Decode on QS {
         options.duplicates == Duplicates.combine && options.parseLists
             ? <(String, dynamic)>[]
             : null;
+    Map<String, int>? lazyFirstLogIndex;
     bool hasBracketKey = false;
     bool hasPair = false;
 
@@ -360,7 +361,16 @@ extension _$Decode on QS {
         final bool existingKey = obj.containsKey(mapKey);
         final bool combiningDuplicates = existingKey &&
             (options.duplicates == Duplicates.combine || isEmptyBracketKey);
-        final dynamic existingValue = obj[mapKey];
+        dynamic existingValue = obj[mapKey];
+        if (combiningDuplicates && _isLazyIterable(existingValue)) {
+          existingValue =
+              _materializeLazyIterable(existingValue as Iterable<dynamic>);
+          obj[mapKey] = existingValue;
+          final int? firstIdx = lazyFirstLogIndex?.remove(mapKey);
+          if (firstIdx != null && log != null) {
+            log[firstIdx] = (mapKey, existingValue);
+          }
+        }
         final int currentListLength =
             combiningDuplicates && existingValue is Iterable
                 ? existingValue.length
@@ -408,6 +418,10 @@ extension _$Decode on QS {
 
       // Logged before soft comma-overflow promotion below, since later duplicates
       // grow that overflow map in place.
+      final int logIdx = log?.length ?? -1;
+      if (options.comma && _isLazyIterable(val)) {
+        val = _materializeLazyIterable(val as Iterable<dynamic>);
+      }
       log?.add((mapKey, val));
 
       final dynamic promoted = _promoteCommaListIfNeeded(val, options);
@@ -430,12 +444,26 @@ extension _$Decode on QS {
         case (true, Duplicates.combine):
         case (true, _) when isEmptyBracketKey:
           // Combine by policy, and always combine bracket-notation duplicates.
-          final dynamic current = obj[mapKey];
+          dynamic current = obj[mapKey];
           final bool own =
               current is Object && identical(current, combinedByKey[mapKey]);
+          if (!own && _isLazyIterable(current)) {
+            current = _materializeLazyIterable(current as Iterable<dynamic>);
+            final int? firstIdx = lazyFirstLogIndex?.remove(mapKey);
+            if (firstIdx != null && log != null) {
+              log[firstIdx] = (mapKey, current);
+            }
+          }
+          dynamic incoming = val;
+          if (_isLazyIterable(incoming)) {
+            incoming = _materializeLazyIterable(incoming as Iterable<dynamic>);
+            if (log != null) {
+              log[logIdx] = (mapKey, incoming);
+            }
+          }
           final dynamic combined = _combineDuplicate(
             current,
-            val,
+            incoming,
             own: own,
             options: options,
             copiedContainers: copiedContainers,
@@ -450,6 +478,13 @@ extension _$Decode on QS {
           // New key, or `last` policy: store the current value.
           obj[mapKey] = val;
           combinedByKey.remove(mapKey);
+          if (log != null) {
+            if (_isLazyIterable(val)) {
+              (lazyFirstLogIndex ??= <String, int>{})[mapKey] = logIdx;
+            } else {
+              lazyFirstLogIndex?.remove(mapKey);
+            }
+          }
           break;
         case (true, Duplicates.first):
           // Existing key + `first` policy: keep the original value.
@@ -464,9 +499,18 @@ extension _$Decode on QS {
     return obj;
   }
 
+  static bool _isLazyIterable(final dynamic value) =>
+      value is Iterable && value is! List && value is! Set;
+
+  static List<dynamic> _materializeLazyIterable(
+    final Iterable<dynamic> value,
+  ) =>
+      value.toList(growable: false);
+
   /// Combines a duplicate value into `current`, appending in place only when
   /// `own` is `true` (a list previously built by duplicate combining here).
-  /// Never mutates a caller-owned list or overflow map.
+  /// Never mutates a caller-owned list or overflow map, and materializes lazy
+  /// iterables once so length checks and replay never re-iterate them.
   static dynamic _combineDuplicate(
     final dynamic current,
     final dynamic val, {
@@ -474,28 +518,35 @@ extension _$Decode on QS {
     required final DecodeOptions options,
     required final Set<Object> copiedContainers,
   }) {
+    final dynamic left = !own && _isLazyIterable(current)
+        ? _materializeLazyIterable(current as Iterable<dynamic>)
+        : current;
+    final dynamic right = _isLazyIterable(val)
+        ? _materializeLazyIterable(val as Iterable<dynamic>)
+        : val;
+
     if (own &&
-        current is List &&
-        !Utils.isOverflow(val) &&
-        current.length + (val is Iterable ? val.length : 1) <=
+        left is List &&
+        !Utils.isOverflow(right) &&
+        left.length + (right is Iterable ? right.length : 1) <=
             options.listLimit) {
-      if (val is Iterable) {
-        current.addAll(val);
+      if (right is Iterable) {
+        left.addAll(right);
       } else {
-        current.add(val);
+        left.add(right);
       }
-      return current;
+      return left;
     }
 
     // `combine` appends to an overflow map in place, so copy one that was not
     // created as an owned combined container here.
-    final dynamic base = Utils.isOverflow(current) &&
-            (!own || !copiedContainers.contains(current))
-        ? Utils.copyMap(current as Map<dynamic, dynamic>)
-        : current;
+    final dynamic base =
+        Utils.isOverflow(left) && (!own || !copiedContainers.contains(left))
+            ? Utils.copyMap(left as Map<dynamic, dynamic>)
+            : left;
     final dynamic combined = Utils.combine(
       base,
-      val,
+      right,
       listLimit: options.listLimit,
       throwOnLimitExceeded: options.throwOnLimitExceeded,
     );
