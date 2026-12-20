@@ -21,6 +21,13 @@ part of '../qs.dart';
 /// - The implementation aims to match `qs` semantics; comments explain how each phase maps
 ///   to the reference behavior.
 
+/// Prefix-tree node counting flat keys passing through or ending at a segment path.
+final class _KeyTreeNode {
+  int ends = 0;
+  int passes = 0;
+  final Map<String, _KeyTreeNode> next = <String, _KeyTreeNode>{};
+}
+
 /// Internal decoding surface grouped under the `QS` extension.
 ///
 /// These static helpers are private to the library and orchestrate the
@@ -295,6 +302,15 @@ extension _$Decode on QS {
     // 5) Parse each `key=value` pair, honoring bracket-`]=` short-circuit for speed.
     final Map<String, dynamic> obj = {};
     copiedContainers.add(obj);
+    // Track containers created by duplicate combining for each key so in-place
+    // growth never mutates an initial token list recorded in `log`.
+    final Map<String, Object> combinedByKey = <String, Object>{};
+    final List<(String, dynamic)>? log =
+        options.duplicates == Duplicates.combine && options.parseLists
+            ? <(String, dynamic)>[]
+            : null;
+    bool hasBracketKey = false;
+    bool hasPair = false;
 
     for (i = 0; i < parts.length; ++i) {
       if (i == skipIndex) continue;
@@ -390,6 +406,10 @@ extension _$Decode on QS {
         copiedContainers.add(val as Object);
       }
 
+      // Logged before soft comma-overflow promotion below, since later duplicates
+      // grow that overflow map in place.
+      log?.add((mapKey, val));
+
       final dynamic promoted = _promoteCommaListIfNeeded(val, options);
       if (!identical(promoted, val) && promoted is Object) {
         copiedContainers.add(promoted);
@@ -398,44 +418,38 @@ extension _$Decode on QS {
 
       // Duplicate key policy: combine/first/last (default: combine).
       final bool existing = obj.containsKey(mapKey);
+      if (log != null && !existing && !hasPair) {
+        if (mapKey.endsWith('[]')) {
+          hasBracketKey = true;
+          hasPair = obj.containsKey(mapKey.substring(0, mapKey.length - 2));
+        } else if (hasBracketKey) {
+          hasPair = obj.containsKey('$mapKey[]');
+        }
+      }
       switch ((existing, options.duplicates)) {
         case (true, Duplicates.combine):
         case (true, _) when isEmptyBracketKey:
           // Combine by policy, and always combine bracket-notation duplicates.
           final dynamic current = obj[mapKey];
-          // A list this loop built itself is appended to in place while it
-          // stays within `listLimit`; copying it for every duplicate would
-          // make a long run of repeated keys quadratic.
-          if (current is List &&
-              copiedContainers.contains(current) &&
-              !Utils.isOverflow(val) &&
-              current.length + (val is Iterable ? val.length : 1) <=
-                  options.listLimit) {
-            if (val is Iterable) {
-              current.addAll(val);
-            } else {
-              current.add(val);
-            }
-            break;
-          }
-          // `combine` appends to an overflow map in place, so copy one that
-          // a custom decoder handed us.
-          final dynamic combined = Utils.combine(
-            Utils.isOverflow(current) && !copiedContainers.contains(current)
-                ? Utils.copyMap(current as Map<dynamic, dynamic>)
-                : current,
+          final bool own =
+              current is Object && identical(current, combinedByKey[mapKey]);
+          final dynamic combined = _combineDuplicate(
+            current,
             val,
-            listLimit: options.listLimit,
-            throwOnLimitExceeded: options.throwOnLimitExceeded,
+            own: own,
+            options: options,
+            copiedContainers: copiedContainers,
           );
-          // Whatever `combine` returns is ours from now on.
-          copiedContainers.add(combined as Object);
           obj[mapKey] = combined;
+          if (combined is Object) {
+            combinedByKey[mapKey] = combined;
+          }
           break;
         case (false, _):
         case (true, Duplicates.last):
           // New key, or `last` policy: store the current value.
           obj[mapKey] = val;
+          combinedByKey.remove(mapKey);
           break;
         case (true, Duplicates.first):
           // Existing key + `first` policy: keep the original value.
@@ -443,7 +457,169 @@ extension _$Decode on QS {
       }
     }
 
+    if (hasPair && log != null) {
+      _foldBracketSpellings(obj, log, options, copiedContainers);
+    }
+
     return obj;
+  }
+
+  /// Combines a duplicate value into `current`, appending in place only when
+  /// `own` is `true` (a list previously built by duplicate combining here).
+  /// Never mutates a caller-owned list or overflow map.
+  static dynamic _combineDuplicate(
+    final dynamic current,
+    final dynamic val, {
+    required final bool own,
+    required final DecodeOptions options,
+    required final Set<Object> copiedContainers,
+  }) {
+    if (own &&
+        current is List &&
+        !Utils.isOverflow(val) &&
+        current.length + (val is Iterable ? val.length : 1) <=
+            options.listLimit) {
+      if (val is Iterable) {
+        current.addAll(val);
+      } else {
+        current.add(val);
+      }
+      return current;
+    }
+
+    // `combine` appends to an overflow map in place, so copy one that was not
+    // created as an owned combined container here.
+    final dynamic base = Utils.isOverflow(current) &&
+            (!own || !copiedContainers.contains(current))
+        ? Utils.copyMap(current as Map<dynamic, dynamic>)
+        : current;
+    final dynamic combined = Utils.combine(
+      base,
+      val,
+      listLimit: options.listLimit,
+      throwOnLimitExceeded: options.throwOnLimitExceeded,
+    );
+    copiedContainers.add(combined as Object);
+    return combined;
+  }
+
+  /// Returns whether `segment` matches JS `/^\[\d+\]$/` (ASCII digits `0`-`9`).
+  static bool _isBracketedAsciiDigits(final String segment) {
+    if (segment.length < 3 ||
+        segment.codeUnitAt(0) != 0x5B ||
+        segment.codeUnitAt(segment.length - 1) != 0x5D) {
+      return false;
+    }
+    for (int i = 1; i < segment.length - 1; i++) {
+      final int cu = segment.codeUnitAt(i);
+      if (cu < 0x30 || cu > 0x39) return false;
+    }
+    return true;
+  }
+
+  /// Rebuilds paired plain and `[]` spellings in arrival order under whichever
+  /// spelling came first (upstream Node `qs` commit `0ca5fa89`, without JS-only
+  /// `__proto__` substring exclusion because Dart treats all string keys as data).
+  static void _foldBracketSpellings(
+    final Map<String, dynamic> obj,
+    final List<(String, dynamic)> log,
+    final DecodeOptions options,
+    final Set<Object> copiedContainers,
+  ) {
+    final List<String> keys = obj.keys.toList(growable: false);
+    final List<String> bases = <String>[];
+    for (final String key in keys) {
+      if (key.length > 2 && key.endsWith('[]')) {
+        final String base = key.substring(0, key.length - 2);
+        if (!base.endsWith('[]') && obj.containsKey(base)) {
+          bases.add(base);
+        }
+      }
+    }
+    if (bases.isEmpty) return;
+
+    final Map<String, List<String>> segmentsOf = <String, List<String>>{};
+    final _KeyTreeNode root = _KeyTreeNode();
+    try {
+      for (final String key in keys) {
+        final List<String> segments = _splitKeyIntoSegments(
+          originalKey: key,
+          allowDots: options.allowDots,
+          maxDepth: options.depth,
+          strictDepth: options.strictDepth,
+        );
+        segmentsOf[key] = segments;
+        _KeyTreeNode node = root;
+        for (final String seg in segments) {
+          node = node.next.putIfAbsent(seg, _KeyTreeNode.new);
+          node.passes++;
+        }
+        node.ends++;
+      }
+    } on RangeError {
+      // `strictDepth` throws here; leave keys intact so `_parseKeys` throws in original order.
+      return;
+    }
+
+    final Map<String, List<dynamic>> valsByGroup = <String, List<dynamic>>{};
+    for (final String base in bases) {
+      final List<String> baseSegments = segmentsOf[base]!;
+      final String bracketKey = '$base[]';
+      final List<String> bracketSegments = segmentsOf[bracketKey]!;
+      bool foldable = bracketSegments.length == baseSegments.length + 1 &&
+          bracketSegments.last == '[]' &&
+          !_isBracketedAsciiDigits(baseSegments.last);
+      _KeyTreeNode node = root;
+      if (foldable) {
+        for (int s = 0; s < baseSegments.length; s++) {
+          final String seg = baseSegments[s];
+          if (seg == '[]' || (s > 0 && node.ends != 0)) {
+            foldable = false;
+            break;
+          }
+          node = node.next[seg]!;
+        }
+      }
+      final dynamic bracketVal = obj[bracketKey];
+      if (foldable &&
+          node.passes == 2 &&
+          !(options.allowEmptyLists &&
+              (bracketVal == '' ||
+                  (options.strictNullHandling && bracketVal == null)))) {
+        valsByGroup[base] = <dynamic>[];
+      }
+    }
+    if (valsByGroup.isEmpty) return;
+
+    final Map<String, String> firstByGroup = <String, String>{};
+    for (final (String entryKey, dynamic entryVal) in log) {
+      final String group = entryKey.endsWith('[]')
+          ? entryKey.substring(0, entryKey.length - 2)
+          : entryKey;
+      final List<dynamic>? groupVals = valsByGroup[group];
+      if (groupVals != null) {
+        firstByGroup.putIfAbsent(group, () => entryKey);
+        groupVals.add(entryVal);
+      }
+    }
+
+    firstByGroup.forEach((final String group, final String survivor) {
+      final List<dynamic> vals = valsByGroup[group]!;
+      dynamic folded = vals[0];
+      for (int v = 1; v < vals.length; v++) {
+        // `vals[0]` can belong to a custom decoder, so only append in place after `v == 1`.
+        folded = _combineDuplicate(
+          folded,
+          vals[v],
+          own: v > 1,
+          options: options,
+          copiedContainers: copiedContainers,
+        );
+      }
+      final String otherKey = survivor == group ? '$group[]' : group;
+      obj.remove(otherKey);
+      obj[survivor] = folded;
+    });
   }
 
   /// Reduces a list of key segments (e.g. `["a", "[b]", "[0]"]`) and a

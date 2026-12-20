@@ -1003,6 +1003,7 @@ void main() {
 
     test('a list the decoder returns twice is not mutated', () {
       final List<String> shared = ['s'];
+      // Updated from Node qs 6.17.2 (['s', 's', 'x']) to upstream 0ca5fa89 (['s', 'x', 's']).
       expect(
         QS.decode(
           'a=S&a[]=x&a=S',
@@ -1012,10 +1013,361 @@ void main() {
           ),
         ),
         {
-          'a': ['s', 's', 'x'],
+          'a': ['s', 'x', 's'],
         },
       );
       expect(shared, ['s']);
+    });
+  });
+
+  group('decode: plain and [] values keep input order (upstream 0ca5fa89)', () {
+    test('interleaved plain and [] spellings keep arrival order', () {
+      expect(QS.decode('a[]=x&a=y&a[]=z'), {
+        'a': ['x', 'y', 'z'],
+      });
+      expect(QS.decode('a=x&a[]=y&a=z'), {
+        'a': ['x', 'y', 'z'],
+      });
+      expect(QS.decode('a[]=x&a=y&a[]=z&a[]=w'), {
+        'a': ['x', 'y', 'z', 'w'],
+      });
+      expect(
+        QS.decode('a[]=x&a=y&a[]=z', const DecodeOptions(listLimit: 1)),
+        {
+          'a': {'0': 'x', '1': 'y', '2': 'z'},
+        },
+      );
+      expect(
+        QS.decode('a=x&a[]=y&a=z&a=w', const DecodeOptions(listLimit: 1)),
+        {
+          'a': {'0': 'x', '1': 'y', '2': 'z', '3': 'w'},
+        },
+      );
+      expect(QS.decode('a[b]=x&a[b][]=y&a[b]=z'), {
+        'a': {
+          'b': ['x', 'y', 'z'],
+        },
+      });
+      expect(
+        QS.decode(
+          'a[x]&a[x][]&a[x]=',
+          const DecodeOptions(strictNullHandling: true),
+        ),
+        {
+          'a': {
+            'x': [null, null, ''],
+          },
+        },
+      );
+      expect(
+        QS.decode('a=v0&a[]=v1,v2&a=v3', const DecodeOptions(comma: true)),
+        {
+          'a': [
+            'v0',
+            ['v1', 'v2'],
+            'v3',
+          ],
+        },
+      );
+      // Insulate log entries from in-place duplicate growth on comma/wrapped lists.
+      expect(
+        QS.decode('a=1,2&a[]=x&a=3', const DecodeOptions(comma: true)),
+        {
+          'a': ['1', '2', 'x', '3'],
+        },
+      );
+      expect(
+        QS.decode('a[]=1,2&a=x&a[]=3,4', const DecodeOptions(comma: true)),
+        {
+          'a': [
+            ['1', '2'],
+            'x',
+            ['3', '4'],
+          ],
+        },
+      );
+      expect(
+        QS.decode(
+          'a=1,2,3&a[]=x&a=y',
+          const DecodeOptions(comma: true, listLimit: 2),
+        ),
+        {
+          'a': {'0': '1', '1': '2', '2': '3', '3': 'x', '4': 'y'},
+        },
+      );
+      expect(QS.decode('b=x&b[]=y&b=z&=w'), {
+        'b': ['x', 'y', 'z'],
+      });
+      expect(
+        QS.decode('a.b=x&a.b[]=y&a.b=z', const DecodeOptions(allowDots: true)),
+        {
+          'a': {
+            'b': ['x', 'y', 'z'],
+          },
+        },
+      );
+      expect(
+        QS.decode(
+          'a[b%252ec]=x&a[b%252Ec][]=y&a[b%252ec]=z',
+          const DecodeOptions(decodeDotInKeys: true),
+        ),
+        {
+          'a': {
+            'b.c': ['x', 'y', 'z'],
+          },
+        },
+      );
+      expect(
+        QS.decode('a[]&a=x&a[]=y', const DecodeOptions(allowEmptyLists: true)),
+        {
+          'a': ['', 'x', 'y'],
+        },
+      );
+      expect(
+        QS.decode(
+          'a[]&a=x&a[]',
+          const DecodeOptions(allowEmptyLists: true, strictNullHandling: true),
+        ),
+        {
+          'a': [null, 'x', null],
+        },
+      );
+      expect(
+        QS.decode('a=x&a[]=y&a=z', const DecodeOptions(listLimit: 0)),
+        {
+          'a': {'0': 'x', '1': 'y', '2': 'z'},
+        },
+      );
+      expect(QS.decode('5[]=x&b=1&5=y'), {
+        '5': ['x', 'y'],
+        'b': '1',
+      });
+      expect(QS.decode('a[\u0661]=x&a[\u0661][]=y&a[\u0661]=z'), {
+        'a': {
+          '\u0661': ['x', 'y', 'z'],
+        },
+      });
+      // Dart treats prototype-named keys and substrings uniformly as ordinary keys.
+      expect(QS.decode('__proto__[]=x&__proto__=y&__proto__[]=z'), {
+        '__proto__': ['x', 'y', 'z'],
+      });
+      expect(QS.decode('x__proto__y=1&x__proto__y[]=2&x__proto__y=3'), {
+        'x__proto__y': ['1', '2', '3'],
+      });
+    });
+
+    test('preserves non-folding controls and survivor key insertion order', () {
+      expect(
+        QS.decode(
+          'a[]=x&a=y&a[]=z',
+          const DecodeOptions(duplicates: Duplicates.first),
+        ),
+        {
+          'a': ['x', 'z', 'y'],
+        },
+      );
+      expect(
+        QS.decode(
+          'a=x&a[]=y&a=z',
+          const DecodeOptions(duplicates: Duplicates.last),
+        ),
+        {
+          'a': ['z', 'y'],
+        },
+      );
+      expect(
+        QS.decode('a=x&a[]=y&a=z', const DecodeOptions(parseLists: false)),
+        {
+          'a': {
+            '0': ['x', 'y'],
+            '1': 'z',
+          },
+        },
+      );
+      expect(
+        QS.decode(
+          'a[]&a=x',
+          const DecodeOptions(allowEmptyLists: true, strictNullHandling: true),
+        ),
+        {
+          'a': ['x'],
+        },
+      );
+      expect(QS.decode('a[0]=x&a[0][]=y&a[0]=z'), {
+        'a': [
+          ['x', 'z', 'y'],
+        ],
+      });
+      expect(QS.decode('a[01]=x&a[01][]=y&a[01]=z'), {
+        'a': {
+          '01': ['x', 'z', 'y'],
+        },
+      });
+      expect(QS.decode('a=w&a[b]=x&a[b][]=y&a[b]=z'), {
+        'a': {
+          '0': 'w',
+          '1': {
+            'b': ['x', 'z'],
+          },
+          'b': ['y'],
+        },
+      });
+      expect(
+        QS.decode('a[b]=x&a[b][]=y&a[b]=z', const DecodeOptions(depth: 1)),
+        {
+          'a': {
+            'b': {'0': 'x', '1': 'z', '[]': 'y'},
+          },
+        },
+      );
+      expect(QS.decode('a[]=x&a=y&a[]=z&a[b]=w'), {
+        'a': {'0': 'x', '1': 'z', '2': 'y', 'b': 'w'},
+      });
+      expect(QS.decode('a[][b]=x&a[][b][]=y&a[][b]=z'), {
+        'a': [
+          {
+            'b': ['x', 'z', 'y'],
+          },
+        ],
+      });
+
+      final Map<String, dynamic> r1 = QS.decode('a[]=x&b=1&a=y&a[]=z&c=2');
+      expect(r1.keys.toList(), ['a', 'b', 'c']);
+      expect(r1, {
+        'a': ['x', 'y', 'z'],
+        'b': '1',
+        'c': '2',
+      });
+
+      final Map<String, dynamic> r2 = QS.decode('b=1&a=x&c=2&a[]=y&a=z');
+      expect(r2.keys.toList(), ['b', 'a', 'c']);
+      expect(r2, {
+        'b': '1',
+        'a': ['x', 'y', 'z'],
+        'c': '2',
+      });
+
+      final Map<String, dynamic> multi =
+          QS.decode('p[]=1&q=a&p=2&r=ok&q[]=b&p[]=3&q=c');
+      expect(multi.keys.toList(), ['p', 'q', 'r']);
+      expect(multi, {
+        'p': ['1', '2', '3'],
+        'q': ['a', 'b', 'c'],
+        'r': 'ok',
+      });
+    });
+
+    test(
+        'handles renaming and numeric decoders, strict errors, and borrowed containers',
+        () {
+      expect(
+        QS.decode(
+          'a[]=1&a=2&x=3',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) {
+              final dynamic decoded = Utils.decode(value, charset: charset);
+              return kind == DecodeKind.key && decoded == 'x' ? 'a[]' : decoded;
+            },
+          ),
+        ),
+        {
+          'a': ['1', '2', '3'],
+        },
+      );
+
+      expect(
+        QS.decode(
+          '5[]=x&n=y&5[]=z',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) {
+              final dynamic decoded = Utils.decode(value, charset: charset);
+              return kind == DecodeKind.key && decoded == 'n' ? 5 : decoded;
+            },
+          ),
+        ),
+        {
+          '5': ['x', 'y', 'z'],
+        },
+      );
+
+      expect(
+        () => QS.decode(
+          'a=x&a[]=y&a=z',
+          const DecodeOptions(listLimit: 2, throwOnLimitExceeded: true),
+        ),
+        throwsA(isA<RangeError>()),
+      );
+      expect(
+        () => QS.decode(
+          'a[]=x&a=y&b[c][d]=1',
+          const DecodeOptions(
+            depth: 1,
+            strictDepth: true,
+            listLimit: 1,
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsA(
+          isA<RangeError>().having(
+            (e) => e.message.toString(),
+            'message',
+            contains('List limit exceeded'),
+          ),
+        ),
+      );
+      expect(
+        () => QS.decode(
+          'b[c][d]=1&a[]=x&a=y',
+          const DecodeOptions(
+            depth: 1,
+            strictDepth: true,
+            listLimit: 1,
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsA(
+          isA<RangeError>().having(
+            (e) => e.message.toString(),
+            'message',
+            contains('Input depth exceeded'),
+          ),
+        ),
+      );
+
+      final List<String> unmodifiable = List<String>.unmodifiable(['E']);
+      expect(
+        QS.decode(
+          'a=S&a[]=x&a=S',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) =>
+                kind == DecodeKind.value && value == 'S' ? unmodifiable : value,
+          ),
+        ),
+        {
+          'a': ['E', 'x', 'E'],
+        },
+      );
+
+      final dynamic borrowedOverflow = QS.decode(
+        'a=1,2',
+        const DecodeOptions(comma: true, listLimit: 1),
+      )['a'];
+      expect(
+        QS.decode(
+          'a=B&a[]=x&a=y',
+          DecodeOptions(
+            listLimit: 1,
+            decoder: (value, {charset, kind}) =>
+                kind == DecodeKind.value && value == 'B'
+                    ? borrowedOverflow
+                    : value,
+          ),
+        ),
+        {
+          'a': {'0': '1', '1': '2', '2': 'x', '3': 'y'},
+        },
+      );
+      expect(borrowedOverflow, {'0': '1', '1': '2'});
     });
   });
 

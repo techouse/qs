@@ -11,6 +11,7 @@ Aligns `qs_dart` decode and encode behavior with Node `qs` `6.17.2` across Dart 
 * [FIX] decode: a `[]` key with no `=` (`b[]=1&b[]`) always combines with earlier values, whatever `duplicates` says
 * [FIX] decode: `duplicates` treats keys that differ only in the hex case of an escape decoded by `decodeDotInKeys` (`%2e` and `%2E`) as the same key
 * [FIX] decode: `charsetSentinel` recognizes the `utf8=` sentinel in lowercase hex too
+* [FIX] decode: keep input order when plain and `[]` values share a key under `Duplicates.combine` and `parseLists: true` (upstream Node `qs` `0ca5fa89`, supplementing `6.17.2`): for example `a[]=x&a=y&a[]=z` and `a=x&a[]=y&a=z` now decode to `{'a': ['x', 'y', 'z']}` (and past `listLimit: 1`, `{'a': {'0': 'x', '1': 'y', '2': 'z'}}`), without mutating caller-owned lists or overflow maps returned by a custom decoder
 * [FIX] decode: preserve all values and match Node `qs` merge ordering when top-level `[]` or `[index]` keys collide with plain numeric keys (for example `[]=a&[]=b&1=c` now decodes to `{'0': 'a', '1': ['c', 'b']}` instead of dropping `'b'`, and `[]=x&0=y` / `[0]=x&0=y` decode to `{'0': ['y', 'x']}`)
 * [FIX] encode: with `ListFormat.comma`, a list of only `''` is a value, not `null` (`{'a': ['']}` is `a=` even with `strictNullHandling`, and `a%5B%5D=` with `commaRoundTrip`)
 * [FIX] encode: with `ListFormat.comma`, a nested list is joined into its parent item (`[[1, 2], 3]` is `a=1%2C2,3`, no longer Dart's `[1, 2]` text), and a `DateTime` inside it is written with `serializeDate`

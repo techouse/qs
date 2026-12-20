@@ -88,6 +88,18 @@ void main() {
       (n) => join(n, (i) => 'a[$i]=v$i'),
       defaultLimit,
     ),
+    'many folded plain and bracket pairs': (
+      (n) => <String>[
+            for (int i = 0; i < n; i++) 'k$i=0',
+            for (int i = 0; i < n; i++) 'k$i[]=1',
+            for (int i = 0; i < n; i++) 'k$i=2',
+          ].join('&'),
+      (n) => DecodeOptions(listLimit: n * 4 + 10, parameterLimit: n * 4 + 10),
+    ),
+    'one hot folded plain and bracket pair': (
+      (n) => join(n, (i) => i.isEven ? 'a=v$i' : 'a[]=v$i'),
+      roomy,
+    ),
   };
 
   int work(final Object input, final DecodeOptions options) {
