@@ -22,7 +22,32 @@ final Type _plainStringMapType = <String, dynamic>{}.runtimeType;
 
 final Type _plainDynamicMapType = <dynamic, dynamic>{}.runtimeType;
 
-final Type _identityStringSetType = Set<String>.identity().runtimeType;
+Set<Type> _ordinaryMapTypesForKey<K>() => <Type>{
+      <K, dynamic>{}.runtimeType,
+      <K, Object?>{}.runtimeType,
+      <K, Object>{}.runtimeType,
+      <K, String>{}.runtimeType,
+      <K, int>{}.runtimeType,
+      <K, bool>{}.runtimeType,
+      <K, bool?>{}.runtimeType,
+      HashMap<K, dynamic>().runtimeType,
+      HashMap<K, Object?>().runtimeType,
+      HashMap<K, Object>().runtimeType,
+      HashMap<K, String>().runtimeType,
+      HashMap<K, int>().runtimeType,
+      HashMap<K, bool>().runtimeType,
+      HashMap<K, bool?>().runtimeType,
+    };
+
+/// Verified value-equality `LinkedHashMap` and `HashMap` runtime types
+/// (VM & `dart2js`), kept strictly value-based even if an internal caller
+/// supplies `generatedKeyRefs`.
+final Set<Type> _ordinaryValueMapTypes = <Type>{
+  ..._ordinaryMapTypesForKey<String>(),
+  ..._ordinaryMapTypesForKey<dynamic>(),
+  ..._ordinaryMapTypesForKey<Object>(),
+  ..._ordinaryMapTypesForKey<Object?>(),
+};
 
 /// Verified `String`-keyed identity map runtime types (VM & `dart2js`).
 final Set<Type> _stringIdentityMapTypes = _identityMapTypes<String>();
@@ -79,36 +104,51 @@ void _cacheExternalIdentityMap(final Map<dynamic, dynamic> map) {
 bool _isPureIdentityMap(final Map<dynamic, dynamic> map) =>
     _pureIdentityMaps[map] == true;
 
-/// Normalizes caller-supplied [generatedKeyRefs] at the marking boundary:
-/// - Known ordinary and hybrid maps compare `String` keys by value, so any
-///   attached reference set is dropped.
-/// - Already-owned identity `Set<String>` instances preserve the zero-copy
-///   internal fast path.
-/// - Any other non-empty `Set<String>` (such as value-equality or unmodifiable
-///   sets) is copied into an owned `Set<String>.identity()`.
+/// Filters [generatedKeyRefs] according to [obj]'s `String` key-equality
+/// semantics at overflow marking time:
+/// - Pure-identity and cached broad-key identity maps retain identity refs.
+/// - Hybrid maps, `SplayTreeMap`, verified ordinary value-equality maps
+///   ([_ordinaryValueMapTypes]), and any other map whose `String` keys match
+///   by value (verified via a read-only `containsKey` probe on VM) drop
+///   attached refs so they remain strictly value-based.
+/// - Custom identity maps (such as closure-based `LinkedHashMap` comparing
+///   keys via `identical`) retain identity refs.
+///
+/// External callers pass through [Utils.markOverflowBigInt], which defensively
+/// copies incoming sets into owned mutable containers; internal callers pass
+/// fresh owned sets directly into [_markOverflowBigInt] with zero copy.
 Set<String>? _normalizeGeneratedKeyRefs(
   final Map<dynamic, dynamic> obj,
   final Set<String>? generatedKeyRefs,
 ) {
   if (generatedKeyRefs == null || generatedKeyRefs.isEmpty) return null;
-  if (_pureIdentityMaps[obj] != true && _broadIdentityMaps[obj] != true) {
-    final Type type = obj.runtimeType;
-    if (_hybridIdentityMaps[obj] == true ||
-        type == _plainStringMapType ||
-        type == _plainDynamicMapType) {
-      return null;
-    }
-  }
-  if (generatedKeyRefs.runtimeType == _identityStringSetType) {
+  if (_pureIdentityMaps[obj] == true || _broadIdentityMaps[obj] == true) {
     return generatedKeyRefs;
   }
-  return Set<String>.identity()..addAll(generatedKeyRefs);
+  if (_hybridIdentityMaps[obj] == true ||
+      obj is SplayTreeMap ||
+      _ordinaryValueMapTypes.contains(obj.runtimeType)) {
+    return null;
+  }
+  for (final dynamic k in obj.keys) {
+    if (k is String && k.length > 1) {
+      final String probe = String.fromCharCodes(k.codeUnits);
+      if (!identical(probe, k)) {
+        return obj.containsKey(probe) ? null : generatedKeyRefs;
+      }
+    }
+  }
+  return generatedKeyRefs;
 }
 
 /// Returns `true` if generated overflow provenance on [map] must be matched by
-/// exact `String` key reference (`_overflowGeneratedKeyRefs[map]`), covering
-/// internally allocated pure-identity maps, externally created identity maps
-/// cached at mark time, and custom maps with caller-attached `generatedKeyRefs`.
+/// exact `String` key reference (`_overflowGeneratedKeyRefs[map]`).
+///
+/// Covers internally allocated pure-identity maps, externally created identity
+/// maps cached at mark time, and custom identity maps whose caller-attached
+/// `generatedKeyRefs` survived [_normalizeGeneratedKeyRefs]. Compaction and
+/// absent-key invalidation clear `_overflowGeneratedIndices` whenever refs
+/// drain to empty, preventing a custom map from flipping back to value mode.
 bool _usesGeneratedKeyRefs(final Map<dynamic, dynamic> map) {
   if (_pureIdentityMaps[map] == true || _broadIdentityMaps[map] == true) {
     return true;
@@ -289,45 +329,78 @@ void _recordOverflowGenerated(
   }
 }
 
+/// Invalidates stale generated-key provenance for [key] before writing a
+/// previously absent key to a reused overflow map (and before recording any
+/// genuine source provenance). Runs in O(1) without rescanning [map].
+void _invalidateStaleGeneratedKey(
+  final Map<dynamic, dynamic> map,
+  final dynamic key,
+) {
+  if (key is! String) return;
+  final Set<BigInt>? gens = _overflowGeneratedIndices[map];
+  if (gens == null || gens.isEmpty) return;
+  if (_usesGeneratedKeyRefs(map)) {
+    final Set<String>? refs = _overflowGeneratedKeyRefs[map];
+    if (refs != null && refs.remove(key) && refs.isEmpty) {
+      _overflowGeneratedKeyRefs[map] = null;
+      _overflowGeneratedIndices[map] = null;
+    }
+    return;
+  }
+  final int maxDigits = _getOverflowIndex(map).toString().length;
+  final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
+  if (idx != null && gens.remove(idx) && gens.isEmpty) {
+    _overflowGeneratedIndices[map] = null;
+  }
+}
+
+/// Copies conflict, overflow-index, and named-overflow markers from [src] to
+/// [dst] (caching [dst]'s external identity classification first), returning
+/// [src]'s overflow max index or `null` if [src] is not an overflow map.
+BigInt? _copyBaseMapMetadata(
+  final Map<dynamic, dynamic> src,
+  final Map<dynamic, dynamic> dst,
+) {
+  if (_isConflict(src)) {
+    _markConflict(dst, _getConflictIndex(src));
+  }
+  if (!_isOverflow(src)) return null;
+  _cacheExternalIdentityMap(dst);
+  final BigInt maxIndex = _getOverflowIndex(src);
+  _overflowIndex[dst] = maxIndex;
+  if (_isNamedOverflow(src)) _markNamedOverflow(dst);
+  return maxIndex;
+}
+
 void _copyMapMetadata(
   final Map<dynamic, dynamic> src,
   final Map<dynamic, dynamic> dst,
 ) {
-  if (_isOverflow(src)) {
-    _cacheExternalIdentityMap(dst);
-    final BigInt maxIndex = _getOverflowIndex(src);
-    final Set<BigInt>? srcGen = _overflowGeneratedIndices[src];
-    Set<BigInt>? dstGen;
-    Set<String>? dstRefs;
-    if (srcGen != null && srcGen.isNotEmpty) {
-      final int maxDigits = maxIndex.toString().length;
-      final bool srcUsesKeyRefs = _usesGeneratedKeyRefs(src);
-      final bool dstUsesKeyRefs = _usesGeneratedKeyRefs(dst);
-      final Set<String>? srcRefs =
-          srcUsesKeyRefs ? _overflowGeneratedKeyRefs[src] : null;
-      for (final dynamic k in src.keys) {
-        if (k is! String) continue;
-        if (srcUsesKeyRefs && (srcRefs == null || !srcRefs.contains(k))) {
-          continue;
-        }
-        final BigInt? idx = _parseBoundedGeneratedIndex(k, maxDigits);
-        if (idx != null && srcGen.contains(idx)) {
-          (dstGen ??= <BigInt>{}).add(idx);
-          if (dstUsesKeyRefs) {
-            (dstRefs ??= Set<String>.identity()).add(k);
-          }
+  final BigInt? maxIndex = _copyBaseMapMetadata(src, dst);
+  if (maxIndex == null) return;
+  final Set<BigInt>? srcGen = _overflowGeneratedIndices[src];
+  Set<BigInt>? dstGen;
+  Set<String>? dstRefs;
+  if (srcGen != null && srcGen.isNotEmpty) {
+    final int maxDigits = maxIndex.toString().length;
+    final bool srcUsesKeyRefs = _usesGeneratedKeyRefs(src);
+    final bool dstUsesKeyRefs = _usesGeneratedKeyRefs(dst);
+    final Set<String>? srcRefs =
+        srcUsesKeyRefs ? _overflowGeneratedKeyRefs[src] : null;
+    for (final dynamic k in src.keys) {
+      if (k is! String) continue;
+      if (srcUsesKeyRefs && (srcRefs == null || !srcRefs.contains(k))) {
+        continue;
+      }
+      final BigInt? idx = _parseBoundedGeneratedIndex(k, maxDigits);
+      if (idx != null && srcGen.contains(idx)) {
+        (dstGen ??= <BigInt>{}).add(idx);
+        if (dstUsesKeyRefs) {
+          (dstRefs ??= Set<String>.identity()).add(k);
         }
       }
     }
-    _markOverflowBigInt(
-      dst,
-      maxIndex,
-      generatedIndices: dstGen,
-      generatedKeyRefs: dstRefs,
-    );
-    if (_isNamedOverflow(src)) _markNamedOverflow(dst);
   }
-  if (_isConflict(src)) {
-    _markConflict(dst, _getConflictIndex(src));
-  }
+  _overflowGeneratedIndices[dst] = dstGen;
+  _overflowGeneratedKeyRefs[dst] = dstRefs;
 }

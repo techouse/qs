@@ -317,9 +317,11 @@ void main() {
       expect(wideOut, hasLength(500));
       // 500 outer maps + 1 visit of 500-entry bigClean << 250,000 quadratic bound.
       expect(Utils.debugDecodeWork, lessThan(5000));
+    });
 
-      // Sibling nested Set merges sharing a dirty parent keep ONE shared copy
-      // and linear work (Astra Medium 1 reproducer).
+    test(
+        'sibling nested Set merges share one COW copy and scale linearly (Astra M1)',
+        () {
       const int k = 512;
       final List<dynamic> sharedDirtyLeaf = <dynamic>[
         const Undefined(),
@@ -377,6 +379,66 @@ void main() {
         isTrue,
       );
       expect(cleanNestedWork, lessThan(k * 6));
+    });
+
+    test(
+        'deferred Set compaction observes end-of-merge state regardless of source-key order (Opus I1)',
+        () {
+      for (final bool setFirst in <bool>[true, false]) {
+        final Map<String, dynamic> sharedOverflow = Utils.markOverflow(
+          <String, dynamic>{'0': 'x', 'hole': const Undefined()},
+          0,
+        );
+        final Map<String, dynamic> target = setFirst
+            ? <String, dynamic>{
+                's': <dynamic>{sharedOverflow},
+                'm': sharedOverflow,
+              }
+            : <String, dynamic>{
+                'm': sharedOverflow,
+                's': <dynamic>{sharedOverflow},
+              };
+        final Map<String, dynamic> source = setFirst
+            ? <String, dynamic>{'s': <dynamic>[], 'm': 'v'}
+            : <String, dynamic>{'m': 'v', 's': <dynamic>[]};
+        final Map<dynamic, dynamic> out =
+            Utils.merge(target, source) as Map<dynamic, dynamic>;
+        final Map<dynamic, dynamic> member =
+            (out['s'] as Set<dynamic>).single as Map<dynamic, dynamic>;
+        expect(member, equals(<String, dynamic>{'0': 'x', '1': 'v'}),
+            reason: 'setFirst=$setFirst');
+        // Caller's Undefined hole remains intact (COW protected).
+        expect(sharedOverflow['hole'], isA<Undefined>());
+      }
+    });
+
+    test(
+        'COW compaction preserves conflict metadata on both Set and borrowed map paths (Opus I3)',
+        () {
+      final Map<String, dynamic> conflictMap = Utils.markConflict(
+        <String, dynamic>{'0': 'a', 'u': const Undefined()},
+        BigInt.zero,
+      );
+      // 1. Direct Set COW path
+      final Set<dynamic> setOut =
+          Utils.merge(<dynamic>{conflictMap}, <dynamic>[]) as Set<dynamic>;
+      final Map<dynamic, dynamic> setCopy =
+          setOut.single as Map<dynamic, dynamic>;
+      expect(identical(setCopy, conflictMap), isFalse);
+      expect(setCopy, equals(<String, dynamic>{'0': 'a'}));
+      expect(Utils.isConflict(setCopy), isTrue);
+      expect(conflictMap['u'], isA<Undefined>());
+
+      // 2. Borrowed map COW path inside Utils.compact
+      final Map<String, dynamic> root = <String, dynamic>{'c': conflictMap};
+      final Set<Object> owned = Set<Object>.identity()..add(root);
+      Utils.compact(root, null, owned);
+      final Map<dynamic, dynamic> borrowedCopy =
+          root['c'] as Map<dynamic, dynamic>;
+      expect(identical(borrowedCopy, conflictMap), isFalse);
+      expect(borrowedCopy, equals(<String, dynamic>{'0': 'a'}));
+      expect(Utils.isConflict(borrowedCopy), isTrue);
+      expect(conflictMap['u'], isA<Undefined>());
     });
   });
 }

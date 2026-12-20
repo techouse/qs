@@ -78,6 +78,10 @@ final class Utils {
 
   /// Marks a map as an overflow container with a [BigInt] max index and
   /// optional generated-index provenance.
+  ///
+  /// Defensively copies caller-supplied [generatedIndices] and
+  /// [generatedKeyRefs] into owned mutable sets so later appends or compaction
+  /// never mutate caller sets or fail on unmodifiable sets.
   @internal
   static T markOverflowBigInt<T extends Map<dynamic, dynamic>>(
     final T obj,
@@ -85,9 +89,18 @@ final class Utils {
     final Set<BigInt>? generatedIndices,
     final Set<String>? generatedKeyRefs,
   }) =>
-      _markOverflowBigInt<T>(obj, maxIndex,
-          generatedIndices: generatedIndices,
-          generatedKeyRefs: generatedKeyRefs);
+      _markOverflowBigInt<T>(
+        obj,
+        maxIndex,
+        generatedIndices:
+            (generatedIndices != null && generatedIndices.isNotEmpty)
+                ? <BigInt>{...generatedIndices}
+                : null,
+        generatedKeyRefs:
+            (generatedKeyRefs != null && generatedKeyRefs.isNotEmpty)
+                ? (Set<String>.identity()..addAll(generatedKeyRefs))
+                : null,
+      );
 
   /// Returns `true` if the given object is marked as an overflow container.
   @internal

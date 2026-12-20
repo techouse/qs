@@ -251,8 +251,9 @@ final class _MergeSession {
 
   // Lazily recorded finalized `Set` containers awaiting post-merge copy-on-write
   // compaction when merging without decode-level `copiedContainers`. Deferring
-  // compaction to the end of `run()` preserves positional holes until all frames
-  // finish and shares one identity cache across sibling/nested `Set` merges.
+  // compaction to the end of `run()` defers descendant copy-on-write
+  // materialization until all frames finish and shares one identity cache
+  // across sibling and nested `Set` merges.
   List<Set<dynamic>>? _setsToCompact;
 
   bool isNumericStartingString(final dynamic key) {

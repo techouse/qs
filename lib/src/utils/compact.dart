@@ -65,12 +65,10 @@ dynamic _compactForSet(
 }) {
   if (value is! Map && value is! List) return value;
   final Object entry = value as Object;
-  final Map<Object, Object> cowCopies = copies;
-  final Set<Object> cleanNodes = clean;
 
-  final Object? existingCopy = cowCopies[entry];
+  final Object? existingCopy = copies[entry];
   if (existingCopy != null) return existingCopy;
-  if (cleanNodes.contains(entry)) return entry;
+  if (clean.contains(entry)) return entry;
 
   final List<Object> discovered = <Object>[];
   final Set<Object> seenLocal = Set<Object>.identity()..add(entry);
@@ -93,11 +91,11 @@ dynamic _compactForSet(
     }
     if (rawChild is! Map && rawChild is! List) return;
     final Object childObj = rawChild as Object;
-    if (cowCopies.containsKey(childObj)) {
+    if (copies.containsKey(childObj)) {
       markDirty(parent);
       return;
     }
-    if (cleanNodes.contains(childObj)) return;
+    if (clean.contains(childObj)) return;
     (parents[childObj] ??= <Object>[]).add(parent);
     if (childObj is SparseList) {
       markDirty(childObj);
@@ -144,11 +142,11 @@ dynamic _compactForSet(
   }
 
   for (final Object u in dirty) {
-    cowCopies[u] = _allocateShallowCopy(u);
+    copies[u] = _allocateShallowCopy(u);
   }
 
   for (final Object u in dirty) {
-    final Object dst = cowCopies[u]!;
+    final Object dst = copies[u]!;
     if (u is Map && dst is Map) {
       assert(_countWork(u.length));
       final _GeneratedKeyCleanup? genCleanup =
@@ -161,7 +159,7 @@ dynamic _compactForSet(
           continue;
         }
         if (childVal is Object) {
-          final Object? cow = cowCopies[childVal];
+          final Object? cow = copies[childVal];
           if (cow != null) childVal = cow;
         }
         dst[e.key] = childVal;
@@ -174,7 +172,7 @@ dynamic _compactForSet(
         dynamic childVal = u[i];
         if (childVal is Undefined) continue;
         if (childVal is Object) {
-          final Object? cow = cowCopies[childVal];
+          final Object? cow = copies[childVal];
           if (cow != null) childVal = cow;
         }
         dst.add(childVal);
@@ -188,7 +186,7 @@ dynamic _compactForSet(
         dynamic childVal = u[i];
         if (childVal is Undefined) continue;
         if (childVal is Object) {
-          final Object? cow = cowCopies[childVal];
+          final Object? cow = copies[childVal];
           if (cow != null) childVal = cow;
         }
         dst.add(childVal);
@@ -201,11 +199,11 @@ dynamic _compactForSet(
 
   for (final Object u in discovered) {
     if (!dirty.contains(u)) {
-      cleanNodes.add(u);
+      clean.add(u);
     }
   }
 
-  return cowCopies[entry] ?? entry;
+  return copies[entry] ?? entry;
 }
 
 /// Single-pass tracker that reconciles generated overflow key provenance
@@ -250,14 +248,8 @@ final class _GeneratedKeyCleanup {
     final Map<dynamic, dynamic> src,
     final Map<dynamic, dynamic> dst,
   ) {
-    if (_isConflict(src)) {
-      _markConflict(dst, _getConflictIndex(src));
-    }
-    if (!_isOverflow(src)) return null;
-    _cacheExternalIdentityMap(dst);
-    final BigInt maxIndex = _getOverflowIndex(src);
-    _overflowIndex[dst] = maxIndex;
-    if (_isNamedOverflow(src)) _markNamedOverflow(dst);
+    final BigInt? maxIndex = _copyBaseMapMetadata(src, dst);
+    if (maxIndex == null) return null;
     final Set<BigInt>? srcGen = _overflowGeneratedIndices[src];
     if (srcGen == null || srcGen.isEmpty) {
       _overflowGeneratedIndices[dst] = null;
@@ -303,18 +295,21 @@ final class _GeneratedKeyCleanup {
   }
 
   void onRemovedKey(final dynamic key) {
-    if (key is! String) return;
-    if (srcUsesKeyRefs) {
-      final Set<String>? refs = srcKeyRefs;
-      if (refs != null && refs.contains(key)) {
-        assert(_countWork(1));
+    assert(() {
+      if (key is! String) return true;
+      if (srcUsesKeyRefs) {
+        final Set<String>? refs = srcKeyRefs;
+        if (refs != null && refs.contains(key)) {
+          _countWork(1);
+        }
+      } else {
+        final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
+        if (idx != null && srcGenIndices.contains(idx)) {
+          _countWork(1);
+        }
       }
-    } else {
-      final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
-      if (idx != null && srcGenIndices.contains(idx)) {
-        assert(_countWork(1));
-      }
-    }
+      return true;
+    }());
   }
 
   void finish() {

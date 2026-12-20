@@ -321,32 +321,189 @@ void main() {
           expect(r.length, equals(2),
               reason: 'runCompact=$runCompact reuse=$reuse');
           expect(r.values.toList(), equals(<dynamic>['explicit', 'other']));
-
-          // Even if the source reuses the original deleted `key` reference
-          // without an intervening compact, it must not collapse into the
-          // explicit replacement key in `m`.
-          if (!runCompact) {
-            final Map<String, dynamic> m2 = Utils.markOverflowBigInt(
-              Map<String, dynamic>.identity(),
-              Utils.maxSafeArrayIndex,
-            );
-            Utils.combine(m2, 'generated');
-            final String deletedGen = m2.keys.single;
-            m2.remove(deletedGen);
-            m2[_fresh(deletedGen)] = 'explicit';
-            final Map<dynamic, dynamic> r2 = Utils.merge(
-              m2,
-              <String, dynamic>{deletedGen: 'other'},
-              const DecodeOptions(),
-              null,
-              true,
-              reuse ? (Set<Object>.identity()..add(m2)) : null,
-              Map<Object, Object>.identity(),
-            ) as Map<dynamic, dynamic>;
-            expect(r2.length, equals(2));
-            expect(r2.values.toList(), equals(<dynamic>['explicit', 'other']));
-          }
         }
+      }
+
+      // Even if the source reuses the original deleted `key` reference
+      // without an intervening compact (with a '0' slot present), writing the
+      // absent explicit key must invalidate the stale ref so compaction,
+      // copyMap, and a subsequent scalar prepend keep BOTH entries explicit
+      // at `idx` (Astra Recheck Medium).
+      for (final bool reuse in <bool>[false, true]) {
+        final Map<String, dynamic> m = Utils.markOverflowBigInt(
+          Map<String, dynamic>.identity(),
+          Utils.maxSafeArrayIndex,
+        );
+        Utils.combine(m, 'generated');
+        final String deletedGen = m.keys.single;
+        m.remove(deletedGen);
+        m[_fresh(deletedGen)] = 'explicit';
+        m['0'] = 'zero';
+
+        final Map<String, dynamic> r = Utils.merge(
+          m,
+          <String, dynamic>{deletedGen: 'other'},
+          const DecodeOptions(),
+          null,
+          true,
+          reuse ? (Set<Object>.identity()..add(m)) : null,
+          Map<Object, Object>.identity(),
+        ) as Map<String, dynamic>;
+        expect(r.length, equals(3), reason: 'reuse=$reuse');
+        expect(Utils.getOverflowGeneratedIndices(r), isNull,
+            reason: 'pre-compact reuse=$reuse');
+        expect(Utils.getOverflowGeneratedKeyRefs(r), isNull,
+            reason: 'pre-compact reuse=$reuse');
+
+        Utils.compact(r);
+        expect(Utils.getOverflowGeneratedIndices(r), isNull,
+            reason: 'post-compact reuse=$reuse');
+        expect(Utils.getOverflowGeneratedKeyRefs(r), isNull,
+            reason: 'post-compact reuse=$reuse');
+
+        final Map<dynamic, dynamic> copied = Utils.copyMap(r);
+        expect(Utils.getOverflowGeneratedIndices(copied), isNull,
+            reason: 'copyMap reuse=$reuse');
+
+        final Map<dynamic, dynamic> prepended =
+            Utils.merge('head', r) as Map<dynamic, dynamic>;
+        expect(prepended['0'], equals('head'));
+        expect(prepended['1'], equals('zero'));
+        final List<dynamic> atIdx = prepended.entries
+            .where(
+                (final MapEntry<dynamic, dynamic> e) => e.key == idx.toString())
+            .map((final MapEntry<dynamic, dynamic> e) => e.value)
+            .toList();
+        expect(atIdx, equals(<dynamic>['explicit', 'other']),
+            reason: 'reuse=$reuse');
+        expect(
+          prepended.keys.contains((idx + BigInt.one).toString()),
+          isFalse,
+          reason: 'reuse=$reuse must not shift explicit entry',
+        );
+      }
+
+      // Second live generated reference with the same text is preserved when a
+      // deleted generated reference is written as explicit, AND a genuine
+      // generated source key re-records provenance cleanly.
+      for (final bool reuse in <bool>[false, true]) {
+        final String a1 = _fresh(idx.toString());
+        final String a2 = _fresh(idx.toString());
+        final Map<String, dynamic> m = Map<String, dynamic>.identity()
+          ..['0'] = 'zero'
+          ..[a2] = 'gen2';
+        Utils.markOverflowBigInt(
+          m,
+          idx,
+          generatedIndices: <BigInt>{idx},
+          generatedKeyRefs: Set<String>.identity()
+            ..add(a1)
+            ..add(a2),
+        );
+        // Pure-identity source writes deleted a1 explicitly alongside live a2.
+        final Map<String, dynamic> src = Map<String, dynamic>.identity()
+          ..[a1] = 'explicit_other';
+        final Map<String, dynamic> r = Utils.merge(
+          m,
+          src,
+          const DecodeOptions(),
+          null,
+          true,
+          reuse ? (Set<Object>.identity()..add(m)) : null,
+          Map<Object, Object>.identity(),
+        ) as Map<String, dynamic>;
+        Utils.compact(r);
+        expect(Utils.getOverflowGeneratedIndices(r), equals(<BigInt>{idx}));
+        expect(
+          identical(Utils.getOverflowGeneratedKeyRefs(r)!.single, a2),
+          isTrue,
+        );
+        final Map<dynamic, dynamic> prepended =
+            Utils.merge('head', r) as Map<dynamic, dynamic>;
+        expect(prepended[a1], equals('explicit_other'));
+        expect(
+          prepended.entries
+              .singleWhere((final MapEntry<dynamic, dynamic> e) =>
+                  e.key == (idx + BigInt.one).toString())
+              .value,
+          equals('gen2'),
+        );
+
+        // Genuine generated source key control: a1 is genuinely generated in
+        // `genSrc`, so merging it into reused `mGen` keeps `a1` generated.
+        final Map<String, dynamic> mGen = Utils.markOverflowBigInt(
+          Map<String, dynamic>.identity(),
+          Utils.maxSafeArrayIndex,
+        );
+        Utils.combine(mGen, 'old_gen');
+        final String oldKey = mGen.keys.single;
+        mGen.remove(oldKey);
+        mGen[_fresh(oldKey)] = 'explicit';
+        mGen['0'] = 'zero';
+        final Map<String, dynamic> genSrc = Map<String, dynamic>.identity()
+          ..[oldKey] = 'from_source_gen';
+        Utils.markOverflowBigInt(
+          genSrc,
+          idx,
+          generatedIndices: <BigInt>{idx},
+          generatedKeyRefs: Set<String>.identity()..add(oldKey),
+        );
+        final Map<String, dynamic> rGen = Utils.merge(
+          mGen,
+          genSrc,
+          const DecodeOptions(),
+          null,
+          true,
+          reuse ? (Set<Object>.identity()..add(mGen)) : null,
+          Map<Object, Object>.identity(),
+        ) as Map<String, dynamic>;
+        Utils.compact(rGen);
+        expect(Utils.getOverflowGeneratedIndices(rGen), equals(<BigInt>{idx}));
+        expect(
+          identical(Utils.getOverflowGeneratedKeyRefs(rGen)!.single, oldKey),
+          isTrue,
+        );
+        final Map<dynamic, dynamic> prependedGen =
+            Utils.merge('head', rGen) as Map<dynamic, dynamic>;
+        expect(
+          prependedGen.entries
+              .singleWhere((final MapEntry<dynamic, dynamic> e) =>
+                  e.key == (idx + BigInt.one).toString())
+              .value,
+          equals('from_source_gen'),
+        );
+      }
+
+      // Plain value-based reused overflow map also invalidates a stale
+      // generated index on absent-key write (symmetry with copied path).
+      for (final bool reuse in <bool>[false, true]) {
+        final Map<String, dynamic> plain = Utils.markOverflowBigInt(
+          <String, dynamic>{},
+          Utils.maxSafeArrayIndex,
+        );
+        Utils.combine(plain, 'generated');
+        final String key = plain.keys.single;
+        plain.remove(key);
+        plain['0'] = 'zero';
+        final Map<String, dynamic> rPlain = Utils.merge(
+          plain,
+          <String, dynamic>{key: 'explicit_other'},
+          const DecodeOptions(),
+          null,
+          true,
+          reuse ? (Set<Object>.identity()..add(plain)) : null,
+          Map<Object, Object>.identity(),
+        ) as Map<String, dynamic>;
+        Utils.compact(rPlain);
+        expect(Utils.getOverflowGeneratedIndices(rPlain), isNull,
+            reason: 'plain reuse=$reuse');
+        final Map<dynamic, dynamic> prependedPlain =
+            Utils.merge('head', rPlain) as Map<dynamic, dynamic>;
+        expect(prependedPlain[key], equals('explicit_other'));
+        expect(
+          prependedPlain.containsKey((idx + BigInt.one).toString()),
+          isFalse,
+        );
       }
     });
 
@@ -437,7 +594,7 @@ void main() {
     });
 
     test(
-        'ordinary String and dynamic maps ignore attached generatedKeyRefs including unmodifiable sets (Astra Low 1)',
+        'ordinary typed, HashMap, SplayTreeMap, and exotic value-equality maps ignore attached generatedKeyRefs (Astra Low 1 & Opus L1)',
         () {
       final String kA = _fresh(idx.toString());
       final String kB = _fresh(idx.toString());
@@ -446,41 +603,55 @@ void main() {
           in <Map<dynamic, dynamic> Function()>[
         () => <String, dynamic>{},
         () => <dynamic, dynamic>{},
+        () => <String, Object?>{},
+        () => <String, Object>{},
+        () => <String, String>{},
+        () => HashMap<String, dynamic>(),
+        () => SplayTreeMap<String, dynamic>(),
       ]) {
-        final Map<dynamic, dynamic> plain = factory()
-          ..['0'] = 'first'
-          ..[kA] = 'gen';
-        Utils.markOverflowBigInt(
-          plain,
-          idx,
-          generatedIndices: <BigInt>{idx},
-          generatedKeyRefs: Set<String>.identity()..add(kA),
-        );
-        expect(Utils.getOverflowGeneratedIndices(plain), equals(<BigInt>{idx}));
-        expect(Utils.getOverflowGeneratedKeyRefs(plain), isNull);
+        for (final Set<String> Function() refFactory
+            in <Set<String> Function()>[
+          () => Set<String>.identity()..add(kA),
+          () => <String>{kA},
+          () => Set<String>.unmodifiable(<String>[kA]),
+        ]) {
+          final Map<dynamic, dynamic> plain = factory()
+            ..['0'] = 'first'
+            ..[kA] = 'gen';
+          Utils.markOverflowBigInt(
+            plain,
+            idx,
+            generatedIndices: <BigInt>{idx},
+            generatedKeyRefs: refFactory(),
+          );
+          expect(
+              Utils.getOverflowGeneratedIndices(plain), equals(<BigInt>{idx}));
+          expect(Utils.getOverflowGeneratedKeyRefs(plain), isNull);
 
-        plain.remove(kA);
-        plain[kB] = 'new';
+          plain.remove(kA);
+          plain[kB] = 'new';
 
-        // Ordinary maps stay value-based: 'new' shifts to idx + 1.
-        final Map<dynamic, dynamic> shifted =
-            Utils.merge('head', plain) as Map<dynamic, dynamic>;
-        expect(shifted['0'], equals('head'));
-        expect(shifted['1'], equals('first'));
-        expect(shifted[(idx + BigInt.one).toString()], equals('new'));
+          // Ordinary maps stay value-based: 'new' shifts to idx + 1.
+          final Map<dynamic, dynamic> shifted =
+              Utils.merge('head', plain) as Map<dynamic, dynamic>;
+          expect(shifted['0'], equals('head'));
+          expect(shifted['1'], equals('first'));
+          expect(shifted[(idx + BigInt.one).toString()], equals('new'));
 
-        // copyMap and QS.decode retain the value-based generated index.
-        final Map<dynamic, dynamic> copied = Utils.copyMap(plain);
-        expect(
-            Utils.getOverflowGeneratedIndices(copied), equals(<BigInt>{idx}));
-        expect(Utils.getOverflowGeneratedKeyRefs(copied), isNull);
-        final Map<dynamic, dynamic> decoded =
-            QS.decode(<String, dynamic>{'a': plain})['a']
-                as Map<dynamic, dynamic>;
-        expect(
-            Utils.getOverflowGeneratedIndices(decoded), equals(<BigInt>{idx}));
+          // copyMap and QS.decode retain the value-based generated index.
+          final Map<dynamic, dynamic> copied = Utils.copyMap(plain);
+          expect(
+              Utils.getOverflowGeneratedIndices(copied), equals(<BigInt>{idx}));
+          expect(Utils.getOverflowGeneratedKeyRefs(copied), isNull);
+          final Map<dynamic, dynamic> decoded =
+              QS.decode(<String, dynamic>{'a': plain})['a']
+                  as Map<dynamic, dynamic>;
+          expect(Utils.getOverflowGeneratedIndices(decoded),
+              equals(<BigInt>{idx}));
+        }
 
         // Unmodifiable generatedKeyRefs on an ordinary map does not throw during compact.
+        if (factory() is Map<String, String>) continue;
         final Map<dynamic, dynamic> unmodTest = factory()
           ..[kA] = const Undefined()
           ..['keep'] = 1;
@@ -495,6 +666,92 @@ void main() {
         expect(unmodTest, equals(<dynamic, dynamic>{'keep': 1}));
         expect(Utils.getOverflowGeneratedIndices(unmodTest), isNull);
       }
+
+      // Exotic typed value-equality map (not in `_ordinaryValueMapTypes`) and
+      // `Map.unmodifiable` also stay value-based via the read-only probe on VM.
+      if (hasDistinctStrings) {
+        final DateTime t0 = DateTime.utc(2026);
+        final DateTime t1 = DateTime.utc(2027);
+        final Map<String, DateTime> exotic = <String, DateTime>{
+          '0': t0,
+          kA: t1,
+        };
+        Utils.markOverflowBigInt(
+          exotic,
+          idx,
+          generatedIndices: <BigInt>{idx},
+          generatedKeyRefs: Set<String>.identity()..add(kA),
+        );
+        expect(Utils.getOverflowGeneratedKeyRefs(exotic), isNull);
+        exotic.remove(kA);
+        exotic[kB] = t1;
+        final Map<dynamic, dynamic> shiftedExotic =
+            Utils.merge('head', exotic) as Map<dynamic, dynamic>;
+        expect(shiftedExotic[(idx + BigInt.one).toString()], equals(t1));
+
+        final Map<String, dynamic> unmodPlain =
+            Map<String, dynamic>.unmodifiable(<String, dynamic>{
+          '0': 'first',
+          kB: 'new',
+        });
+        Utils.markOverflowBigInt(
+          unmodPlain,
+          idx,
+          generatedIndices: <BigInt>{idx},
+          generatedKeyRefs: Set<String>.identity()..add(kA),
+        );
+        expect(Utils.getOverflowGeneratedKeyRefs(unmodPlain), isNull);
+        expect(
+          Utils.getOverflowGeneratedIndices(Utils.copyMap(unmodPlain)),
+          equals(<BigInt>{idx}),
+        );
+      }
+    });
+
+    test(
+        'markOverflowBigInt defensively copies caller sets so appends and unmodifiable sets stay isolated (Opus L2)',
+        () {
+      final String kA = _fresh(idx.toString());
+      final Set<BigInt> callerGens = <BigInt>{idx};
+      final Set<String> callerRefs = Set<String>.identity()..add(kA);
+      final Map<String, dynamic> m = Map<String, dynamic>.identity()
+        ..[kA] = 'first';
+      Utils.markOverflowBigInt(
+        m,
+        idx,
+        generatedIndices: callerGens,
+        generatedKeyRefs: callerRefs,
+      );
+      Utils.combine(m, 'second');
+      expect(callerGens, equals(<BigInt>{idx}));
+      expect(callerRefs, hasLength(1));
+      expect(
+        Utils.getOverflowGeneratedIndices(m),
+        equals(<BigInt>{idx, idx + BigInt.one}),
+      );
+
+      // Unmodifiable generatedIndices + generatedKeyRefs work across combine,
+      // reused merge, and compact without throwing UnsupportedError.
+      final Map<String, dynamic> mUnmod = Map<String, dynamic>.identity()
+        ..[kA] = 'first'
+        ..['hole'] = const Undefined();
+      Utils.markOverflowBigInt(
+        mUnmod,
+        idx,
+        generatedIndices: Set<BigInt>.unmodifiable(<BigInt>[idx]),
+        generatedKeyRefs: Set<String>.unmodifiable(<String>[kA]),
+      );
+      Utils.combine(mUnmod, 'second');
+      expect(
+        Utils.getOverflowGeneratedIndices(mUnmod),
+        equals(<BigInt>{idx, idx + BigInt.one}),
+      );
+      Utils.compact(mUnmod);
+      expect(mUnmod.containsKey('hole'), isFalse);
+      expect(
+        Utils.getOverflowGeneratedIndices(mUnmod),
+        equals(<BigInt>{idx, idx + BigInt.one}),
+      );
     });
 
     test(

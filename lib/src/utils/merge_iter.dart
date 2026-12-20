@@ -159,6 +159,7 @@ extension _MergeIter on _MergeSession {
         return;
       }
 
+      _invalidateStaleGeneratedKey(mergeTarget, targetKey);
       mergeTarget[targetKey] = entryValue;
       recordLiveNumericKey(mergeTarget, targetKey);
       _applyPostKeyMetadata(
