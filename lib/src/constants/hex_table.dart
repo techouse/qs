@@ -1,4 +1,4 @@
-part of '../utils.dart';
+part of '../utils/codec.dart';
 
 /// Precomputed "%XX" strings for every possible byte (0x00–0xFF).
 ///
@@ -13,7 +13,7 @@ part of '../utils.dart';
 /// - Order and length (256) are significant—code relies on direct indexing.
 /// - Entries are **byte‑oriented** (not code point aware). Multi‑byte UTF‑8 is
 ///   handled by the caller; each produced byte indexes this table.
-/// - Keep in sync with percent-encoding helpers in `utils.dart`.
+/// - Keep in sync with percent-encoding helpers in `utils/codec.dart`.
 const List<String> hexTable = [
   '%00',
   '%01',
