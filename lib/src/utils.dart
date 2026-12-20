@@ -111,14 +111,22 @@ final class Utils {
   static BigInt? getOverflowIndex(final Map<dynamic, dynamic> obj) =>
       _getOverflowIndexOrNull(obj);
 
-  /// Returns the tracked generated overflow indices (`> maxSafeArrayIndex`), or `null`.
+  /// Returns the internal set of tracked generated overflow indices
+  /// (`> maxSafeArrayIndex`), or `null`.
+  ///
+  /// Intended for `@internal` and test inspection; callers must not mutate the
+  /// returned set.
   @internal
   static Set<BigInt>? getOverflowGeneratedIndices(
     final Map<dynamic, dynamic> obj,
   ) =>
       _getOverflowGeneratedIndices(obj);
 
-  /// Returns the tracked generated key references on pure identity maps, or `null`.
+  /// Returns the internal set of tracked generated `String` key references on
+  /// identity-keyed overflow maps, or `null`.
+  ///
+  /// Intended for `@internal` and test inspection; callers must not mutate the
+  /// returned set.
   @internal
   static Set<String>? getOverflowGeneratedKeyRefs(
     final Map<dynamic, dynamic> obj,

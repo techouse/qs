@@ -76,6 +76,35 @@ Set<Type> _identityMapTypes<K>() => <Type>{
       HashMap<K, bool?>.identity().runtimeType,
     };
 
+/// `true` on runtimes where distinct `String` objects with identical text can
+/// exist (Dart VM); `false` on JavaScript (`dart2js`) where equal strings are
+/// always identical.
+final bool _hasDistinctEqualStrings =
+    !identical('qs', String.fromCharCodes(const <int>[0x71, 0x73]));
+
+/// Probes an unclassified map with a read-only `containsKey` check on its
+/// first `String` key of length > 1 (single-char ASCII strings are
+/// canonicalized on Dart VM). When proven to compare `String` keys by
+/// reference identity, stickily records [_broadIdentityMaps] and returns
+/// `true`; returns `false` if proven value-based, or `null` if no probeable
+/// key exists (or on JS).
+bool? _probeExternalStringIdentity(final Map<dynamic, dynamic> map) {
+  if (!_hasDistinctEqualStrings) return null;
+  for (final dynamic k in map.keys) {
+    if (k is String && k.length > 1) {
+      final String probe = String.fromCharCodes(k.codeUnits);
+      if (!identical(probe, k)) {
+        if (map.containsKey(probe)) {
+          return false;
+        }
+        _broadIdentityMaps[map] = true;
+        return true;
+      }
+    }
+  }
+  return null;
+}
+
 /// Caches identity-map classification once on externally constructed maps when
 /// they receive overflow or conflict metadata, keeping hot-path checks free of
 /// `runtimeType` and `Set<Type>` lookups.
@@ -86,76 +115,59 @@ void _cacheExternalIdentityMap(final Map<dynamic, dynamic> map) {
     return;
   }
   final Type type = map.runtimeType;
-  if (type == _plainStringMapType || type == _plainDynamicMapType) return;
+  if (type == _plainStringMapType ||
+      type == _plainDynamicMapType ||
+      map is SplayTreeMap ||
+      _ordinaryValueMapTypes.contains(type)) {
+    return;
+  }
   if (_stringIdentityMapTypes.contains(type)) {
     _pureIdentityMaps[map] = true;
   } else if (_broadIdentityMapTypes.contains(type)) {
     _broadIdentityMaps[map] = true;
+  } else {
+    _probeExternalStringIdentity(map);
   }
 }
 
 /// Returns `true` for internally allocated pure-identity maps and externally
 /// created `String`-keyed identity maps cached at overflow/conflict mark time.
 ///
-/// Broad-key identity maps (e.g. `Map<dynamic, dynamic>.identity()`) are
-/// tracked separately in [_broadIdentityMaps]; callers needing reference-based
-/// generated-key provenance or exact-text key scans should use
-/// [_usesGeneratedKeyRefs] and [_needsExactStringKeyScan].
+/// Broad-key identity maps (e.g. `Map<dynamic, dynamic>.identity()`) and
+/// probed custom identity maps are tracked in [_broadIdentityMaps]; callers
+/// needing reference-based generated-key provenance or exact-text key scans
+/// should use [_usesGeneratedKeyRefs] and [_needsExactStringKeyScan].
 bool _isPureIdentityMap(final Map<dynamic, dynamic> map) =>
     _pureIdentityMaps[map] == true;
 
-/// Filters [generatedKeyRefs] according to [obj]'s `String` key-equality
-/// semantics at overflow marking time:
-/// - Pure-identity and cached broad-key identity maps retain identity refs.
-/// - Hybrid maps, `SplayTreeMap`, verified ordinary value-equality maps
-///   ([_ordinaryValueMapTypes]), and any other map whose `String` keys match
-///   by value (verified via a read-only `containsKey` probe on VM) drop
-///   attached refs so they remain strictly value-based.
-/// - Custom identity maps (such as closure-based `LinkedHashMap` comparing
-///   keys via `identical`) retain identity refs.
+/// Filters [generatedKeyRefs] according to [obj]'s sticky identity
+/// classification ([_usesGeneratedKeyRefs]) at overflow marking time.
 ///
-/// External callers pass through [Utils.markOverflowBigInt], which defensively
-/// copies incoming sets into owned mutable containers; internal callers pass
-/// fresh owned sets directly into [_markOverflowBigInt] with zero copy.
+/// Ordinary value-equality maps, hybrid maps, `SplayTreeMap`, and unclassified
+/// maps without a probeable `String` key (`length > 1`) drop attached refs and
+/// stay value-based (matching Stage D checkpoint `B`). External callers pass
+/// through [Utils.markOverflowBigInt], which defensively copies incoming sets
+/// into owned mutable containers; internal callers pass fresh owned sets
+/// directly into [_markOverflowBigInt] with zero copy.
 Set<String>? _normalizeGeneratedKeyRefs(
   final Map<dynamic, dynamic> obj,
   final Set<String>? generatedKeyRefs,
 ) {
   if (generatedKeyRefs == null || generatedKeyRefs.isEmpty) return null;
-  if (_pureIdentityMaps[obj] == true || _broadIdentityMaps[obj] == true) {
-    return generatedKeyRefs;
-  }
-  if (_hybridIdentityMaps[obj] == true ||
-      obj is SplayTreeMap ||
-      _ordinaryValueMapTypes.contains(obj.runtimeType)) {
-    return null;
-  }
-  for (final dynamic k in obj.keys) {
-    if (k is String && k.length > 1) {
-      final String probe = String.fromCharCodes(k.codeUnits);
-      if (!identical(probe, k)) {
-        return obj.containsKey(probe) ? null : generatedKeyRefs;
-      }
-    }
-  }
-  return generatedKeyRefs;
+  return _usesGeneratedKeyRefs(obj) ? generatedKeyRefs : null;
 }
 
 /// Returns `true` if generated overflow provenance on [map] must be matched by
 /// exact `String` key reference (`_overflowGeneratedKeyRefs[map]`).
 ///
-/// Covers internally allocated pure-identity maps, externally created identity
-/// maps cached at mark time, and custom identity maps whose caller-attached
-/// `generatedKeyRefs` survived [_normalizeGeneratedKeyRefs]. Compaction and
-/// absent-key invalidation clear `_overflowGeneratedIndices` whenever refs
-/// drain to empty, preventing a custom map from flipping back to value mode.
-bool _usesGeneratedKeyRefs(final Map<dynamic, dynamic> map) {
-  if (_pureIdentityMaps[map] == true || _broadIdentityMaps[map] == true) {
-    return true;
-  }
-  final Set<String>? refs = _overflowGeneratedKeyRefs[map];
-  return refs != null && refs.isNotEmpty;
-}
+/// Purely sticky classification: true iff [map] is tracked in
+/// [_pureIdentityMaps] or [_broadIdentityMaps] (including external identity
+/// maps proven by [_probeExternalStringIdentity]). Never depends on whether
+/// `_overflowGeneratedKeyRefs[map]` is currently non-empty, so draining refs
+/// during invalidation or compaction cannot flip an identity map back to value
+/// mode.
+bool _usesGeneratedKeyRefs(final Map<dynamic, dynamic> map) =>
+    _pureIdentityMaps[map] == true || _broadIdentityMaps[map] == true;
 
 /// Returns `true` if `containsKey(candidateStr)` on [map] cannot be trusted
 /// for ASCII numeric string-value occupancy checks (identity maps compare
@@ -322,6 +334,9 @@ void _recordOverflowGenerated(
   if (index <= Utils.maxSafeArrayIndex) return;
   final Set<BigInt> indices = _overflowGeneratedIndices[map] ??= <BigInt>{};
   indices.add(index);
+  if (!_usesGeneratedKeyRefs(map)) {
+    _cacheExternalIdentityMap(map);
+  }
   if (_usesGeneratedKeyRefs(map)) {
     final Set<String> refs =
         _overflowGeneratedKeyRefs[map] ??= Set<String>.identity();
@@ -331,7 +346,11 @@ void _recordOverflowGenerated(
 
 /// Invalidates stale generated-key provenance for [key] before writing a
 /// previously absent key to a reused overflow map (and before recording any
-/// genuine source provenance). Runs in O(1) without rescanning [map].
+/// genuine source provenance).
+///
+/// Avoids rescanning [map]: returns after one `Expando` read when no generated
+/// indices exist, uses identity-set removal in ref mode, and bounded decimal
+/// parsing (proportional to the digit count of the max index) in value mode.
 void _invalidateStaleGeneratedKey(
   final Map<dynamic, dynamic> map,
   final dynamic key,

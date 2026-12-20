@@ -26,8 +26,8 @@ final Expando<Set<BigInt>> _overflowGeneratedIndices =
     Expando<Set<BigInt>>('qsOverflowGeneratedIndices');
 
 /// Tracks exact generated `String` key references on identity-keyed overflow
-/// maps (pure-identity, cached broad-key identity, and custom maps with
-/// caller-attached key references; see `_usesGeneratedKeyRefs`).
+/// maps classified in `_pureIdentityMaps` or `_broadIdentityMaps`
+/// (see `_usesGeneratedKeyRefs`).
 final Expando<Set<String>> _overflowGeneratedKeyRefs =
     Expando<Set<String>>('qsOverflowGeneratedKeyRefs');
 
@@ -47,8 +47,11 @@ final Expando<bool> _pureIdentityMaps = Expando<bool>('qsPureIdentityMaps');
 /// Tracks maps allocated with hybrid equality (`String` by value, non-`String` by identity).
 final Expando<bool> _hybridIdentityMaps = Expando<bool>('qsHybridIdentityMaps');
 
-/// Tracks externally created broad-key identity maps (e.g. `Map<dynamic, dynamic>.identity()`)
-/// cached once at overflow/conflict marking time to avoid per-key `runtimeType` lookups.
+/// Tracks externally created broad-key identity maps (e.g.
+/// `Map<dynamic, dynamic>.identity()`) and unclassified identity maps proven
+/// by `_probeExternalStringIdentity` (such as `Map<String, String?>.identity()`
+/// or closure-based identity `LinkedHashMap`), cached stickily at marking or
+/// generated-key recording time.
 final Expando<bool> _broadIdentityMaps = Expando<bool>('qsBroadIdentityMaps');
 
 /// Tracks lists created by [Utils.copyInputValue] that may be aliased or cyclic in structured input.
