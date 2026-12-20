@@ -100,6 +100,13 @@ void main() {
       (n) => join(n, (i) => i.isEven ? 'a=v$i' : 'a[]=v$i'),
       roomy,
     ),
+    'leading empty-bracket numeric collisions': (
+      (n) => <String>[
+            for (int i = 0; i < n; i++) '[][$i]=x$i',
+            for (int i = 0; i < n; i++) '$i=y$i',
+          ].join('&'),
+      (n) => DecodeOptions(listLimit: n * 4 + 10, parameterLimit: n * 4 + 10),
+    ),
   };
 
   int work(final Object input, final DecodeOptions options) {

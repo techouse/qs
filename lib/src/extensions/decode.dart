@@ -1165,30 +1165,111 @@ extension _$Decode on QS {
     return splitAt;
   }
 
-  /// Computes the collision root for a structured [key].
+  /// Records the top-level root key(s) that a leading structured [key]
+  /// (one with `_firstStructuredSplitIndex == 0`) can materialize in `obj`.
   ///
-  /// This uses `_splitKeyIntoSegments` so root extraction follows the same
-  /// dot/bracket/depth rules as full decode. For leading bracket keys like
-  /// `[]` the root normalizes to `'0'` to match existing merge semantics.
-  static String _leadingStructuredRoot(
+  /// Uses `_splitKeyIntoSegments` with `strictDepth: false` so pre-scanning
+  /// mirrors `_parseObject` without throwing depth errors ahead of earlier
+  /// keys' limit checks.
+  ///
+  /// Returns the dense slot count contributed by an all-empty bracket chain
+  /// (`[]`, `[][]`, ...) when `options.parseLists` is true, or `0` otherwise.
+  static int _recordLeadingStructuredRoots(
     final String key,
+    final dynamic value,
     final DecodeOptions options,
+    final Set<String> roots,
+    final Set<Object> visitedEmptyContainers,
   ) {
     final List<String> segments = _$Decode._splitKeyIntoSegments(
       originalKey: key,
       allowDots: options.allowDots,
       maxDepth: options.depth,
-      strictDepth: options.strictDepth,
+      strictDepth: false,
     );
-    if (segments.isEmpty) return key;
+    if (segments.isEmpty) {
+      roots.add(key);
+      return 0;
+    }
 
     final String first = segments.first;
-    if (!first.startsWith('[')) return first;
+    if (first != '[]') {
+      if (!first.startsWith('[')) {
+        roots.add(first);
+        return 0;
+      }
+      final bool wasBracketed = first.endsWith(']');
+      final String cleanRoot =
+          wasBracketed ? first.substring(1, first.length - 1) : first;
+      final String decodedRoot =
+          options.decodeDotInKeys && cleanRoot.contains('%2')
+              ? cleanRoot.replaceAll('%2E', '.').replaceAll('%2e', '.')
+              : cleanRoot;
+      roots.add(decodedRoot.isEmpty ? '0' : decodedRoot);
+      return 0;
+    }
 
-    final int last = first.lastIndexOf(']');
-    final String cleanRoot =
-        last > 0 ? first.substring(1, last) : first.substring(1);
-    return cleanRoot.isEmpty ? '0' : cleanRoot;
+    // `first == '[]'`: when list parsing is disabled, `[]` maps solely to `'0'`.
+    if (!options.parseLists) {
+      roots.add('0');
+      return 0;
+    }
+
+    int emptyPrefix = 0;
+    while (emptyPrefix < segments.length && segments[emptyPrefix] == '[]') {
+      emptyPrefix++;
+    }
+
+    if (emptyPrefix < segments.length) {
+      final String next = segments[emptyPrefix];
+      if (next.startsWith('[') && next.endsWith(']')) {
+        final String cleanNext = next.substring(1, next.length - 1);
+        final String decodedNext =
+            options.decodeDotInKeys && cleanNext.contains('%2')
+                ? cleanNext.replaceAll('%2E', '.').replaceAll('%2e', '.')
+                : cleanNext;
+        if (Utils.parseCanonicalIndex(decodedNext) != null) {
+          roots.add(decodedNext);
+          return 0;
+        }
+      }
+      roots.add('0');
+      return 0;
+    }
+
+    // All segments are `[]` (`[]`, `[][]`, `[][][]`, ...).
+    if (Utils.isOverflow(value)) {
+      if (value is Map && visitedEmptyContainers.add(value)) {
+        for (final dynamic k in value.keys) {
+          if (k is String) {
+            roots.add(k);
+          }
+        }
+      }
+      return 0;
+    }
+
+    if (value is SparseList) {
+      if (visitedEmptyContainers.add(value)) {
+        for (final int idx in value.definedIndices) {
+          roots.add(idx.toString());
+        }
+      }
+      return 0;
+    }
+
+    if (options.allowEmptyLists &&
+        (value == '' || (options.strictNullHandling && value == null))) {
+      return 0;
+    }
+
+    if (value is List) {
+      return value.length;
+    }
+
+    // Scalar, non-overflow map (GrFPV), or lazy Iterable (never consumed here):
+    // wraps into a 1-element list at slot `'0'`.
+    return 1;
   }
 
   /// Pre-scans tokenized keys for decode fast-path decisions.
@@ -1197,7 +1278,8 @@ extension _$Decode on QS {
   /// - [StructuredKeyScan.hasAnyStructuredSyntax] for flat-query early return
   /// - [StructuredKeyScan.structuredKeys] for per-key bypass checks
   /// - [StructuredKeyScan.structuredRoots] to preserve flat/structured root
-  ///   collision behavior (for example `a=1` with `a[b]=2`)
+  ///   collision behavior (for example `a=1` with `a[b]=2`, `[][1]=x` with
+  ///   `1=y`, or repeated all-empty chains `[][]=x&[][]=b` with `1=y`)
   static StructuredKeyScan _scanStructuredKeys(
     final Map<String, dynamic> tempObj,
     final DecodeOptions options,
@@ -1207,14 +1289,27 @@ extension _$Decode on QS {
     final bool allowDots = options.allowDots;
     final Set<String> roots = <String>{};
     final Set<String> structuredKeys = <String>{};
-    for (final String key in tempObj.keys) {
+    final Set<Object> visitedEmptyContainers = Set<Object>.identity();
+    int maxDenseEmptyListLen = 0;
+
+    for (final MapEntry<String, dynamic> entry in tempObj.entries) {
+      final String key = entry.key;
       final int splitAt = _firstStructuredSplitIndex(key, allowDots);
 
       if (splitAt < 0) continue;
       structuredKeys.add(key);
 
       if (splitAt == 0) {
-        roots.add(_leadingStructuredRoot(key, options));
+        final int denseLen = _recordLeadingStructuredRoots(
+          key,
+          entry.value,
+          options,
+          roots,
+          visitedEmptyContainers,
+        );
+        if (denseLen > maxDenseEmptyListLen) {
+          maxDenseEmptyListLen = denseLen;
+        }
       } else {
         roots.add(key.substring(0, splitAt));
       }
@@ -1222,25 +1317,12 @@ extension _$Decode on QS {
 
     if (structuredKeys.isEmpty) return const StructuredKeyScan.empty();
 
-    // A repeated top-level `[]` group contributes indices `0..n-1` (or its
-    // overflow map's numeric keys). Add any colliding plain numeric key from
-    // `tempObj` to `roots` so it merges instead of taking the flat overwrite
-    // fast path and silently dropping values.
-    final dynamic appendGroup = tempObj['[]'];
-    if (appendGroup is List) {
-      final BigInt groupLen = BigInt.from(appendGroup.length);
+    if (maxDenseEmptyListLen > 0) {
+      final BigInt denseLimit = BigInt.from(maxDenseEmptyListLen);
       for (final String key in tempObj.keys) {
         if (structuredKeys.contains(key)) continue;
         final BigInt? index = Utils.parseCanonicalIndex(key);
-        if (index != null && index < groupLen) {
-          roots.add(key);
-        }
-      }
-    } else if (appendGroup is Map) {
-      for (final String key in tempObj.keys) {
-        if (structuredKeys.contains(key)) continue;
-        if (appendGroup.containsKey(key) &&
-            Utils.parseCanonicalIndex(key) != null) {
+        if (index != null && index < denseLimit) {
           roots.add(key);
         }
       }
