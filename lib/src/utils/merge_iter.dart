@@ -27,8 +27,8 @@ extension _MergeIter on _MergeSession {
         ? _resolveReplacement(frame.sourceMap!, widenedReplacements)
             as Map<dynamic, dynamic>
         : null;
-    final bool liveSourceIsPure =
-        liveSourceMap != null && _isPureIdentityMap(liveSourceMap);
+    bool liveSourceIsPure = frame.sourceIsPureIdentity ||
+        (liveSourceMap != null && _isPureIdentityMap(liveSourceMap));
     if (liveSourceIsPure) {
       frame.sourceIsPureIdentity = true;
     }
@@ -37,6 +37,10 @@ extension _MergeIter on _MergeSession {
       frame.lastCheckedSourceMap = liveSourceMap;
       final _MapKeyMode liveTargetMode = _mapKeyMode(mergeTarget);
       final _MapKeyMode liveSourceMode = _mapKeyMode(liveSourceMap);
+      if (liveSourceMode == _MapKeyMode.pureIdentity) {
+        liveSourceIsPure = true;
+        frame.sourceIsPureIdentity = true;
+      }
       final _MapKeyMode combinedLiveMode =
           _combineKeyModes(liveTargetMode, liveSourceMode);
       if (combinedLiveMode != liveTargetMode) {
@@ -120,13 +124,13 @@ extension _MergeIter on _MergeSession {
             !(_isMergeContainer(childTarget) &&
                 _isMergeContainer(entryValue))) {
           // Taken index, not two containers: append after the highest one.
+          final bool exactScan = _needsExactStringKeyScan(mergeTarget);
           final (BigInt nextIndex, String nextKey) = _nextFreeIndex(
             mergeTarget,
             _getOverflowIndex(mergeTarget),
             liveNumericKeys:
-                _isPureIdentityMap(mergeTarget) || mergeTarget is SplayTreeMap
-                    ? getLiveUniqueNumericKeys(mergeTarget)
-                    : null,
+                exactScan ? getLiveUniqueNumericKeys(mergeTarget) : null,
+            assumeDirectContainsKey: !exactScan,
           );
           mergeTarget[nextKey] = entryValue;
           recordLiveNumericKey(mergeTarget, nextKey);

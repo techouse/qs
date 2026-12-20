@@ -23,10 +23,9 @@ Map<dynamic, dynamic> _appendOverflow(
 }) {
   BigInt currentMax = _getOverflowIndex(target);
   final BigInt? limitBig = listLimit != null ? BigInt.from(listLimit) : null;
+  final bool exactScan = _needsExactStringKeyScan(target);
   final Set<String>? exactKeys =
-      (_isPureIdentityMap(target) || target is SplayTreeMap)
-          ? _collectExactStringKeys(target)
-          : null;
+      exactScan ? _collectExactStringKeys(target) : null;
   for (final MapEntry<dynamic, dynamic> entry in source.entries.toList()) {
     final dynamic key = entry.key;
     final BigInt? idx = key is String
@@ -38,6 +37,7 @@ Map<dynamic, dynamic> _appendOverflow(
       target,
       idx == null ? currentMax : offset + idx - BigInt.one,
       cachedExactStringKeys: exactKeys,
+      assumeDirectContainsKey: !exactScan,
     );
     if (throwOnLimitExceeded &&
         listLimit != null &&
@@ -73,16 +73,16 @@ dynamic _combine(
       );
     }
     BigInt currentMax = _getOverflowIndex(overflowMap);
+    final bool exactScan = _needsExactStringKeyScan(overflowMap);
     final Set<String>? exactKeys =
-        (_isPureIdentityMap(overflowMap) || overflowMap is SplayTreeMap)
-            ? _collectExactStringKeys(overflowMap)
-            : null;
+        exactScan ? _collectExactStringKeys(overflowMap) : null;
     if (b is Iterable) {
       for (final dynamic item in b) {
         final (BigInt nextIdx, String nextKey) = _nextFreeIndex(
           overflowMap,
           currentMax,
           cachedExactStringKeys: exactKeys,
+          assumeDirectContainsKey: !exactScan,
         );
         overflowMap[nextKey] = item;
         exactKeys?.add(nextKey);
@@ -94,6 +94,7 @@ dynamic _combine(
         overflowMap,
         currentMax,
         cachedExactStringKeys: exactKeys,
+        assumeDirectContainsKey: !exactScan,
       );
       overflowMap[nextKey] = b;
       currentMax = nextIdx;

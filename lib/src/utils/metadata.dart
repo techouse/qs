@@ -1,17 +1,19 @@
 // Overflow, conflict, and identity-map side-channel metadata owned by `Utils`.
 //
 // Responsibilities:
-// - Owns all 8 library-private `Expando` tables (`_overflowIndex`,
+// - Owns all 9 library-private `Expando` tables (`_overflowIndex`,
 //   `_overflowGeneratedIndices`, `_overflowGeneratedKeyRefs`, `_namedOverflow`,
 //   `_conflictIndex`, `_pureIdentityMaps`, `_hybridIdentityMaps`,
-//   `_copiedInputList`) so shared mutable identity-sensitive metadata lives in
-//   one auditable location.
+//   `_broadIdentityMaps`, `_copiedInputList`) so shared mutable
+//   identity-sensitive metadata lives in one auditable location.
 // - Owns canonical numeric index parsing (Decision D9) and overflow/conflict
 //   marking and inspection helpers.
 //
-// Dependencies: `Utils.maxSafeArrayIndex`, `_countWork`, and `_isPureIdentityMap`.
-// Note: `_pureIdentityMaps`/`_hybridIdentityMaps` are maintained by `map_keys.dart`;
-// `_copiedInputList` is maintained by `copy.dart` and read by `merge.dart`.
+// Dependencies: `Utils.maxSafeArrayIndex`, `_countWork`,
+// `_cacheExternalIdentityMap`, and `_usesGeneratedKeyRefs`.
+// Note: `_pureIdentityMaps`/`_hybridIdentityMaps`/`_broadIdentityMaps` are
+// maintained by `map_keys.dart`; `_copiedInputList` is maintained by
+// `copy.dart` and read by `merge.dart`.
 
 part of '../utils.dart';
 
@@ -39,6 +41,10 @@ final Expando<bool> _pureIdentityMaps = Expando<bool>('qsPureIdentityMaps');
 
 /// Tracks maps allocated with hybrid equality (`String` by value, non-`String` by identity).
 final Expando<bool> _hybridIdentityMaps = Expando<bool>('qsHybridIdentityMaps');
+
+/// Tracks externally created broad-key identity maps (e.g. `Map<dynamic, dynamic>.identity()`)
+/// cached once at overflow/conflict marking time to avoid per-key `runtimeType` lookups.
+final Expando<bool> _broadIdentityMaps = Expando<bool>('qsBroadIdentityMaps');
 
 /// Tracks lists created by [Utils.copyInputValue] that may be aliased or cyclic in structured input.
 final Expando<bool> _copiedInputList = Expando<bool>('qsCopiedInputList');
@@ -84,7 +90,7 @@ BigInt? _parseLiveGeneratedIndex(
   if (key is! String) return null;
   final Set<BigInt>? gens = _overflowGeneratedIndices[map];
   if (gens == null || gens.isEmpty) return null;
-  if (_isPureIdentityMap(map)) {
+  if (_usesGeneratedKeyRefs(map)) {
     final Set<String>? refs = _overflowGeneratedKeyRefs[map];
     if (refs == null || !refs.contains(key)) return null;
   }
@@ -107,6 +113,7 @@ T _markOverflowBigInt<T extends Map<dynamic, dynamic>>(
   final Set<BigInt>? generatedIndices,
   final Set<String>? generatedKeyRefs,
 }) {
+  _cacheExternalIdentityMap(obj);
   _overflowIndex[obj] = maxIndex;
   _overflowGeneratedIndices[obj] =
       (generatedIndices != null && generatedIndices.isNotEmpty)
@@ -161,6 +168,9 @@ T _markConflict<T extends Object>(
   final T obj,
   final BigInt maxIndex,
 ) {
+  if (obj is Map<dynamic, dynamic>) {
+    _cacheExternalIdentityMap(obj);
+  }
   _conflictIndex[obj] = maxIndex;
   return obj;
 }

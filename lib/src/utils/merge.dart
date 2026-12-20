@@ -77,16 +77,16 @@ dynamic _enforceListLimit(
   if (targetGen == null || targetGen.isEmpty) return (null, null);
 
   final int maxDigits = _getOverflowIndex(currentTarget).toString().length;
-  final bool targetWasPure = _isPureIdentityMap(currentTarget);
+  final bool targetUsesKeyRefs = _usesGeneratedKeyRefs(currentTarget);
   final Set<String>? targetRefs =
-      targetWasPure ? _overflowGeneratedKeyRefs[currentTarget] : null;
+      targetUsesKeyRefs ? _overflowGeneratedKeyRefs[currentTarget] : null;
   final Set<BigInt> liveGen = <BigInt>{};
   final Set<String>? liveRefs =
       destIsPureIdentity ? Set<String>.identity() : null;
 
   for (final dynamic k in currentTarget.keys) {
     if (k is! String) continue;
-    if (targetWasPure && (targetRefs == null || !targetRefs.contains(k))) {
+    if (targetUsesKeyRefs && (targetRefs == null || !targetRefs.contains(k))) {
       continue;
     }
     final BigInt? idx = _parseBoundedGeneratedIndex(k, maxDigits);

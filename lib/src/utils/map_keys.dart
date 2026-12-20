@@ -49,8 +49,46 @@ Set<Type> _identityMapTypes<K>() => <Type>{
       HashMap<K, bool?>.identity().runtimeType,
     };
 
+/// Caches identity-map classification once on externally constructed maps when
+/// they receive overflow or conflict metadata, keeping hot-path checks free of
+/// `runtimeType` and `Set<Type>` lookups.
+void _cacheExternalIdentityMap(final Map<dynamic, dynamic> map) {
+  if (_pureIdentityMaps[map] == true ||
+      _hybridIdentityMaps[map] == true ||
+      _broadIdentityMaps[map] == true) {
+    return;
+  }
+  final Type type = map.runtimeType;
+  if (type == _plainStringMapType || type == _plainDynamicMapType) return;
+  if (_stringIdentityMapTypes.contains(type)) {
+    _pureIdentityMaps[map] = true;
+  } else if (_broadIdentityMapTypes.contains(type)) {
+    _broadIdentityMaps[map] = true;
+  }
+}
+
 bool _isPureIdentityMap(final Map<dynamic, dynamic> map) =>
     _pureIdentityMaps[map] == true;
+
+/// Returns `true` if generated overflow provenance on [map] must be matched by
+/// exact `String` key reference (`_overflowGeneratedKeyRefs[map]`), covering
+/// internally allocated pure-identity maps, externally created identity maps
+/// cached at mark time, and custom maps with caller-attached `generatedKeyRefs`.
+bool _usesGeneratedKeyRefs(final Map<dynamic, dynamic> map) {
+  if (_pureIdentityMaps[map] == true || _broadIdentityMaps[map] == true) {
+    return true;
+  }
+  final Set<String>? refs = _overflowGeneratedKeyRefs[map];
+  return refs != null && refs.isNotEmpty;
+}
+
+/// Returns `true` if `containsKey(candidateStr)` on [map] cannot be trusted
+/// for ASCII numeric string-value occupancy checks (identity maps compare
+/// `String` keys by reference; `SplayTreeMap` may use a custom comparator).
+bool _needsExactStringKeyScan(final Map<dynamic, dynamic> map) =>
+    _pureIdentityMaps[map] == true ||
+    _broadIdentityMaps[map] == true ||
+    map is SplayTreeMap;
 
 bool _isHybridIdentityMap(final Map<dynamic, dynamic> map) =>
     _hybridIdentityMaps[map] == true;
@@ -171,6 +209,7 @@ Map<String, String?> _buildPreExistingUniqueStringKeys(
   final BigInt currentMax, {
   final Set<String>? cachedExactStringKeys,
   final Map<String, String?>? liveNumericKeys,
+  final bool assumeDirectContainsKey = false,
 }) {
   BigInt candidate = currentMax + BigInt.one;
   if (liveNumericKeys != null) {
@@ -181,7 +220,7 @@ Map<String, String?> _buildPreExistingUniqueStringKeys(
     }
     return (candidate, candidateStr);
   }
-  if (_isPureIdentityMap(target) || target is SplayTreeMap) {
+  if (!assumeDirectContainsKey && _needsExactStringKeyScan(target)) {
     final Set<String> exactKeys =
         cachedExactStringKeys ?? _collectExactStringKeys(target);
     String candidateStr = candidate.toString();
@@ -208,7 +247,7 @@ void _recordOverflowGenerated(
   if (index <= Utils.maxSafeArrayIndex) return;
   final Set<BigInt> indices = _overflowGeneratedIndices[map] ??= <BigInt>{};
   indices.add(index);
-  if (_isPureIdentityMap(map)) {
+  if (_usesGeneratedKeyRefs(map)) {
     final Set<String> refs =
         _overflowGeneratedKeyRefs[map] ??= Set<String>.identity();
     refs.add(keyStr);
@@ -226,19 +265,19 @@ void _copyMapMetadata(
     Set<String>? dstRefs;
     if (srcGen != null && srcGen.isNotEmpty) {
       final int maxDigits = maxIndex.toString().length;
-      final bool srcWasPure = _isPureIdentityMap(src);
-      final bool dstIsPure = _isPureIdentityMap(dst);
+      final bool srcUsesKeyRefs = _usesGeneratedKeyRefs(src);
+      final bool dstUsesKeyRefs = _usesGeneratedKeyRefs(dst);
       final Set<String>? srcRefs =
-          srcWasPure ? _overflowGeneratedKeyRefs[src] : null;
+          srcUsesKeyRefs ? _overflowGeneratedKeyRefs[src] : null;
       for (final dynamic k in src.keys) {
         if (k is! String) continue;
-        if (srcWasPure && (srcRefs == null || !srcRefs.contains(k))) {
+        if (srcUsesKeyRefs && (srcRefs == null || !srcRefs.contains(k))) {
           continue;
         }
         final BigInt? idx = _parseBoundedGeneratedIndex(k, maxDigits);
         if (idx != null && srcGen.contains(idx)) {
           (dstGen ??= <BigInt>{}).add(idx);
-          if (dstIsPure) {
+          if (dstUsesKeyRefs) {
             (dstRefs ??= Set<String>.identity()).add(k);
           }
         }

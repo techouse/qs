@@ -198,7 +198,7 @@ final class _GeneratedKeyCleanup {
   static _GeneratedKeyCleanup? forMap(final Map<dynamic, dynamic> map) {
     final Set<BigInt>? genIndices = _overflowGeneratedIndices[map];
     if (genIndices == null || genIndices.isEmpty) return null;
-    final bool enforceKeyRefs = _isPureIdentityMap(map);
+    final bool enforceKeyRefs = _usesGeneratedKeyRefs(map);
     final Set<String>? genKeyRefs =
         enforceKeyRefs ? _overflowGeneratedKeyRefs[map] : null;
     return _GeneratedKeyCleanup._(

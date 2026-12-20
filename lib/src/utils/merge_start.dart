@@ -272,13 +272,13 @@ extension _MergeStart on _MergeSession {
     if (_isOverflow(currentTarget)) {
       final Map<dynamic, dynamic> appendTarget =
           _owned(currentTarget, copyMemo, copiedContainers);
+      final bool exactScan = _needsExactStringKeyScan(appendTarget);
       final (BigInt newIndex, String newKeyStr) = _nextFreeIndex(
         appendTarget,
         _getOverflowIndex(appendTarget),
         liveNumericKeys:
-            _isPureIdentityMap(appendTarget) || appendTarget is SplayTreeMap
-                ? getLiveUniqueNumericKeys(appendTarget)
-                : null,
+            exactScan ? getLiveUniqueNumericKeys(appendTarget) : null,
+        assumeDirectContainsKey: !exactScan,
       );
       appendTarget[newKeyStr] = currentSource;
       recordLiveNumericKey(appendTarget, newKeyStr);
@@ -292,13 +292,13 @@ extension _MergeStart on _MergeSession {
     if ((frame.options?.strictMerge ?? true) && _isConflict(currentTarget)) {
       final Map<dynamic, dynamic> appendTarget =
           _owned(currentTarget, copyMemo, copiedContainers);
+      final bool exactScan = _needsExactStringKeyScan(appendTarget);
       final (BigInt nextConflict, String nextKeyStr) = _nextFreeIndex(
         appendTarget,
         _getConflictIndex(appendTarget),
         liveNumericKeys:
-            _isPureIdentityMap(appendTarget) || appendTarget is SplayTreeMap
-                ? getLiveUniqueNumericKeys(appendTarget)
-                : null,
+            exactScan ? getLiveUniqueNumericKeys(appendTarget) : null,
+        assumeDirectContainsKey: !exactScan,
       );
       if (frame.options != null &&
           frame.options!.throwOnLimitExceeded &&
@@ -520,14 +520,14 @@ extension _MergeStart on _MergeSession {
     final BigInt sourceMax = _getOverflowIndex(currentSource);
     final BigInt shift = BigInt.one;
     final bool isPureIdentity = mode == _MapKeyMode.pureIdentity;
-    final bool sourceWasPureIdentity = _isPureIdentityMap(currentSource);
+    final bool sourceUsesKeyRefs = _usesGeneratedKeyRefs(currentSource);
 
     final Set<BigInt>? sourceGenIndices =
         _overflowGeneratedIndices[currentSource];
     final bool hasSourceGen =
         sourceGenIndices != null && sourceGenIndices.isNotEmpty;
     final int sourceMaxDigits = hasSourceGen ? sourceMax.toString().length : 0;
-    final Set<String>? sourceGenRefs = (hasSourceGen && sourceWasPureIdentity)
+    final Set<String>? sourceGenRefs = (hasSourceGen && sourceUsesKeyRefs)
         ? _overflowGeneratedKeyRefs[currentSource]
         : null;
 
@@ -545,7 +545,7 @@ extension _MergeStart on _MergeSession {
           continue;
         }
         if (hasSourceGen) {
-          final bool refMatches = !sourceWasPureIdentity ||
+          final bool refMatches = !sourceUsesKeyRefs ||
               (sourceGenRefs != null && sourceGenRefs.contains(k));
           if (refMatches) {
             final BigInt? genIdx =
