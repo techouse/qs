@@ -53,21 +53,7 @@ Map<dynamic, dynamic> _appendOverflow(
   return target;
 }
 
-/// Concatenates two values, spreading iterables.
-///
-/// When [listLimit] is provided and exceeded, returns a map with string keys.
-/// When [throwOnLimitExceeded] is true, throws instead of returning an
-/// overflow map.
-///
-/// **Note:** If [a] is already an overflow object, this method mutates [a]
-/// in place by appending entries from [b], unless strict limit enforcement
-/// throws first.
-///
-/// Examples:
-/// ```dart
-/// combine([1,2], 3); // [1,2,3]
-/// combine('a', ['b','c']); // ['a','b','c']
-/// ```
+/// Implementation of [Utils.combine].
 dynamic _combine(
   final dynamic a,
   final dynamic b, {
@@ -154,13 +140,11 @@ dynamic _combine(
   return result;
 }
 
-/// Applies `fn` to a scalar or maps it over an iterable, returning the result.
-///
-/// Handy when a caller may pass a single value or a collection.
+/// Implementation of [Utils.apply].
 dynamic _apply<T>(dynamic val, final T Function(T) fn) =>
     val is Iterable ? val.map((item) => fn(item)).toList() : fn(val);
 
-/// Create an index-keyed map from an iterable.
+/// Implementation of [Utils.createIndexMap].
 Map<String, dynamic> _createIndexMap(final Iterable it) => it is List
     ? <String, dynamic>{
         for (int i = 0; i < it.length; i++) i.toString(): it[i],

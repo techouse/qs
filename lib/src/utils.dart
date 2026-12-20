@@ -205,13 +205,7 @@ final class Utils {
       _merge(target, source, options, copyMemo, trackCycles, copiedContainers,
           widenedReplacements);
 
-  /// Dart representation of JavaScript’s deprecated `escape` function.
-  ///
-  /// See MDN: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/escape
-  ///
-  /// - Kept only for RFC1738/latin1 compatibility paths.
-  /// - Prefer `Uri.encodeComponent`; this helper is used internally when
-  ///   `charset == latin1` to mirror legacy behavior.
+  /// Forwards to [codec.escape].
   @internal
   @visibleForTesting
   @Deprecated('Use Uri.encodeComponent instead')
@@ -222,12 +216,7 @@ final class Utils {
       // ignore: deprecated_member_use_from_same_package
       codec.escape(str, format: format);
 
-  /// Dart representation of JavaScript’s deprecated `unescape` function.
-  ///
-  /// See MDN: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/unescape
-  ///
-  /// Used only for latin1 compatibility in [decode]. Prefer
-  /// `Uri.decodeComponent` for UTF‑8.
+  /// Forwards to [codec.unescape].
   @internal
   @visibleForTesting
   @Deprecated('Use Uri.decodeComponent instead')
@@ -235,30 +224,13 @@ final class Utils {
       // ignore: deprecated_member_use_from_same_package
       codec.unescape(str);
 
-  /// Formats a [double] like JavaScript `String(x)`.
-  ///
-  /// `double.toString` already writes the shortest round-trip digits with
-  /// JavaScript's notation rules (plain when `1e-6 <= |x| < 1e21`, otherwise
-  /// `1e+21` / `1e-7`), but on the VM it adds `.0` to whole numbers and keeps
-  /// the sign of `-0.0`. JavaScript writes `2` and `0`.
+  /// Forwards to [codec.formatDouble].
   static String formatDouble(final double value) => codec.formatDouble(value);
 
-  /// Stringifies a scalar or key like JavaScript `String(x)`: doubles via
-  /// [formatDouble], anything else via `toString()`.
+  /// Forwards to [codec.toJsString].
   static String toJsString(final Object? value) => codec.toJsString(value);
 
-  /// Percent-encodes a **scalar** value into a query-safe token.
-  ///
-  /// - Returns `''` for container/sentinel types (Map/Iterable/Symbol/Record/Future/Undefined).
-  /// - Accepts `ByteBuffer` (decoded using `charset`) and any other scalar via
-  ///   `toString()`; doubles are written like JavaScript (see [formatDouble]).
-  /// - Chunks long strings in `_segmentLimit` pieces for throughput.
-  /// - When `format == Format.rfc1738` and `charset == utf8`, allows `(` and `)` as unreserved.
-  /// - When `charset == latin1`, encodes per ISO-8859-1 rules (`A-Za-z0-9@*_-./` unreserved,
-  ///   `(` and `)` percent-encoded in every format, and code points beyond Latin-1 as
-  ///   percent-encoded numeric entities `%26%23NNNN%3B`) to match Node’s `qs`.
-  ///
-  /// Note: Higher-level encoders are responsible for key assembly and joining.
+  /// Forwards to [codec.encode].
   static String encode(
     final dynamic value, {
     final Encoding charset = utf8,
@@ -266,50 +238,21 @@ final class Utils {
   }) =>
       codec.encode(value, charset: charset, format: format);
 
-  /// Decodes a percent-encoded token back to a scalar string.
-  ///
-  /// - Treats `'+'` as space before decoding (URL form semantics).
-  /// - UTF‑8 path uses `Uri.decodeComponent`; on parse errors the original
-  ///   string (with `'+'` → space) is returned.
-  /// - latin1 path replaces `%XX` sequences via [unescape]; failures fall back
-  ///   to returning the input unchanged (after `'+'` handling).
-  ///
-  /// Returns `null` if `str` is `null`.
+  /// Forwards to [codec.decode].
   static String? decode(final String? str, {final Encoding? charset = utf8}) =>
       codec.decode(str, charset: charset);
 
-  /// Returns `true` if `val` is a scalar we should encode as-is.
-  ///
-  /// Scalars include: `num`, `BigInt`, `bool`, `Enum`, `DateTime`, `Duration`,
-  /// `String` (optionally empty handling via `skipNulls`), and `Uri`.
-  /// Containers (`Iterable`, `Map`) and special cases (`Symbol`, `Record`,
-  /// `Future`, [Undefined]) return `false`.
-  ///
-  /// When `skipNulls == true`, empty strings and empty `Uri.toString()` return `false`.
+  /// Forwards to [codec.isNonNullishPrimitive].
   static bool isNonNullishPrimitive(
     final dynamic val, [
     final bool skipNulls = false,
   ]) =>
       codec.isNonNullishPrimitive(val, skipNulls);
 
-  /// Generic emptiness predicate for values handled by the encoder.
-  ///
-  /// Treats `null`, [Undefined], empty strings, empty iterables and empty maps
-  /// as “empty”.
+  /// Forwards to [codec.isEmpty].
   static bool isEmpty(final dynamic val) => codec.isEmpty(val);
 
-  /// Decodes decimal numeric HTML entities like `&#169;` into Unicode characters.
-  ///
-  /// - Only decimal entities are recognized (`&#NNN;`); malformed or partial
-  ///   sequences stay untouched.
-  /// - Code points above `U+FFFF` become surrogate pairs.
-  /// - A value above `U+10FFFF` is not a code point and decodes to `U+FFFD`,
-  ///   however many digits it has: digit parsing saturates, so a run of
-  ///   thousands of digits costs one linear scan and no big integers.
-  /// - A surrogate-half entity decodes to `U+FFFD` unless it is a high half
-  ///   (`&#55357;`) immediately followed by a low half (`&#56832;`): older
-  ///   ISO-8859-1 `stringify` output wrote an astral character as two such
-  ///   entities, and they still combine into that one character.
+  /// Forwards to [codec.interpretNumericEntities].
   static String interpretNumericEntities(final String s) =>
       codec.interpretNumericEntities(s);
 

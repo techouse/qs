@@ -18,7 +18,7 @@ part of '../utils.dart';
 /// Tracks array-overflow objects (from listLimit) without mutating user data.
 final Expando<BigInt> _overflowIndex = Expando<BigInt>('qsOverflowIndex');
 
-/// Tracks generated overflow indices above [maxSafeArrayIndex].
+/// Tracks generated overflow indices above [Utils.maxSafeArrayIndex].
 final Expando<Set<BigInt>> _overflowGeneratedIndices =
     Expando<Set<BigInt>>('qsOverflowGeneratedIndices');
 
@@ -40,11 +40,10 @@ final Expando<bool> _pureIdentityMaps = Expando<bool>('qsPureIdentityMaps');
 /// Tracks maps allocated with hybrid equality (`String` by value, non-`String` by identity).
 final Expando<bool> _hybridIdentityMaps = Expando<bool>('qsHybridIdentityMaps');
 
-/// Tracks lists created by [copyInputValue] that may be aliased or cyclic in structured input.
+/// Tracks lists created by [Utils.copyInputValue] that may be aliased or cyclic in structured input.
 final Expando<bool> _copiedInputList = Expando<bool>('qsCopiedInputList');
 
-/// Parses [key] as a canonical ASCII non-negative decimal integer in
-/// `0..=maxSafeArrayIndex` without leading zeros.
+/// Implementation of [Utils.parseCanonicalIndex].
 BigInt? _parseCanonicalIndex(final String key) {
   final int len = key.length;
   if (len == 0 || len > 16) return null;
@@ -94,15 +93,14 @@ BigInt? _parseLiveGeneratedIndex(
   return (idx != null && gens.contains(idx)) ? idx : null;
 }
 
-/// Marks a map as an overflow container with the given `int` max index.
+/// Implementation of [Utils.markOverflow].
 T _markOverflow<T extends Map<dynamic, dynamic>>(
   final T obj,
   final int maxIndex,
 ) =>
     _markOverflowBigInt(obj, BigInt.from(maxIndex));
 
-/// Marks a map as an overflow container with a [BigInt] max index and
-/// optional generated-index provenance.
+/// Implementation of [Utils.markOverflowBigInt].
 T _markOverflowBigInt<T extends Map<dynamic, dynamic>>(
   final T obj,
   final BigInt maxIndex, {
@@ -121,21 +119,21 @@ T _markOverflowBigInt<T extends Map<dynamic, dynamic>>(
   return obj;
 }
 
-/// Returns `true` if the given object is marked as an overflow container.
+/// Implementation of [Utils.isOverflow].
 bool _isOverflow(final dynamic obj) =>
     obj is Map && _overflowIndex[obj] != null;
 
-/// Returns the tracked max numeric index for an overflow map, or `null`.
+/// Implementation of [Utils.getOverflowIndex].
 BigInt? _getOverflowIndexOrNull(final Map<dynamic, dynamic> obj) =>
     _overflowIndex[obj];
 
-/// Returns the tracked generated overflow indices (`> maxSafeArrayIndex`), or `null`.
+/// Implementation of [Utils.getOverflowGeneratedIndices].
 Set<BigInt>? _getOverflowGeneratedIndices(
   final Map<dynamic, dynamic> obj,
 ) =>
     _overflowGeneratedIndices[obj];
 
-/// Returns the tracked generated key references on pure identity maps, or `null`.
+/// Implementation of [Utils.getOverflowGeneratedKeyRefs].
 Set<String>? _getOverflowGeneratedKeyRefs(
   final Map<dynamic, dynamic> obj,
 ) =>
@@ -158,7 +156,7 @@ void _setOverflowIndex(
 ) =>
     _overflowIndex[obj] = maxIndex;
 
-/// Marks a container (`List` or `Map`) as produced by a `strictMerge` conflict.
+/// Implementation of [Utils.markConflict].
 T _markConflict<T extends Object>(
   final T obj,
   final BigInt maxIndex,
@@ -167,7 +165,7 @@ T _markConflict<T extends Object>(
   return obj;
 }
 
-/// Returns `true` if [obj] is marked as a `strictMerge` conflict container.
+/// Implementation of [Utils.isConflict].
 bool _isConflict(final dynamic obj) =>
     (obj is Map || obj is List) && _conflictIndex[obj] != null;
 

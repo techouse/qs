@@ -13,9 +13,7 @@
 
 part of '../utils.dart';
 
-/// Copies the entries of the top-level structured input map in iteration order
-/// without aliasing [input] into [memo] or [copiedContainers] and without
-/// collapsing distinct keys from identity or custom-equality top-level maps.
+/// Implementation of [Utils.copyTopLevelInputEntries].
 List<MapEntry<String, dynamic>> _copyTopLevelInputEntries(
   final Map<String, dynamic> input,
   final Map<Object, Object> memo,
@@ -47,10 +45,7 @@ dynamic _resolveReplacement(
   return cur;
 }
 
-/// Iteratively copies structured input containers (`Map` and `List`),
-/// preserving shared references, cycles, overflow/conflict metadata, and
-/// key-equality semantics while leaving `Set`, generic non-`List` `Iterable`,
-/// and opaque objects intact by reference.
+/// Implementation of [Utils.copyInputValue].
 dynamic _copyInputValue(
   final dynamic value,
   final Map<Object, Object> memo, [
@@ -133,7 +128,7 @@ Object _allocateShallowCopy(final Object obj) {
   );
 }
 
-/// A shallow copy of [map] with its key equality and overflow metadata.
+/// Implementation of [Utils.copyMap].
 Map<dynamic, dynamic> _copyMap(final Map<dynamic, dynamic> map) {
   final Map<dynamic, dynamic> copy =
       _allocateShallowCopy(map) as Map<dynamic, dynamic>;

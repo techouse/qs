@@ -10,7 +10,7 @@
 //
 // Dependencies: `metadata.dart`, `list_limits.dart`, `map_keys.dart`,
 // `copy.dart`, `compact.dart`, `combine.dart`, `Utils.maxSafeArrayIndex`,
-// `Utils.toJsString`, and `_countWork`.
+// `codec.toJsString`, and `_countWork`.
 
 part of '../utils.dart';
 
@@ -155,7 +155,7 @@ String? _legacyScalarMergeKey(final dynamic source) {
   if (source == null || source == '') return null;
   return switch (source) {
     String value => value,
-    double value => Utils.toJsString(value),
+    double value => codec.toJsString(value),
     num value => value.toString(),
     BigInt value => value.toString(),
     bool value => value.toString(),
@@ -179,31 +179,7 @@ bool _isProtectedObjectKey(final String key) => const <String>{
       'valueOf',
     }.contains(key);
 
-/// Deeply merges `source` into `target` while preserving insertion order
-/// and list semantics used by `qs`.
-///
-/// Rules of thumb:
-/// - If `source` is [Undefined] (no value), returns `target` unchanged.
-///   `null` is a value and is merged like any other (`merge('x', null)` is
-///   `['x', null]`), as in Node `qs` 6.17.2.
-/// - When **both** sides are maps, keys are stringified and values are merged
-///   recursively.
-/// - When `target` is an **Iterable** and `source` is **not** a map:
-///   - If either side is a list/set of maps, items are merged **by index**.
-///   - Otherwise values are **appended** (keeping iteration order).
-///   - Presence of [Undefined] acts like a hole; if `options.parseLists == false`
-///     and any `Undefined` remain after merging, the result is normalized to
-///     a map with string indices (`"0"`, `"1"`, …) to force object-shape.
-/// - When `target` is a **map** and `source` is an **Iterable**, the iterable
-///   is promoted to an object using string indices and merged in.
-/// - If neither side is a map/iterable, the two values are wrapped into a
-///   two-element list `[target, source]`.
-///
-/// Ordering guarantees:
-/// - Uses `SplayTreeMap` for temporary index maps to keep keys predictable.
-///
-/// This mirrors the behavior of the original Node.js `qs` merge routine,
-/// including treatment of `Undefined` sentinels.
+/// Implementation of [Utils.merge].
 dynamic _merge(
   final dynamic target,
   final dynamic source, [

@@ -8,6 +8,9 @@
 #
 #   git blame -C -C --ignore-revs-file .git-blame-ignore-revs <file>
 #   git blame -w -C -C --ignore-revs-file .git-blame-ignore-revs <file>
+#
+# Copy detection is heuristic; if a whole-file blame still shows a Stage C SHA
+# for a moved block, re-run with `-L <start>,<end>` on that range.
 
 # Stage C (C1): Extract standalone scalar codec library from Utils
 2f4a1c7a7ecb7e73c3c2650d731bd2e889fd88a8

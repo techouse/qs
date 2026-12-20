@@ -19,7 +19,8 @@ List<dynamic> _denseList(final SparseList list) {
 }
 
 /// Removes [Undefined] markers and materializes [SparseList] holders inside
-/// [value] before storing it in a `Set` (which [compact] does not traverse).
+/// [value] before storing it in a `Set` (which [Utils.compact] does not
+/// traverse).
 ///
 /// Any unowned container that requires cleanup is copied so caller-owned or
 /// unmodifiable containers are never mutated.
@@ -166,19 +167,7 @@ void _invalidateCompactedGeneratedKey(
   }
 }
 
-/// Removes [Undefined] markers from maps/lists **in place** for owned
-/// containers, and copies-on-write any borrowed (unowned) container whose
-/// reachable graph needs compaction.
-///
-/// - Traverses iteratively with an **identity-based** visited set to tolerate
-///   cycles without recursion.
-/// - Preserves insertion order of `Map`/`List`.
-/// - Leaves borrowed containers that need no compaction untouched by identity.
-/// - Safe for decode results (decode tracks owned containers in
-///   [copiedContainers]); when [copiedContainers] is `null`, all visited
-///   containers are treated as owned and mutated in place.
-///
-/// Returns the same `root` instance for chaining.
+/// Implementation of [Utils.compact].
 Map<String, dynamic> _compact(
   final Map<String, dynamic> root, [
   final Map<Object, Object>? widenedReplacements,
