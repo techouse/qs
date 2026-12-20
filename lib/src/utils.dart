@@ -2027,17 +2027,9 @@ final class Utils {
       if (rawItem is Undefined) {
         continue;
       }
-      dynamic item = frame.copySourceElements
+      final dynamic item = frame.copySourceElements
           ? copyInputValue(rawItem, copyMemo!, copiedContainers)
           : rawItem;
-      // Direct `Utils.merge` callers (`copiedContainers == null`) do not run
-      // `Utils.compact` afterwards, so compact Set entries eagerly there; during
-      // `QS.decode` (`copiedContainers != null`), keep owned members live until
-      // the shared final `Utils.compact` pass.
-      final bool intoSet = frame.targetIsSet;
-      if (intoSet && copiedContainers == null) {
-        item = _compactForSet(item, copiedContainers);
-      }
 
       if (idx < targetList.length && targetList[idx] is! Undefined) {
         final dynamic childTarget = targetList[idx];
@@ -2049,9 +2041,7 @@ final class Utils {
               options: frame.options,
               onResult: (final dynamic value) {
                 final List<dynamic> liveTarget = frame.targetList!;
-                liveTarget[idx] = intoSet && copiedContainers == null
-                    ? _compactForSet(value, copiedContainers)
-                    : value;
+                liveTarget[idx] = value;
               },
             ),
           );
