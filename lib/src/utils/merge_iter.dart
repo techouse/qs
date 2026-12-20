@@ -9,8 +9,8 @@
 //   finalization.
 //
 // Dependencies: `_MergeSession` (`merge.dart`), `metadata.dart`,
-// `list_limits.dart`, `map_keys.dart`, `copy.dart`, `compact.dart`,
-// `SparseList`, `Undefined`, and `_countWork`.
+// `list_limits.dart`, `map_keys.dart`, `copy.dart`, `SparseList`,
+// `Undefined`, and `_countWork`.
 
 part of '../utils.dart';
 
@@ -232,21 +232,17 @@ extension _MergeIter on _MergeSession {
       if (frame.targetIsSet) {
         stack.removeLast();
         final Set<dynamic> out = <dynamic>{};
-        final Map<Object, Object>? setCopies =
-            copiedContainers == null ? Map<Object, Object>.identity() : null;
-        final Set<Object>? setClean =
-            copiedContainers == null ? Set<Object>.identity() : null;
         for (final int i in _definedIndices(targetList)) {
           final dynamic el = targetList[i];
           if (el is! Undefined) {
-            out.add(
-              copiedContainers != null
-                  ? el
-                  : _compactForSet(el, copies: setCopies, clean: setClean),
-            );
+            out.add(el);
           }
         }
-        copiedContainers?.add(out);
+        if (copiedContainers != null) {
+          copiedContainers.add(out);
+        } else {
+          (_setsToCompact ??= <Set<dynamic>>[]).add(out);
+        }
         frame.onResult(out);
         return;
       }

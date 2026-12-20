@@ -317,6 +317,66 @@ void main() {
       expect(wideOut, hasLength(500));
       // 500 outer maps + 1 visit of 500-entry bigClean << 250,000 quadratic bound.
       expect(Utils.debugDecodeWork, lessThan(5000));
+
+      // Sibling nested Set merges sharing a dirty parent keep ONE shared copy
+      // and linear work (Astra Medium 1 reproducer).
+      const int k = 512;
+      final List<dynamic> sharedDirtyLeaf = <dynamic>[
+        const Undefined(),
+        ...List<int>.filled(k, 1),
+      ];
+      final Map<String, dynamic> sharedParent = <String, dynamic>{
+        'x': sharedDirtyLeaf,
+      };
+      final Set<dynamic> nestedTarget = <dynamic>{
+        for (int i = 0; i < k; i++) <dynamic>{sharedParent},
+      };
+      Utils.debugDecodeWork = 0;
+      final Set<dynamic> nestedOut = Utils.merge(
+        nestedTarget,
+        List<List<dynamic>>.generate(k, (_) => <dynamic>[]),
+      ) as Set<dynamic>;
+      final int dirtyNestedWork = Utils.debugDecodeWork;
+      final Set<Object> distinctLists = Set<Object>.identity()
+        ..addAll(
+          nestedOut.map<Object>(
+            (final dynamic s) => ((s as Set<dynamic>).single
+                as Map<dynamic, dynamic>)['x'] as Object,
+          ),
+        );
+      expect(distinctLists, hasLength(1));
+      expect(
+        identical(
+          (nestedOut.first as Set<dynamic>).single,
+          (nestedOut.last as Set<dynamic>).single,
+        ),
+        isTrue,
+      );
+      expect(identical(sharedParent['x'], sharedDirtyLeaf), isTrue);
+      expect(sharedDirtyLeaf[0], isA<Undefined>());
+      // Linear in k (vs ~527k quadratic when caches were per-frame).
+      expect(dirtyNestedWork, lessThan(k * 10));
+
+      // Sibling nested Set merges sharing a clean list keep exact identity
+      // and linear work.
+      final List<int> sharedCleanLeaf = List<int>.filled(k, 1);
+      final Set<dynamic> cleanNestedTarget = <dynamic>{
+        for (int i = 0; i < k; i++) <dynamic>{sharedCleanLeaf},
+      };
+      Utils.debugDecodeWork = 0;
+      final Set<dynamic> cleanNestedOut = Utils.merge(
+        cleanNestedTarget,
+        List<List<dynamic>>.generate(k, (_) => <dynamic>[]),
+      ) as Set<dynamic>;
+      final int cleanNestedWork = Utils.debugDecodeWork;
+      expect(
+        identical(
+          (cleanNestedOut.first as Set<dynamic>).single,
+          sharedCleanLeaf,
+        ),
+        isTrue,
+      );
+      expect(cleanNestedWork, lessThan(k * 6));
     });
   });
 }

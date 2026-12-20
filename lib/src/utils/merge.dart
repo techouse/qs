@@ -9,7 +9,8 @@
 //   `_applyPostKeyMetadata`, `_legacyScalarMergeKey`, `_isProtectedObjectKey`).
 //
 // Dependencies: `metadata.dart`, `list_limits.dart`, `map_keys.dart`,
-// `copy.dart`, `combine.dart`, and `codec.toJsString`.
+// `copy.dart`, `compact.dart`, `combine.dart`, `SparseList`, and
+// `codec.toJsString`.
 
 part of '../utils.dart';
 
@@ -247,6 +248,12 @@ final class _MergeSession {
   // pure-identity maps and SplayTreeMaps. Each frame captures only the subset
   // matching its own sourceKeys, bounding time and memory by O(|input|).
   Map<Map<dynamic, dynamic>, Map<String, String?>>? _liveUniqueNumericKeys;
+
+  // Lazily recorded finalized `Set` containers awaiting post-merge copy-on-write
+  // compaction when merging without decode-level `copiedContainers`. Deferring
+  // compaction to the end of `run()` preserves positional holes until all frames
+  // finish and shares one identity cache across sibling/nested `Set` merges.
+  List<Set<dynamic>>? _setsToCompact;
 
   bool isNumericStartingString(final dynamic key) {
     if (key is! String || key.isEmpty) return false;
@@ -542,6 +549,14 @@ final class _MergeSession {
           _stepMapIter(frame);
         case MergePhase.listIter:
           _stepListIter(frame);
+      }
+    }
+    final List<Set<dynamic>>? sets = _setsToCompact;
+    if (sets != null) {
+      final Map<Object, Object> copies = Map<Object, Object>.identity();
+      final Set<Object> clean = Set<Object>.identity();
+      for (int i = 0; i < sets.length; i++) {
+        _compactSetInPlace(sets[i], copies: copies, clean: clean);
       }
     }
     return result;

@@ -18,8 +18,37 @@ List<dynamic> _denseList(final SparseList list) {
   return dense;
 }
 
+/// Compacts all members of a freshly created `Set` in place using shared
+/// copy-on-write caches [copies] and [clean], preserving insertion order and
+/// avoiding reallocation when every member is already clean.
+void _compactSetInPlace(
+  final Set<dynamic> set, {
+  required final Map<Object, Object> copies,
+  required final Set<Object> clean,
+}) {
+  bool changed = false;
+  List<dynamic>? rebuilt;
+  int index = 0;
+  for (final dynamic el in set) {
+    final dynamic compacted = _compactForSet(el, copies: copies, clean: clean);
+    if (!changed && !identical(compacted, el)) {
+      changed = true;
+      rebuilt = set.take(index).toList();
+    }
+    if (changed) {
+      rebuilt!.add(compacted);
+    }
+    index++;
+  }
+  if (changed) {
+    set
+      ..clear()
+      ..addAll(rebuilt!);
+  }
+}
+
 /// Removes [Undefined] markers and materializes [SparseList] holders inside
-/// [value] before storing it in a `Set` (which [Utils.compact] does not
+/// [value] before finalizing a `Set` (which [Utils.compact] does not
 /// traverse).
 ///
 /// Every container is treated as unowned (copy-on-write): clean containers keep
@@ -27,18 +56,17 @@ List<dynamic> _denseList(final SparseList list) {
 /// unmodifiable parents) to an [Undefined] hole or [SparseList] is copied
 /// without mutating caller-owned containers.
 ///
-/// Optional [copies] and [clean] caches may be shared across members of the
-/// same `Set` to preserve alias identity and keep DAG traversal linear.
+/// Shares [copies] and [clean] across all finalized `Set` containers in a merge
+/// session to preserve alias identity and keep DAG traversal linear.
 dynamic _compactForSet(
   final dynamic value, {
-  final Map<Object, Object>? copies,
-  final Set<Object>? clean,
+  required final Map<Object, Object> copies,
+  required final Set<Object> clean,
 }) {
   if (value is! Map && value is! List) return value;
   final Object entry = value as Object;
-  final Map<Object, Object> cowCopies =
-      copies ?? Map<Object, Object>.identity();
-  final Set<Object> cleanNodes = clean ?? Set<Object>.identity();
+  final Map<Object, Object> cowCopies = copies;
+  final Set<Object> cleanNodes = clean;
 
   final Object? existingCopy = cowCopies[entry];
   if (existingCopy != null) return existingCopy;
