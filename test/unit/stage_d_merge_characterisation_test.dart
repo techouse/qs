@@ -311,19 +311,25 @@ void main() {
       });
 
       test('SplayTreeMap overflow and conflict appends preserve order', () {
-        final SplayTreeMap<String, dynamic> tree =
-            SplayTreeMap<String, dynamic>()
-              ..['0'] = 'a'
-              ..['1'] = 'b';
+        final SplayTreeMap<String, dynamic> tree = SplayTreeMap<String,
+            dynamic>((final String a, final String b) => b.compareTo(a))
+          ..['0'] = 'a'
+          ..['1'] = 'b';
         Utils.markOverflow(tree, 1);
-        final dynamic ovRes = Utils.merge(tree, 'c');
+        final Map<dynamic, dynamic> ovRes =
+            Utils.merge(tree, 'c') as Map<dynamic, dynamic>;
         expect(ovRes, equals(<String, dynamic>{'0': 'a', '1': 'b', '2': 'c'}));
+        expect(ovRes.keys.toList(), equals(<String>['2', '1', '0']));
 
-        final SplayTreeMap<String, dynamic> cTree =
-            SplayTreeMap<String, dynamic>()..['0'] = 'x';
-        Utils.markConflict(cTree, BigInt.zero);
-        final dynamic cRes = Utils.merge(cTree, 'y');
-        expect(cRes, equals(<String, dynamic>{'0': 'x', '1': 'y'}));
+        final SplayTreeMap<String, dynamic> cTree = SplayTreeMap<String,
+            dynamic>((final String a, final String b) => b.compareTo(a))
+          ..['0'] = 'x'
+          ..['1'] = 'y';
+        Utils.markConflict(cTree, BigInt.one);
+        final Map<dynamic, dynamic> cRes =
+            Utils.merge(cTree, 'z') as Map<dynamic, dynamic>;
+        expect(cRes, equals(<String, dynamic>{'0': 'x', '1': 'y', '2': 'z'}));
+        expect(cRes.keys.toList(), equals(<String>['2', '1', '0']));
       });
     });
 
@@ -364,12 +370,11 @@ void main() {
         final _EqualBox boxChild1 = _EqualBox('c');
         final _EqualBox boxChild2 = _EqualBox('c');
 
-        // Target is a standard dynamic map with key boxA1 -> inner map
-        final Map<dynamic, dynamic> innerTarget = <dynamic, dynamic>{'x': 1};
-        final Map<dynamic, dynamic> rootTarget = <dynamic, dynamic>{
-          boxA1: innerTarget,
-        };
-        // Source widens rootTarget to hybrid/pureIdentity while merging boxA2 -> inner that also references rootTarget
+        // Self-referential standard dynamic map: merging boxA2 -> innerSource
+        // widens rootTarget itself while rootTarget's frame has pending key boxA2.
+        final Map<dynamic, dynamic> rootTarget = <dynamic, dynamic>{};
+        rootTarget[boxA1] = rootTarget;
+
         final Map<dynamic, dynamic> innerSource =
             HashMap<dynamic, dynamic>.identity()
               ..[boxChild1] = 'v1'
@@ -394,11 +399,12 @@ void main() {
           replacements,
         ) as Map<dynamic, dynamic>;
 
-        final Map<dynamic, dynamic> mergedInner =
-            out[boxA1] as Map<dynamic, dynamic>;
-        expect(mergedInner['x'], equals(1));
-        expect(mergedInner[boxChild1], equals('v1'));
-        expect(mergedInner[boxChild2], equals('v2'));
+        expect(out.length, equals(3));
+        expect(out.containsKey(boxA1), isTrue);
+        expect(out.containsKey(boxA2), isFalse);
+        expect(identical(out[boxA1], out), isTrue);
+        expect(out[boxChild1], equals('v1'));
+        expect(out[boxChild2], equals('v2'));
       });
 
       test('aliased copied List promoted to SparseList rewires replacements',

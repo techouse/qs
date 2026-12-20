@@ -9,8 +9,7 @@
 //   `_applyPostKeyMetadata`, `_legacyScalarMergeKey`, `_isProtectedObjectKey`).
 //
 // Dependencies: `metadata.dart`, `list_limits.dart`, `map_keys.dart`,
-// `copy.dart`, `compact.dart`, `combine.dart`, `Utils.maxSafeArrayIndex`,
-// `codec.toJsString`, and `_countWork`.
+// `copy.dart`, `combine.dart`, and `codec.toJsString`.
 
 part of '../utils.dart';
 

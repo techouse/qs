@@ -4,13 +4,13 @@
 // - Implements `_stepStart` and its strict source-first dispatch sub-steps
 //   (`_startNonMapSource` -> iterable/map/other target, `_startNonMapTarget`
 //   -> iterable/overflow-shift/combined, and `_startMapMap`).
-// - Preserves exact Stage C predicate evaluation order across overlapping
+// - Branch order is strictly source-first; reordering overlapping
 //   `Undefined`, `null`, `Iterable`, `List`, `Set`, `SparseList`, `Map`,
-//   overflow, and conflict cases.
+//   overflow, or conflict checks changes merge semantics.
 //
 // Dependencies: `_MergeSession` (`merge.dart`), `metadata.dart`,
-// `list_limits.dart`, `map_keys.dart`, `copy.dart`, `combine.dart`,
-// `Utils.maxSafeArrayIndex`, and `_countWork`.
+// `list_limits.dart`, `map_keys.dart`, `copy.dart`, `SparseList`,
+// `Undefined`, `Utils.maxSafeArrayIndex`, and `_countWork`.
 
 part of '../utils.dart';
 

@@ -228,13 +228,17 @@ extension _MergeIter on _MergeSession {
       if (frame.targetIsSet) {
         stack.removeLast();
         final Set<dynamic> out = <dynamic>{};
+        final Map<Object, Object>? setCopies =
+            copiedContainers == null ? Map<Object, Object>.identity() : null;
+        final Set<Object>? setClean =
+            copiedContainers == null ? Set<Object>.identity() : null;
         for (final int i in _definedIndices(targetList)) {
           final dynamic el = targetList[i];
           if (el is! Undefined) {
             out.add(
               copiedContainers != null
                   ? el
-                  : _compactForSet(el, copiedContainers),
+                  : _compactForSet(el, copies: setCopies, clean: setClean),
             );
           }
         }

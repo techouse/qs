@@ -22,111 +22,175 @@ List<dynamic> _denseList(final SparseList list) {
 /// [value] before storing it in a `Set` (which [Utils.compact] does not
 /// traverse).
 ///
-/// Any unowned container that requires cleanup is copied so caller-owned or
-/// unmodifiable containers are never mutated.
+/// Every container is treated as unowned (copy-on-write): clean containers keep
+/// their exact identity, while any container on a path (including cycles and
+/// unmodifiable parents) to an [Undefined] hole or [SparseList] is copied
+/// without mutating caller-owned containers.
+///
+/// Optional [copies] and [clean] caches may be shared across members of the
+/// same `Set` to preserve alias identity and keep DAG traversal linear.
 dynamic _compactForSet(
-  final dynamic value,
-  final Set<Object>? copiedContainers,
-) {
-  final Map<Object, Object> replaced = Map<Object, Object>.identity();
+  final dynamic value, {
+  final Map<Object, Object>? copies,
+  final Set<Object>? clean,
+}) {
+  if (value is! Map && value is! List) return value;
+  final Object entry = value as Object;
+  final Map<Object, Object> cowCopies =
+      copies ?? Map<Object, Object>.identity();
+  final Set<Object> cleanNodes = clean ?? Set<Object>.identity();
 
-  bool needsListCleanup(final List<dynamic> list) {
-    if (list is SparseList) return true;
-    for (int i = 0; i < list.length; i++) {
-      final dynamic el = list[i];
-      if (el is Undefined || el is SparseList) return true;
+  final Object? existingCopy = cowCopies[entry];
+  if (existingCopy != null) return existingCopy;
+  if (cleanNodes.contains(entry)) return entry;
+
+  final List<Object> discovered = <Object>[];
+  final Set<Object> seenLocal = Set<Object>.identity()..add(entry);
+  final Map<Object, List<Object>> parents =
+      Map<Object, List<Object>>.identity();
+  final Set<Object> dirty = Set<Object>.identity();
+  final List<Object> dirtyQueue = <Object>[];
+  final List<Object> bfs = <Object>[entry];
+
+  void markDirty(final Object node) {
+    if (dirty.add(node)) {
+      dirtyQueue.add(node);
     }
-    return false;
   }
 
-  bool needsMapCleanup(final Map<dynamic, dynamic> map) {
-    for (final dynamic v in map.values) {
-      if (v is Undefined || v is SparseList) return true;
+  void inspectChild(final Object parent, final dynamic rawChild) {
+    if (rawChild is Undefined) {
+      markDirty(parent);
+      return;
     }
-    return false;
+    if (rawChild is! Map && rawChild is! List) return;
+    final Object childObj = rawChild as Object;
+    if (cowCopies.containsKey(childObj)) {
+      markDirty(parent);
+      return;
+    }
+    if (cleanNodes.contains(childObj)) return;
+    (parents[childObj] ??= <Object>[]).add(parent);
+    if (childObj is SparseList) {
+      markDirty(childObj);
+    }
+    if (seenLocal.add(childObj)) {
+      bfs.add(childObj);
+    }
   }
 
-  dynamic prepareNode(final dynamic v) {
-    if (v is SparseList) {
-      return replaced[v] ??= _denseList(v);
-    }
-    if (v is List) {
-      final Object? existing = replaced[v];
-      if (existing != null) return existing;
-      final bool owned =
-          copiedContainers != null && copiedContainers.contains(v);
-      if (!owned && needsListCleanup(v)) {
-        final List<dynamic> copy = <dynamic>[
-          for (int i = 0; i < v.length; i++)
-            if (v[i] is! Undefined) v[i],
-        ];
-        if (_isConflict(v)) _markConflict(copy, _getConflictIndex(v));
-        copiedContainers?.add(copy);
-        replaced[v] = copy;
-        return copy;
+  if (entry is SparseList) {
+    markDirty(entry);
+  }
+
+  while (bfs.isNotEmpty) {
+    final Object cur = bfs.removeLast();
+    discovered.add(cur);
+    if (cur is Map) {
+      assert(_countWork(cur.length));
+      for (final dynamic v in cur.values) {
+        inspectChild(cur, v);
       }
-      return v;
-    }
-    if (v is Map) {
-      final Object? existing = replaced[v];
-      if (existing != null) return existing;
-      final bool owned =
-          copiedContainers != null && copiedContainers.contains(v);
-      if (!owned && needsMapCleanup(v)) {
-        final Map<dynamic, dynamic> copy = _copyMap(v);
-        copiedContainers?.add(copy);
-        replaced[v] = copy;
-        return copy;
+    } else if (cur is SparseList) {
+      assert(_countWork(cur.definedCount));
+      for (final int i in cur.definedIndices) {
+        inspectChild(cur, cur[i]);
       }
-      return v;
+    } else if (cur is List) {
+      assert(_countWork(cur.length));
+      for (int i = 0; i < cur.length; i++) {
+        inspectChild(cur, cur[i]);
+      }
     }
-    return v;
   }
 
-  final dynamic root = prepareNode(value);
-  final Set<Object> visited = Set<Object>.identity();
-  final List<Object?> stack = <Object?>[root];
-  while (stack.isNotEmpty) {
-    final Object? node = stack.removeLast();
-    if (node is! Map && node is! List) continue;
-    if (!visited.add(node!)) continue;
-    if (node is Map) {
-      final bool owned =
-          copiedContainers == null || copiedContainers.contains(node);
-      for (final dynamic key in List<dynamic>.of(node.keys)) {
-        final dynamic child = node[key];
-        if (child is Undefined) {
-          if (owned) node.remove(key);
+  while (dirtyQueue.isNotEmpty) {
+    final Object d = dirtyQueue.removeLast();
+    final List<Object>? nodeParents = parents[d];
+    if (nodeParents == null) continue;
+    for (final Object parent in nodeParents) {
+      if (dirty.add(parent)) {
+        dirtyQueue.add(parent);
+      }
+    }
+  }
+
+  for (final Object u in dirty) {
+    cowCopies[u] = _allocateShallowCopy(u);
+  }
+
+  for (final Object u in dirty) {
+    final Object dst = cowCopies[u]!;
+    if (u is Map && dst is Map) {
+      assert(_countWork(u.length));
+      _copyMapMetadata(u, dst);
+      final Set<BigInt>? genIndices = _overflowGeneratedIndices[dst];
+      final bool trackGenerated = genIndices != null && genIndices.isNotEmpty;
+      final bool isPureIdentity = trackGenerated && _isPureIdentityMap(dst);
+      final Set<String>? genKeyRefs =
+          isPureIdentity ? _overflowGeneratedKeyRefs[dst] : null;
+      final int maxDigits =
+          trackGenerated ? _getOverflowIndex(dst).toString().length : 0;
+
+      for (final MapEntry<dynamic, dynamic> e in u.entries) {
+        dynamic childVal = e.value;
+        if (childVal is Undefined) {
+          if (trackGenerated && e.key is String) {
+            _invalidateCompactedGeneratedKey(
+              dst,
+              e.key as String,
+              genIndices,
+              isPureIdentity,
+              genKeyRefs,
+              maxDigits,
+            );
+          }
           continue;
         }
-        final dynamic prepared = prepareNode(child);
-        if (!identical(child, prepared) && owned) {
-          node[key] = prepared;
+        if (childVal is Object) {
+          final Object? cow = cowCopies[childVal];
+          if (cow != null) childVal = cow;
         }
-        stack.add(prepared);
+        dst[e.key] = childVal;
       }
-    } else if (node is List) {
-      final bool owned =
-          copiedContainers == null || copiedContainers.contains(node);
-      int write = 0;
-      for (int i = 0; i < node.length; i++) {
-        final dynamic element = node[i];
-        if (element is Undefined) {
-          continue;
+    } else if (u is SparseList && dst is List) {
+      assert(_countWork(u.definedCount));
+      for (final int i in u.definedIndices) {
+        dynamic childVal = u[i];
+        if (childVal is Undefined) continue;
+        if (childVal is Object) {
+          final Object? cow = cowCopies[childVal];
+          if (cow != null) childVal = cow;
         }
-        final dynamic prepared = prepareNode(element);
-        if (owned && (write != i || !identical(prepared, element))) {
-          node[write] = prepared;
-        }
-        write++;
-        stack.add(prepared);
+        dst.add(childVal);
       }
-      if (owned && write < node.length) {
-        node.removeRange(write, node.length);
+      if (_isConflict(u)) {
+        _markConflict(dst, _getConflictIndex(u));
+      }
+    } else if (u is List && dst is List) {
+      assert(_countWork(u.length));
+      for (int i = 0; i < u.length; i++) {
+        dynamic childVal = u[i];
+        if (childVal is Undefined) continue;
+        if (childVal is Object) {
+          final Object? cow = cowCopies[childVal];
+          if (cow != null) childVal = cow;
+        }
+        dst.add(childVal);
+      }
+      if (_isConflict(u)) {
+        _markConflict(dst, _getConflictIndex(u));
       }
     }
   }
-  return root;
+
+  for (final Object u in discovered) {
+    if (!dirty.contains(u)) {
+      cleanNodes.add(u);
+    }
+  }
+
+  return cowCopies[entry] ?? entry;
 }
 
 void _invalidateCompactedGeneratedKey(
