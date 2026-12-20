@@ -16,6 +16,8 @@ part 'utils/copy.dart';
 part 'utils/list_limits.dart';
 part 'utils/map_keys.dart';
 part 'utils/merge.dart';
+part 'utils/merge_iter.dart';
+part 'utils/merge_start.dart';
 part 'utils/metadata.dart';
 
 /// Internal utilities and helpers used by the library.
