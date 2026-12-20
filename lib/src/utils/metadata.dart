@@ -10,7 +10,8 @@
 //   marking and inspection helpers.
 //
 // Dependencies: `Utils.maxSafeArrayIndex`, `_countWork`,
-// `_cacheExternalIdentityMap`, and `_usesGeneratedKeyRefs`.
+// `_cacheExternalIdentityMap`, `_normalizeGeneratedKeyRefs`, and
+// `_usesGeneratedKeyRefs`.
 // Note: `_pureIdentityMaps`/`_hybridIdentityMaps`/`_broadIdentityMaps` are
 // maintained by `map_keys.dart`; `_copiedInputList` is maintained by
 // `copy.dart` and read by `merge.dart`.
@@ -24,7 +25,9 @@ final Expando<BigInt> _overflowIndex = Expando<BigInt>('qsOverflowIndex');
 final Expando<Set<BigInt>> _overflowGeneratedIndices =
     Expando<Set<BigInt>>('qsOverflowGeneratedIndices');
 
-/// Tracks exact generated `String` key references on pure identity maps.
+/// Tracks exact generated `String` key references on identity-keyed overflow
+/// maps (pure-identity, cached broad-key identity, and custom maps with
+/// caller-attached key references; see `_usesGeneratedKeyRefs`).
 final Expando<Set<String>> _overflowGeneratedKeyRefs =
     Expando<Set<String>>('qsOverflowGeneratedKeyRefs');
 
@@ -36,7 +39,9 @@ final Expando<bool> _namedOverflow = Expando<bool>('qsNamedOverflow');
 /// Tracks containers created by `strictMerge` object/primitive conflicts.
 final Expando<BigInt> _conflictIndex = Expando<BigInt>('qsConflictIndex');
 
-/// Tracks maps allocated with pure reference-identity key equality.
+/// Tracks maps allocated with pure reference-identity key equality as well as
+/// externally created `String`-keyed identity maps cached at overflow/conflict
+/// mark time.
 final Expando<bool> _pureIdentityMaps = Expando<bool>('qsPureIdentityMaps');
 
 /// Tracks maps allocated with hybrid equality (`String` by value, non-`String` by identity).
@@ -115,14 +120,11 @@ T _markOverflowBigInt<T extends Map<dynamic, dynamic>>(
 }) {
   _cacheExternalIdentityMap(obj);
   _overflowIndex[obj] = maxIndex;
-  _overflowGeneratedIndices[obj] =
-      (generatedIndices != null && generatedIndices.isNotEmpty)
-          ? generatedIndices
-          : null;
+  final bool hasGenIndices =
+      generatedIndices != null && generatedIndices.isNotEmpty;
+  _overflowGeneratedIndices[obj] = hasGenIndices ? generatedIndices : null;
   _overflowGeneratedKeyRefs[obj] =
-      (generatedKeyRefs != null && generatedKeyRefs.isNotEmpty)
-          ? generatedKeyRefs
-          : null;
+      hasGenIndices ? _normalizeGeneratedKeyRefs(obj, generatedKeyRefs) : null;
   return obj;
 }
 

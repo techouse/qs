@@ -223,5 +223,51 @@ void main() {
       expect(workSet2000, greaterThanOrEqualTo(5000));
       expect(workSet2000, lessThan(20000));
     });
+
+    test(
+        'repeated equal-spelling distinct refs reconcile accurately with linear loop work (Astra Low 3 control)',
+        () {
+      final BigInt idx = Utils.maxSafeArrayIndex + BigInt.one;
+      final String probe1 = idx.toString();
+      final String probe2 = String.fromCharCodes(probe1.codeUnits);
+      if (identical(probe1, probe2)) return;
+
+      // Note: On Dart VM, identical-text String instances share a single
+      // content-based `identityHashCode` bucket, so this control verifies
+      // linear explicit cleanup loop work and exact metadata reconciliation
+      // rather than asserting O(1) VM hash-bucket distribution.
+      const int k = 128;
+      final Map<String, dynamic> map =
+          LinkedHashMap<String, dynamic>.identity();
+      final Set<String> refs = Set<String>.identity();
+      final List<String> kept = <String>[];
+      for (int i = 0; i < k; i++) {
+        final String key = String.fromCharCodes(probe1.codeUnits);
+        refs.add(key);
+        if (i.isEven) {
+          map[key] = const Undefined();
+        } else {
+          map[key] = 'v_$i';
+          kept.add(key);
+        }
+      }
+      Utils.markOverflowBigInt(
+        map,
+        idx,
+        generatedIndices: <BigInt>{idx},
+        generatedKeyRefs: refs,
+      );
+
+      Utils.debugDecodeWork = 0;
+      Utils.compact(map);
+      expect(Utils.debugDecodeWork, equals(k * 2));
+      expect(map.length, equals(k ~/ 2));
+      expect(Utils.getOverflowGeneratedIndices(map), equals(<BigInt>{idx}));
+      final Set<String> liveRefs = Utils.getOverflowGeneratedKeyRefs(map)!;
+      expect(liveRefs.length, equals(k ~/ 2));
+      for (final String key in kept) {
+        expect(liveRefs.contains(key), isTrue);
+      }
+    });
   });
 }

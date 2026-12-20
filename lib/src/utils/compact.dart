@@ -151,8 +151,8 @@ dynamic _compactForSet(
     final Object dst = cowCopies[u]!;
     if (u is Map && dst is Map) {
       assert(_countWork(u.length));
-      _copyMapMetadata(u, dst);
-      final _GeneratedKeyCleanup? genCleanup = _GeneratedKeyCleanup.forMap(dst);
+      final _GeneratedKeyCleanup? genCleanup =
+          _GeneratedKeyCleanup.forCopy(u, dst);
 
       for (final MapEntry<dynamic, dynamic> e in u.entries) {
         dynamic childVal = e.value;
@@ -165,6 +165,7 @@ dynamic _compactForSet(
           if (cow != null) childVal = cow;
         }
         dst[e.key] = childVal;
+        genCleanup?.onRetainedKey(e.key);
       }
       genCleanup?.finish();
     } else if (u is SparseList && dst is List) {
@@ -207,96 +208,118 @@ dynamic _compactForSet(
   return cowCopies[entry] ?? entry;
 }
 
-/// Linear-time tracker for invalidating generated overflow key provenance
-/// during map compaction (`DART-M2`).
+/// Single-pass tracker that reconciles generated overflow key provenance
+/// against the keys actually retained during map compaction (`DART-M2` /
+/// `DART-M3`).
 ///
-/// Removing generated keys from a pure-identity map defers index-set
-/// reconciliation until the map's entry loop finishes, scanning any surviving
-/// key references at most once ($O(k)$ total instead of $O(k^2)$) and recording
-/// cleanup work via [_countWork].
+/// Handles both owned in-place compaction ([forOwned]) and copy-on-write
+/// compaction ([forCopy]) without mutating existing side-table sets in place.
+/// Externally deleted generated references and orphan indices are pruned in the
+/// same pass as `Undefined` removals, keeping explicit cleanup loops O(k)
+/// (expected O(k) wall-clock time under standard hash-table assumptions and
+/// bounded key width; repeated identical-spelling VM `String` keys still share
+/// a single content-based `identityHashCode` bucket in Dart's identity
+/// collections). Cleanup work is recorded via [_countWork].
 final class _GeneratedKeyCleanup {
   _GeneratedKeyCleanup._(
-    this.map,
-    this.genIndices,
-    this.enforceKeyRefs,
-    this.genKeyRefs,
+    this.dst,
+    this.srcGenIndices,
+    this.srcUsesKeyRefs,
+    this.srcKeyRefs,
+    this.dstUsesKeyRefs,
     this.maxDigits,
   );
 
-  static _GeneratedKeyCleanup? forMap(final Map<dynamic, dynamic> map) {
-    final Set<BigInt>? genIndices = _overflowGeneratedIndices[map];
-    if (genIndices == null || genIndices.isEmpty) return null;
-    final bool enforceKeyRefs = _usesGeneratedKeyRefs(map);
-    final Set<String>? genKeyRefs =
-        enforceKeyRefs ? _overflowGeneratedKeyRefs[map] : null;
+  static _GeneratedKeyCleanup? forOwned(final Map<dynamic, dynamic> node) {
+    final Set<BigInt>? srcGen = _overflowGeneratedIndices[node];
+    if (srcGen == null || srcGen.isEmpty) return null;
+    final bool usesKeyRefs = _usesGeneratedKeyRefs(node);
+    final Set<String>? srcRefs =
+        usesKeyRefs ? _overflowGeneratedKeyRefs[node] : null;
     return _GeneratedKeyCleanup._(
-      map,
-      genIndices,
-      enforceKeyRefs,
-      genKeyRefs,
-      _getOverflowIndex(map).toString().length,
+      node,
+      srcGen,
+      usesKeyRefs,
+      srcRefs,
+      usesKeyRefs,
+      _getOverflowIndex(node).toString().length,
     );
   }
 
-  final Map<dynamic, dynamic> map;
-  final Set<BigInt> genIndices;
-  final bool enforceKeyRefs;
-  final Set<String>? genKeyRefs;
+  static _GeneratedKeyCleanup? forCopy(
+    final Map<dynamic, dynamic> src,
+    final Map<dynamic, dynamic> dst,
+  ) {
+    if (_isConflict(src)) {
+      _markConflict(dst, _getConflictIndex(src));
+    }
+    if (!_isOverflow(src)) return null;
+    _cacheExternalIdentityMap(dst);
+    final BigInt maxIndex = _getOverflowIndex(src);
+    _overflowIndex[dst] = maxIndex;
+    if (_isNamedOverflow(src)) _markNamedOverflow(dst);
+    final Set<BigInt>? srcGen = _overflowGeneratedIndices[src];
+    if (srcGen == null || srcGen.isEmpty) {
+      _overflowGeneratedIndices[dst] = null;
+      _overflowGeneratedKeyRefs[dst] = null;
+      return null;
+    }
+    final bool srcUsesKeyRefs = _usesGeneratedKeyRefs(src);
+    final Set<String>? srcRefs =
+        srcUsesKeyRefs ? _overflowGeneratedKeyRefs[src] : null;
+    return _GeneratedKeyCleanup._(
+      dst,
+      srcGen,
+      srcUsesKeyRefs,
+      srcRefs,
+      _usesGeneratedKeyRefs(dst),
+      maxIndex.toString().length,
+    );
+  }
+
+  final Map<dynamic, dynamic> dst;
+  final Set<BigInt> srcGenIndices;
+  final bool srcUsesKeyRefs;
+  final Set<String>? srcKeyRefs;
+  final bool dstUsesKeyRefs;
   final int maxDigits;
-  bool _anyRefRemoved = false;
-  Set<BigInt>? _removedPureIndices;
+  Set<BigInt>? _liveIndices;
+  Set<String>? _liveRefs;
+
+  void onRetainedKey(final dynamic key) {
+    if (key is! String) return;
+    if (srcUsesKeyRefs) {
+      final Set<String>? refs = srcKeyRefs;
+      if (refs == null || !refs.contains(key)) return;
+    }
+    final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
+    if (idx != null && srcGenIndices.contains(idx)) {
+      assert(_countWork(1));
+      (_liveIndices ??= <BigInt>{}).add(idx);
+      if (dstUsesKeyRefs) {
+        (_liveRefs ??= Set<String>.identity()).add(key);
+      }
+    }
+  }
 
   void onRemovedKey(final dynamic key) {
     if (key is! String) return;
-    if (enforceKeyRefs) {
-      final Set<String>? refs = genKeyRefs;
-      if (refs != null && refs.remove(key)) {
-        _anyRefRemoved = true;
+    if (srcUsesKeyRefs) {
+      final Set<String>? refs = srcKeyRefs;
+      if (refs != null && refs.contains(key)) {
         assert(_countWork(1));
-        final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
-        if (idx != null) {
-          (_removedPureIndices ??= <BigInt>{}).add(idx);
-        }
       }
     } else {
-      assert(_countWork(1));
       final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
-      if (idx != null) {
-        genIndices.remove(idx);
+      if (idx != null && srcGenIndices.contains(idx)) {
+        assert(_countWork(1));
       }
     }
   }
 
   void finish() {
-    if (_anyRefRemoved) {
-      final Set<String> refs = genKeyRefs!;
-      final Set<BigInt>? removed = _removedPureIndices;
-      if (refs.isEmpty) {
-        _overflowGeneratedKeyRefs[map] = null;
-        if (removed != null) {
-          for (final BigInt idx in removed) {
-            genIndices.remove(idx);
-          }
-        }
-      } else if (removed != null) {
-        assert(_countWork(refs.length));
-        final Set<BigInt> surviving = <BigInt>{};
-        for (final String ref in refs) {
-          final BigInt? idx = _parseBoundedGeneratedIndex(ref, maxDigits);
-          if (idx != null) {
-            surviving.add(idx);
-          }
-        }
-        for (final BigInt idx in removed) {
-          if (!surviving.contains(idx)) {
-            genIndices.remove(idx);
-          }
-        }
-      }
-    }
-    if (genIndices.isEmpty) {
-      _overflowGeneratedIndices[map] = null;
-    }
+    _overflowGeneratedIndices[dst] = _liveIndices;
+    _overflowGeneratedKeyRefs[dst] = dstUsesKeyRefs ? _liveRefs : null;
   }
 }
 
@@ -431,9 +454,8 @@ Map<String, dynamic> _compact(
       final Object dst = copies[u]!;
       if (u is Map && dst is Map) {
         assert(_countWork(u.length));
-        _copyMapMetadata(u, dst);
         final _GeneratedKeyCleanup? genCleanup =
-            _GeneratedKeyCleanup.forMap(dst);
+            _GeneratedKeyCleanup.forCopy(u, dst);
 
         for (final MapEntry<dynamic, dynamic> e in u.entries) {
           dynamic value = e.value;
@@ -452,6 +474,7 @@ Map<String, dynamic> _compact(
             if (cow != null) value = cow;
           }
           dst[e.key] = value;
+          genCleanup?.onRetainedKey(e.key);
         }
         genCleanup?.finish();
       } else if (u is List && dst is List) {
@@ -508,7 +531,7 @@ Map<String, dynamic> _compact(
     if (node is Map) {
       assert(_countWork(node.length));
       final _GeneratedKeyCleanup? genCleanup =
-          _GeneratedKeyCleanup.forMap(node);
+          _GeneratedKeyCleanup.forOwned(node);
 
       for (final dynamic key in List<dynamic>.of(node.keys)) {
         dynamic value = node[key];
@@ -524,6 +547,12 @@ Map<String, dynamic> _compact(
           value = dense(value);
           node[key] = value;
         }
+        if (value is Undefined) {
+          node.remove(key);
+          genCleanup?.onRemovedKey(key);
+          continue;
+        }
+        genCleanup?.onRetainedKey(key);
         if (copiedContainers != null &&
             (value is Map || value is List) &&
             !copiedContainers.contains(value)) {
@@ -534,9 +563,6 @@ Map<String, dynamic> _compact(
           continue;
         }
         switch (value) {
-          case Undefined():
-            node.remove(key);
-            genCleanup?.onRemovedKey(key);
           case Map() || List() when visited.add(value):
             stack.add(value);
           case Set()

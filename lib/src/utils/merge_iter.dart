@@ -27,8 +27,8 @@ extension _MergeIter on _MergeSession {
         ? _resolveReplacement(frame.sourceMap!, widenedReplacements)
             as Map<dynamic, dynamic>
         : null;
-    bool liveSourceIsPure = frame.sourceIsPureIdentity ||
-        (liveSourceMap != null && _isPureIdentityMap(liveSourceMap));
+    final bool liveSourceIsPure =
+        liveSourceMap != null && _isPureIdentityMap(liveSourceMap);
     if (liveSourceIsPure) {
       frame.sourceIsPureIdentity = true;
     }
@@ -37,10 +37,6 @@ extension _MergeIter on _MergeSession {
       frame.lastCheckedSourceMap = liveSourceMap;
       final _MapKeyMode liveTargetMode = _mapKeyMode(mergeTarget);
       final _MapKeyMode liveSourceMode = _mapKeyMode(liveSourceMap);
-      if (liveSourceMode == _MapKeyMode.pureIdentity) {
-        liveSourceIsPure = true;
-        frame.sourceIsPureIdentity = true;
-      }
       final _MapKeyMode combinedLiveMode =
           _combineKeyModes(liveTargetMode, liveSourceMode);
       if (combinedLiveMode != liveTargetMode) {
@@ -87,32 +83,19 @@ extension _MergeIter on _MergeSession {
               _isOverflow(mergeTarget) ||
               sourceCurrentlyOverflow ||
               _isConflict(mergeTarget))) {
-        bool isSynthesizedSlot = _parseCanonicalIndex(rawKey) != null;
-        if (!isSynthesizedSlot && _isOverflow(mergeTarget)) {
-          if (_parseLiveGeneratedIndex(mergeTarget, rawKey) != null) {
-            isSynthesizedSlot = true;
-          } else {
-            final Set<BigInt>? liveGen = _overflowGeneratedIndices[mergeTarget];
-            if (liveGen != null && liveGen.isNotEmpty) {
-              final int maxDigits =
-                  _getOverflowIndex(mergeTarget).toString().length;
-              final BigInt? genIdx =
-                  _parseBoundedGeneratedIndex(rawKey, maxDigits);
-              if (genIdx != null && liveGen.contains(genIdx)) {
-                isSynthesizedSlot = true;
-              }
-            }
+        final String? existingRef = frame.preExistingUniqueStringKeys![rawKey];
+        if (existingRef != null) {
+          bool isSynthesizedSlot = _parseCanonicalIndex(rawKey) != null;
+          if (!isSynthesizedSlot && _isOverflow(mergeTarget)) {
+            isSynthesizedSlot =
+                _parseLiveGeneratedIndex(mergeTarget, existingRef) != null;
           }
-        }
-        if (!isSynthesizedSlot &&
-            sourceCurrentlyOverflow &&
-            _parseLiveGeneratedIndex(liveSourceMap, rawKey) != null) {
-          isSynthesizedSlot = true;
-        }
-        if (isSynthesizedSlot) {
-          final String? existingRef =
-              frame.preExistingUniqueStringKeys![rawKey];
-          if (existingRef != null) {
+          if (!isSynthesizedSlot &&
+              sourceCurrentlyOverflow &&
+              _parseLiveGeneratedIndex(liveSourceMap, rawKey) != null) {
+            isSynthesizedSlot = true;
+          }
+          if (isSynthesizedSlot) {
             targetKey = existingRef;
           }
         }

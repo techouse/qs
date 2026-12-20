@@ -22,6 +22,8 @@ final Type _plainStringMapType = <String, dynamic>{}.runtimeType;
 
 final Type _plainDynamicMapType = <dynamic, dynamic>{}.runtimeType;
 
+final Type _identityStringSetType = Set<String>.identity().runtimeType;
+
 /// Verified `String`-keyed identity map runtime types (VM & `dart2js`).
 final Set<Type> _stringIdentityMapTypes = _identityMapTypes<String>();
 
@@ -67,8 +69,41 @@ void _cacheExternalIdentityMap(final Map<dynamic, dynamic> map) {
   }
 }
 
+/// Returns `true` for internally allocated pure-identity maps and externally
+/// created `String`-keyed identity maps cached at overflow/conflict mark time.
+///
+/// Broad-key identity maps (e.g. `Map<dynamic, dynamic>.identity()`) are
+/// tracked separately in [_broadIdentityMaps]; callers needing reference-based
+/// generated-key provenance or exact-text key scans should use
+/// [_usesGeneratedKeyRefs] and [_needsExactStringKeyScan].
 bool _isPureIdentityMap(final Map<dynamic, dynamic> map) =>
     _pureIdentityMaps[map] == true;
+
+/// Normalizes caller-supplied [generatedKeyRefs] at the marking boundary:
+/// - Known ordinary and hybrid maps compare `String` keys by value, so any
+///   attached reference set is dropped.
+/// - Already-owned identity `Set<String>` instances preserve the zero-copy
+///   internal fast path.
+/// - Any other non-empty `Set<String>` (such as value-equality or unmodifiable
+///   sets) is copied into an owned `Set<String>.identity()`.
+Set<String>? _normalizeGeneratedKeyRefs(
+  final Map<dynamic, dynamic> obj,
+  final Set<String>? generatedKeyRefs,
+) {
+  if (generatedKeyRefs == null || generatedKeyRefs.isEmpty) return null;
+  if (_pureIdentityMaps[obj] != true && _broadIdentityMaps[obj] != true) {
+    final Type type = obj.runtimeType;
+    if (_hybridIdentityMaps[obj] == true ||
+        type == _plainStringMapType ||
+        type == _plainDynamicMapType) {
+      return null;
+    }
+  }
+  if (generatedKeyRefs.runtimeType == _identityStringSetType) {
+    return generatedKeyRefs;
+  }
+  return Set<String>.identity()..addAll(generatedKeyRefs);
+}
 
 /// Returns `true` if generated overflow provenance on [map] must be matched by
 /// exact `String` key reference (`_overflowGeneratedKeyRefs[map]`), covering
@@ -259,6 +294,7 @@ void _copyMapMetadata(
   final Map<dynamic, dynamic> dst,
 ) {
   if (_isOverflow(src)) {
+    _cacheExternalIdentityMap(dst);
     final BigInt maxIndex = _getOverflowIndex(src);
     final Set<BigInt>? srcGen = _overflowGeneratedIndices[src];
     Set<BigInt>? dstGen;
