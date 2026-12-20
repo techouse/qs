@@ -124,27 +124,12 @@ dynamic _compactForSet(
     if (u is Map && dst is Map) {
       assert(_countWork(u.length));
       _copyMapMetadata(u, dst);
-      final Set<BigInt>? genIndices = _overflowGeneratedIndices[dst];
-      final bool trackGenerated = genIndices != null && genIndices.isNotEmpty;
-      final bool isPureIdentity = trackGenerated && _isPureIdentityMap(dst);
-      final Set<String>? genKeyRefs =
-          isPureIdentity ? _overflowGeneratedKeyRefs[dst] : null;
-      final int maxDigits =
-          trackGenerated ? _getOverflowIndex(dst).toString().length : 0;
+      final _GeneratedKeyCleanup? genCleanup = _GeneratedKeyCleanup.forMap(dst);
 
       for (final MapEntry<dynamic, dynamic> e in u.entries) {
         dynamic childVal = e.value;
         if (childVal is Undefined) {
-          if (trackGenerated && e.key is String) {
-            _invalidateCompactedGeneratedKey(
-              dst,
-              e.key as String,
-              genIndices,
-              isPureIdentity,
-              genKeyRefs,
-              maxDigits,
-            );
-          }
+          genCleanup?.onRemovedKey(e.key);
           continue;
         }
         if (childVal is Object) {
@@ -153,6 +138,7 @@ dynamic _compactForSet(
         }
         dst[e.key] = childVal;
       }
+      genCleanup?.finish();
     } else if (u is SparseList && dst is List) {
       assert(_countWork(u.definedCount));
       for (final int i in u.definedIndices) {
@@ -193,41 +179,96 @@ dynamic _compactForSet(
   return cowCopies[entry] ?? entry;
 }
 
-void _invalidateCompactedGeneratedKey(
-  final Map<dynamic, dynamic> map,
-  final String key,
-  final Set<BigInt> genIndices,
-  final bool isPureIdentity,
-  final Set<String>? genKeyRefs,
-  final int maxDigits,
-) {
-  if (isPureIdentity) {
-    if (genKeyRefs != null && genKeyRefs.remove(key)) {
+/// Linear-time tracker for invalidating generated overflow key provenance
+/// during map compaction (`DART-M2`).
+///
+/// Removing generated keys from a pure-identity map defers index-set
+/// reconciliation until the map's entry loop finishes, scanning any surviving
+/// key references at most once ($O(k)$ total instead of $O(k^2)$) and recording
+/// cleanup work via [_countWork].
+final class _GeneratedKeyCleanup {
+  _GeneratedKeyCleanup._(
+    this.map,
+    this.genIndices,
+    this.enforceKeyRefs,
+    this.genKeyRefs,
+    this.maxDigits,
+  );
+
+  static _GeneratedKeyCleanup? forMap(final Map<dynamic, dynamic> map) {
+    final Set<BigInt>? genIndices = _overflowGeneratedIndices[map];
+    if (genIndices == null || genIndices.isEmpty) return null;
+    final bool enforceKeyRefs = _isPureIdentityMap(map);
+    final Set<String>? genKeyRefs =
+        enforceKeyRefs ? _overflowGeneratedKeyRefs[map] : null;
+    return _GeneratedKeyCleanup._(
+      map,
+      genIndices,
+      enforceKeyRefs,
+      genKeyRefs,
+      _getOverflowIndex(map).toString().length,
+    );
+  }
+
+  final Map<dynamic, dynamic> map;
+  final Set<BigInt> genIndices;
+  final bool enforceKeyRefs;
+  final Set<String>? genKeyRefs;
+  final int maxDigits;
+  bool _anyRefRemoved = false;
+  Set<BigInt>? _removedPureIndices;
+
+  void onRemovedKey(final dynamic key) {
+    if (key is! String) return;
+    if (enforceKeyRefs) {
+      final Set<String>? refs = genKeyRefs;
+      if (refs != null && refs.remove(key)) {
+        _anyRefRemoved = true;
+        assert(_countWork(1));
+        final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
+        if (idx != null) {
+          (_removedPureIndices ??= <BigInt>{}).add(idx);
+        }
+      }
+    } else {
+      assert(_countWork(1));
       final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
       if (idx != null) {
-        bool stillHasRef = false;
-        for (final String ref in genKeyRefs) {
-          if (_parseBoundedGeneratedIndex(ref, maxDigits) == idx) {
-            stillHasRef = true;
-            break;
-          }
-        }
-        if (!stillHasRef) {
-          genIndices.remove(idx);
-        }
+        genIndices.remove(idx);
       }
-      if (genKeyRefs.isEmpty) {
-        _overflowGeneratedKeyRefs[map] = null;
-      }
-    }
-  } else {
-    final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
-    if (idx != null) {
-      genIndices.remove(idx);
     }
   }
-  if (genIndices.isEmpty) {
-    _overflowGeneratedIndices[map] = null;
+
+  void finish() {
+    if (_anyRefRemoved) {
+      final Set<String> refs = genKeyRefs!;
+      final Set<BigInt>? removed = _removedPureIndices;
+      if (refs.isEmpty) {
+        _overflowGeneratedKeyRefs[map] = null;
+        if (removed != null) {
+          for (final BigInt idx in removed) {
+            genIndices.remove(idx);
+          }
+        }
+      } else if (removed != null) {
+        assert(_countWork(refs.length));
+        final Set<BigInt> surviving = <BigInt>{};
+        for (final String ref in refs) {
+          final BigInt? idx = _parseBoundedGeneratedIndex(ref, maxDigits);
+          if (idx != null) {
+            surviving.add(idx);
+          }
+        }
+        for (final BigInt idx in removed) {
+          if (!surviving.contains(idx)) {
+            genIndices.remove(idx);
+          }
+        }
+      }
+    }
+    if (genIndices.isEmpty) {
+      _overflowGeneratedIndices[map] = null;
+    }
   }
 }
 
@@ -363,13 +404,8 @@ Map<String, dynamic> _compact(
       if (u is Map && dst is Map) {
         assert(_countWork(u.length));
         _copyMapMetadata(u, dst);
-        final Set<BigInt>? genIndices = _overflowGeneratedIndices[dst];
-        final bool trackGenerated = genIndices != null && genIndices.isNotEmpty;
-        final bool isPureIdentity = trackGenerated && _isPureIdentityMap(dst);
-        final Set<String>? genKeyRefs =
-            isPureIdentity ? _overflowGeneratedKeyRefs[dst] : null;
-        final int maxDigits =
-            trackGenerated ? _getOverflowIndex(dst).toString().length : 0;
+        final _GeneratedKeyCleanup? genCleanup =
+            _GeneratedKeyCleanup.forMap(dst);
 
         for (final MapEntry<dynamic, dynamic> e in u.entries) {
           dynamic value = e.value;
@@ -380,16 +416,7 @@ Map<String, dynamic> _compact(
             value = dense(value);
           }
           if (value is Undefined) {
-            if (trackGenerated && e.key is String) {
-              _invalidateCompactedGeneratedKey(
-                dst,
-                e.key as String,
-                genIndices,
-                isPureIdentity,
-                genKeyRefs,
-                maxDigits,
-              );
-            }
+            genCleanup?.onRemovedKey(e.key);
             continue;
           }
           if (value is Object) {
@@ -398,6 +425,7 @@ Map<String, dynamic> _compact(
           }
           dst[e.key] = value;
         }
+        genCleanup?.finish();
       } else if (u is List && dst is List) {
         assert(_countWork(u.length));
         for (int i = 0; i < u.length; i++) {
@@ -451,13 +479,8 @@ Map<String, dynamic> _compact(
 
     if (node is Map) {
       assert(_countWork(node.length));
-      final Set<BigInt>? genIndices = _overflowGeneratedIndices[node];
-      final bool trackGenerated = genIndices != null && genIndices.isNotEmpty;
-      final bool isPureIdentity = trackGenerated && _isPureIdentityMap(node);
-      final Set<String>? genKeyRefs =
-          isPureIdentity ? _overflowGeneratedKeyRefs[node] : null;
-      final int maxDigits =
-          trackGenerated ? _getOverflowIndex(node).toString().length : 0;
+      final _GeneratedKeyCleanup? genCleanup =
+          _GeneratedKeyCleanup.forMap(node);
 
       for (final dynamic key in List<dynamic>.of(node.keys)) {
         dynamic value = node[key];
@@ -485,16 +508,7 @@ Map<String, dynamic> _compact(
         switch (value) {
           case Undefined():
             node.remove(key);
-            if (trackGenerated && key is String) {
-              _invalidateCompactedGeneratedKey(
-                node,
-                key,
-                genIndices,
-                isPureIdentity,
-                genKeyRefs,
-                maxDigits,
-              );
-            }
+            genCleanup?.onRemovedKey(key);
           case Map() || List() when visited.add(value):
             stack.add(value);
           case Set()
@@ -506,6 +520,7 @@ Map<String, dynamic> _compact(
             break;
         }
       }
+      genCleanup?.finish();
     } else if (node is List) {
       // Close the gaps in one pass: `removeAt` per hole would be quadratic.
       assert(_countWork(node.length));
