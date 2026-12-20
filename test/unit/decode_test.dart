@@ -3040,9 +3040,7 @@ void main() {
       final resultZero =
           QS.decode('a[]=b&a[0]=c', const DecodeOptions(listLimit: 0));
       expect(resultZero['a'], isA<Map<String, dynamic>>());
-      expect(resultZero['a'], {
-        '0': {'0': 'b', '1': 'c'}
-      });
+      expect(resultZero['a'], {'0': 'b', '1': 'c'});
       expect(Utils.isOverflow(resultZero['a']), isTrue);
 
       final resultOne =
@@ -3055,9 +3053,7 @@ void main() {
       final resultZero =
           QS.decode('a[0]=b&a[]=c', const DecodeOptions(listLimit: 0));
       expect(resultZero['a'], isA<Map<String, dynamic>>());
-      expect(resultZero['a'], {
-        '0': {'0': 'b', '1': 'c'}
-      });
+      expect(resultZero['a'], {'0': 'b', '1': 'c'});
       expect(Utils.isOverflow(resultZero['a']), isTrue);
 
       final resultOne =
@@ -3569,7 +3565,7 @@ void main() {
       expect(
           QS.decode('a%2E[b]=x', opt),
           equals({
-            'a': {'b': 'x'}
+            'a.': {'b': 'x'}
           }));
     });
 
@@ -3652,16 +3648,72 @@ void main() {
       expect(
           QS.decode('a%2e[b]=x', opt),
           equals({
-            'a': {'b': 'x'}
+            'a.': {'b': 'x'}
           }));
     });
 
-    test('plain dot before bracket with allowDots=true', () {
+    test('plain dot before bracket with allowDots=true stays literal', () {
       const opt = DecodeOptions(allowDots: true, decodeDotInKeys: true);
       expect(
           QS.decode('a.[b]=x', opt),
           equals({
-            'a': {'b': 'x'}
+            'a.': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('a.[b]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('a.[b].c=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': {
+              'b': {'c': 'x'}
+            }
+          }));
+      expect(
+          QS.decode('a..[b]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a..': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('.[b]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            '.': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('a[b].[c]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a': {
+              'b': {'c': 'x'}
+            }
+          }));
+      expect(
+          QS.decode('a.[b]=x', const DecodeOptions(allowDots: true, depth: 0)),
+          equals({'a.[b]': 'x'}));
+      expect(
+          QS.decode('a.=1&a.[b]=2', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': [
+              '1',
+              {'b': '2'}
+            ]
+          }));
+      expect(
+          QS.decode('a=1&a.[b]=2', const DecodeOptions(allowDots: true)),
+          equals({
+            'a': '1',
+            'a.': {'b': '2'}
+          }));
+      expect(
+          QS.decode('a.[]=1', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': ['1']
+          }));
+      expect(
+          QS.decode('a.%5Bb%5D=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': {'b': 'x'}
           }));
     });
 
@@ -3690,9 +3742,13 @@ void main() {
   });
 
   group('encoded dot behavior in keys (%2E / %2e)', () {
-    test('leading dot before bracket: skip the dot (.[a]=x)', () {
+    test('leading dot before bracket: preserve literal dot (.[a]=x)', () {
       const opt = DecodeOptions(allowDots: true, decodeDotInKeys: true);
-      expect(QS.decode('.[a]=x', opt), equals({'a': 'x'}));
+      expect(
+          QS.decode('.[a]=x', opt),
+          equals({
+            '.': {'a': 'x'}
+          }));
     });
 
     test('depth=0 with encoded dot: do not split key', () {
@@ -4104,14 +4160,15 @@ void main() {
           },
         }),
       );
-      // Bare a[] without '=' is NOT treated as empty-bracket assignment.
+      // Bare a[] (no '=') is still an empty-bracket key, so it combines
+      // regardless of `duplicates` (Node qs 6.17.2).
       expect(
         QS.decode(
           'a[]&a[]',
           const DecodeOptions(duplicates: Duplicates.first),
         ),
         equals({
-          'a': [''],
+          'a': ['', ''],
         }),
       );
       // Mixed percent-encoded []= combines even when parseLists is false.
@@ -4186,20 +4243,17 @@ void main() {
         }),
       );
       expect(
+        // An encoded bracket after the first `=` is data, not a key (6.17.2).
         QS.decode('q=%5B1%5D=2'),
-        equals({
-          'q=': ['2'],
-        }),
+        equals({'q': '[1]=2'}),
       );
       expect(
         QS.decode('role=guest%5Bx%5Dy%5D=z'),
-        equals({
-          'role=guest': {'x': 'z'},
-        }),
+        equals({'role': 'guest[x]y]=z'}),
       );
       expect(
         QS.decode('role=guest%5D=admin'),
-        equals({'role=guest]': 'admin'}),
+        equals({'role': 'guest]=admin'}),
       );
       expect(
         QS.decode('a[]=b,c&a[]=d', const DecodeOptions(comma: true)),
@@ -4476,18 +4530,20 @@ void main() {
         Utils.interpretNumericEntities('&#1114111;'),
         equals('\uDBFF\uDFFF'),
       );
+      // Above U+10FFFF is not a code point: U+FFFD, as in Node qs 6.17.2
+      // (Decision A; it used to stay literal).
       expect(
         Utils.interpretNumericEntities('&#1114112;'),
-        equals('&#1114112;'),
+        equals('\uFFFD'),
       );
       // 20-digit entity that would wrap 64-bit signed int mod 2^64 to 65 ('A') without short-circuit.
       expect(
         Utils.interpretNumericEntities('&#18446744073709551681;'),
-        equals('&#18446744073709551681;'),
+        equals('\uFFFD'),
       );
-      // 5000-digit entity stays literal without overflow.
+      // 5000-digit entity gives U+FFFD without overflow or big integers.
       final hugeEntity = '&#${'9' * 5000};';
-      expect(Utils.interpretNumericEntities(hugeEntity), equals(hugeEntity));
+      expect(Utils.interpretNumericEntities(hugeEntity), equals('\uFFFD'));
       // Leading zeros decode normally.
       expect(Utils.interpretNumericEntities('&#0000;'), equals('\x00'));
       expect(

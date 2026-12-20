@@ -29,6 +29,12 @@ final class MergeFrame {
   List<int>? sourceListIndices;
   int sourceKeyIndex = 0;
 
+  /// Merge an array (or an array-like overflow map) into an overflow map the
+  /// way an array merges into an array: a free index takes the value, two
+  /// containers at one index merge, and any other value at a taken index is
+  /// appended after the highest one.
+  bool appendCollisions = false;
+
   bool sourceIsPureIdentity = false;
   bool hasPendingWriteKey = false;
   dynamic pendingWriteKey;

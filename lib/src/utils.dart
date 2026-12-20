@@ -9,6 +9,7 @@ import 'package:qs_dart/src/enums/format.dart';
 import 'package:qs_dart/src/enums/merge_phase.dart';
 import 'package:qs_dart/src/models/decode_options.dart';
 import 'package:qs_dart/src/models/merge_frame.dart';
+import 'package:qs_dart/src/models/sparse_list.dart';
 import 'package:qs_dart/src/models/undefined.dart';
 
 part 'constants/hex_table.dart';
@@ -93,6 +94,11 @@ final class Utils {
   static final Expando<Set<String>> _overflowGeneratedKeyRefs =
       Expando<Set<String>>('qsOverflowGeneratedKeyRefs');
 
+  /// Tracks overflow maps that hold a named (non-index) key or were merged
+  /// into as an object: those are objects past `listLimit`, not stand-ins for
+  /// an array, so a later array does not merge into them as an array.
+  static final Expando<bool> _namedOverflow = Expando<bool>('qsNamedOverflow');
+
   /// Tracks containers created by `strictMerge` object/primitive conflicts.
   static final Expando<BigInt> _conflictIndex =
       Expando<BigInt>('qsConflictIndex');
@@ -104,6 +110,10 @@ final class Utils {
   /// Tracks maps allocated with hybrid equality (`String` by value, non-`String` by identity).
   static final Expando<bool> _hybridIdentityMaps =
       Expando<bool>('qsHybridIdentityMaps');
+
+  /// Tracks lists created by [copyInputValue] that may be aliased or cyclic in structured input.
+  static final Expando<bool> _copiedInputList =
+      Expando<bool>('qsCopiedInputList');
 
   /// Parses [key] as a canonical ASCII non-negative decimal integer in
   /// `0..=maxSafeArrayIndex` without leading zeros.
@@ -194,6 +204,12 @@ final class Utils {
   ) =>
       _overflowGeneratedKeyRefs[obj];
 
+  static bool _isNamedOverflow(final Map<dynamic, dynamic> obj) =>
+      _namedOverflow[obj] == true;
+
+  static void _markNamedOverflow(final Map<dynamic, dynamic> obj) =>
+      _namedOverflow[obj] = true;
+
   /// Returns the tracked max numeric index for an overflow map, or `-1`.
   static BigInt _getOverflowIndex(final Map<dynamic, dynamic> obj) =>
       _overflowIndex[obj] ?? -BigInt.one;
@@ -238,6 +254,7 @@ final class Utils {
     final Map<dynamic, dynamic> map,
     final BigInt min,
   ) {
+    assert(_countWork(map.length));
     BigInt max = min;
     for (final dynamic key in map.keys) {
       if (key is String) {
@@ -338,6 +355,7 @@ final class Utils {
   static Set<String> _collectExactStringKeys(
     final Map<dynamic, dynamic> target,
   ) {
+    assert(_countWork(target.length));
     final Set<String> keys = HashSet<String>();
     for (final dynamic key in target.keys) {
       if (key is String) {
@@ -447,6 +465,7 @@ final class Utils {
         generatedIndices: dstGen,
         generatedKeyRefs: dstRefs,
       );
+      if (_isNamedOverflow(src)) _markNamedOverflow(dst);
     }
     if (isConflict(src)) {
       markConflict(dst, _getConflictIndex(src));
@@ -488,6 +507,14 @@ final class Utils {
     return cur;
   }
 
+  /// Resolves [value] to its latest promoted/widened container representative.
+  @internal
+  static dynamic resolveReplacement(
+    final dynamic value,
+    final Map<Object, Object>? replacements,
+  ) =>
+      _resolveReplacement(value, replacements);
+
   /// Iteratively copies structured input containers (`Map` and `List`),
   /// preserving shared references, cycles, overflow/conflict metadata, and
   /// key-equality semantics while leaving `Set`, generic non-`List` `Iterable`,
@@ -509,6 +536,7 @@ final class Utils {
     }
 
     final Object rootCopy = _allocateShallowCopy(obj);
+    if (rootCopy is List) _copiedInputList[rootCopy] = true;
     memo[obj] = rootCopy;
     copiedContainers?.add(rootCopy);
 
@@ -555,6 +583,7 @@ final class Utils {
       return existing;
     }
     final Object childCopy = _allocateShallowCopy(childObj);
+    if (childCopy is List) _copiedInputList[childCopy] = true;
     memo[childObj] = childCopy;
     copiedContainers?.add(childCopy);
     worklist.add((childObj, childCopy));
@@ -574,6 +603,8 @@ final class Utils {
   }
 
   static int _countDefinedElements(final List<dynamic> list) {
+    if (list is SparseList) return list.definedCount;
+    assert(_countWork(list.length));
     int count = 0;
     for (int i = 0; i < list.length; i++) {
       if (list[i] is! Undefined) {
@@ -583,15 +614,46 @@ final class Utils {
     return count;
   }
 
+  @internal
+  static Map<String, dynamic> createDefinedIndexMap(final List<dynamic> list) =>
+      _createDefinedIndexMap(list);
+
+  static bool _hasUndefinedHoles(final List<dynamic> list) => list is SparseList
+      ? list.definedCount < list.length
+      : list.any((final el) => el is Undefined);
+
   static Map<String, dynamic> _createDefinedIndexMap(final List<dynamic> list) {
     final Map<String, dynamic> map = <String, dynamic>{};
-    for (int i = 0; i < list.length; i++) {
+    assert(_countWork(_definedCount(list)));
+    for (final int i in _definedIndices(list)) {
       final dynamic value = list[i];
       if (value is! Undefined) {
         map[i.toString()] = value;
       }
     }
     return map;
+  }
+
+  /// The indices of [list] that may hold a value: all of them, or only the
+  /// defined ones of a [SparseList].
+  static Iterable<int> _definedIndices(final List<dynamic> list) =>
+      list is SparseList
+          ? list.definedIndices
+          : Iterable<int>.generate(list.length);
+
+  /// How many indices [_definedIndices] yields.
+  static int _definedCount(final List<dynamic> list) =>
+      list is SparseList ? list.definedCount : list.length;
+
+  /// Elements visited or copied while merging and compacting. It counts only
+  /// when assertions are on, so that a test can check how decoding scales
+  /// without timing it.
+  @visibleForTesting
+  static int debugDecodeWork = 0;
+
+  static bool _countWork(final int elements) {
+    debugDecodeWork += elements;
+    return true;
   }
 
   static bool _isMergeContainer(final dynamic value) =>
@@ -624,7 +686,11 @@ final class Utils {
     final List<dynamic> result,
     final DecodeOptions? options,
   ) {
-    if (options == null || result.length <= options.listLimit) {
+    // Parsed lists keep `Undefined` holes until `compact`, and `a[n]` alone
+    // leaves `n` of them: only the elements that exist count toward the limit.
+    if (options == null ||
+        result.length <= options.listLimit ||
+        _countDefinedElements(result) <= options.listLimit) {
       return result;
     }
     if (options.throwOnLimitExceeded) {
@@ -686,10 +752,16 @@ final class Utils {
     final Map<dynamic, dynamic> activeTarget,
     final Map<dynamic, dynamic>? liveSourceMap,
     final dynamic rawKey,
-    final dynamic targetKey,
-  ) {
+    final dynamic targetKey, {
+    required final bool appendCollisions,
+  }) {
     if (liveSourceMap != null && isOverflow(liveSourceMap)) {
-      final BigInt sMax = _getOverflowIndex(liveSourceMap);
+      // Merging as arrays, the target's maximum grows key by key: taking the
+      // source's whole maximum at once would reserve slots not yet visited,
+      // and a later collision would be appended past them (Node qs 6.17.2).
+      final BigInt sMax = appendCollisions && isOverflow(activeTarget)
+          ? _getOverflowIndex(activeTarget)
+          : _getOverflowIndex(liveSourceMap);
       if (!isOverflow(activeTarget)) {
         markOverflowBigInt(
           activeTarget,
@@ -728,7 +800,9 @@ final class Utils {
   /// and list semantics used by `qs`.
   ///
   /// Rules of thumb:
-  /// - If `source == null`, returns `target` unchanged.
+  /// - If `source` is [Undefined] (no value), returns `target` unchanged.
+  ///   `null` is a value and is merged like any other (`merge('x', null)` is
+  ///   `['x', null]`), as in Node `qs` 6.17.2.
   /// - When **both** sides are maps, keys are stringified and values are merged
   ///   recursively.
   /// - When `target` is an **Iterable** and `source` is **not** a map:
@@ -1018,6 +1092,35 @@ final class Utils {
       }
     }
 
+    void rewireSparseList(
+      final List<dynamic> oldList,
+      final SparseList newList,
+    ) {
+      widenedReplacements?[oldList] = newList;
+      if (framesByActiveObj == null) return;
+      final List<MergeFrame>? affected = framesByActiveObj.remove(oldList);
+      if (affected == null) return;
+      for (final MergeFrame f in affected) {
+        if (identical(f.targetList, oldList)) {
+          f.targetList = newList;
+        }
+        final Object? t = f.activePairTarget;
+        final Object? s = f.activePairSource;
+        if (t == null || s == null) continue;
+        final Set<Object>? seenSources = activePairs![t];
+        seenSources?.remove(s);
+        if (seenSources != null && seenSources.isEmpty) {
+          activePairs.remove(t);
+        }
+        final Object nextT = identical(t, oldList) ? newList : t;
+        final Object nextS = identical(s, oldList) ? newList : s;
+        activePairs.putIfAbsent(nextT, Set<Object>.identity).add(nextS);
+        f.activePairTarget = nextT;
+        f.activePairSource = nextS;
+        indexActiveFrame(newList, f);
+      }
+    }
+
     while (stack.isNotEmpty) {
       final MergeFrame frame = stack.last;
 
@@ -1027,7 +1130,9 @@ final class Utils {
         final dynamic currentSource =
             _resolveReplacement(frame.source, widenedReplacements);
 
-        if (_isFalsyMergeSource(currentSource)) {
+        // Only the absence of a value merges to nothing: `null`, `''`, `0` and
+        // `false` are values to merge, like any other (Node qs 6.17.2).
+        if (currentSource is Undefined) {
           stack.removeLast();
           frame.onResult(currentTarget);
           continue;
@@ -1049,14 +1154,32 @@ final class Utils {
               final List<dynamic> targetList = copyTargetElements
                   ? <dynamic>[
                       for (final dynamic el in currentTarget)
-                        copyInputValue(el, copyMemo, copiedContainers),
+                        _resolveReplacement(
+                          copiedContainers != null &&
+                                  el is Object &&
+                                  copiedContainers.contains(el)
+                              ? el
+                              : copyInputValue(el, copyMemo, copiedContainers),
+                          widenedReplacements,
+                        ),
                     ]
                   : canReuseList
                       ? currentTarget
                       : List<dynamic>.of(currentTarget);
               final List<dynamic> sourceList = currentSource is List
-                  ? currentSource
+                  ? (identical(targetList, currentSource)
+                      ? (currentSource is SparseList
+                          ? currentSource.cloneDetached()
+                          : List<dynamic>.of(currentSource))
+                      : currentSource)
                   : currentSource.toList(growable: false);
+              if (!canReuseList) assert(_countWork(targetList.length));
+              if (!canReuseList &&
+                  currentTarget is! Set &&
+                  copiedContainers != null) {
+                // A copy made here is ours, so later merges can extend it in place.
+                copiedContainers.add(targetList);
+              }
 
               frame.targetList = targetList;
               frame.sourceList = sourceList;
@@ -1068,6 +1191,12 @@ final class Utils {
                   (currentTarget is List && isConflict(currentTarget))
                       ? _getConflictIndex(currentTarget)
                       : null;
+              // Only the defined elements of a sparse source need a visit.
+              if (sourceList is SparseList) {
+                frame.sourceListIndices =
+                    sourceList.definedIndices.toList(growable: false);
+                frame.sourceListLength = frame.sourceListIndices!.length;
+              }
               frame.listIndex = 0;
               frame.phase = MergePhase.listIter;
               continue;
@@ -1091,7 +1220,7 @@ final class Utils {
               }
               final bool willPromoteSparse =
                   frame.options?.parseLists == false &&
-                      currentTarget.any((final el) => el is Undefined);
+                      _hasUndefinedHoles(currentTarget);
               if (willPromoteSparse) {
                 final List<dynamic> merged = List<dynamic>.of(currentTarget)
                   ..add(currentSource);
@@ -1104,6 +1233,10 @@ final class Utils {
               final List<dynamic> merged = canReuseList
                   ? (currentTarget..add(currentSource))
                   : (List<dynamic>.of(currentTarget)..add(currentSource));
+              if (!canReuseList) {
+                assert(_countWork(merged.length));
+                copiedContainers?.add(merged);
+              }
               if (!canReuseList && isConflict(currentTarget)) {
                 markConflict(merged, _getConflictIndex(currentTarget));
               }
@@ -1112,8 +1245,21 @@ final class Utils {
               continue;
             }
             if (currentTarget is Set) {
-              final Set<dynamic> merged = Set<dynamic>.of(currentTarget)
-                ..add(currentSource);
+              final Set<dynamic> merged = <dynamic>{
+                for (final dynamic el in currentTarget)
+                  _resolveReplacement(
+                    copiedContainers != null &&
+                            el is Object &&
+                            copiedContainers.contains(el)
+                        ? el
+                        : copyMemo != null
+                            ? copyInputValue(el, copyMemo, copiedContainers)
+                            : el,
+                    widenedReplacements,
+                  ),
+                currentSource,
+              };
+              copiedContainers?.add(merged);
               stack.removeLast();
               frame.onResult(merged);
               continue;
@@ -1141,15 +1287,19 @@ final class Utils {
                         stringKeyed: currentTarget is Map<String, dynamic>,
                       );
                 if (!targetIsCopied) {
+                  assert(_countWork(currentTarget.length));
                   for (final MapEntry<dynamic, dynamic> entry
                       in currentTarget.entries) {
                     mergeTarget[entry.key] = entry.value;
                   }
                   _copyMapMetadata(currentTarget, mergeTarget);
+                  // The copy is ours: later merges may extend it in place.
+                  copiedContainers?.add(mergeTarget);
                 }
                 final List<int> definedIndices = <int>[];
                 final List<String> definedKeys = <String>[];
-                for (int i = 0; i < currentSource.length; i++) {
+                assert(_countWork(_definedCount(currentSource)));
+                for (final int i in _definedIndices(currentSource)) {
                   if (currentSource[i] is! Undefined) {
                     definedIndices.add(i);
                     definedKeys.add(i.toString());
@@ -1165,6 +1315,10 @@ final class Utils {
                     definedKeys,
                   );
                 }
+                // An overflow map standing for an array takes an array the way
+                // an array does (see `MergeFrame.appendCollisions`).
+                frame.appendCollisions = isOverflow(currentTarget) &&
+                    !_isNamedOverflow(currentTarget);
                 frame.mergeTarget = mergeTarget;
                 frame.sourceMap = null;
                 frame.lastCheckedSourceMap = null;
@@ -1188,30 +1342,34 @@ final class Utils {
               continue;
             }
             if (isOverflow(currentTarget)) {
+              final Map<dynamic, dynamic> appendTarget =
+                  _owned(currentTarget, copyMemo, copiedContainers);
               final (BigInt newIndex, String newKeyStr) = _nextFreeIndex(
-                currentTarget,
-                _getOverflowIndex(currentTarget),
-                liveNumericKeys: _isPureIdentityMap(currentTarget) ||
-                        currentTarget is SplayTreeMap
-                    ? getLiveUniqueNumericKeys(currentTarget)
+                appendTarget,
+                _getOverflowIndex(appendTarget),
+                liveNumericKeys: _isPureIdentityMap(appendTarget) ||
+                        appendTarget is SplayTreeMap
+                    ? getLiveUniqueNumericKeys(appendTarget)
                     : null,
               );
-              currentTarget[newKeyStr] = currentSource;
-              recordLiveNumericKey(currentTarget, newKeyStr);
-              _setOverflowIndex(currentTarget, newIndex);
-              _recordOverflowGenerated(currentTarget, newIndex, newKeyStr);
+              appendTarget[newKeyStr] = currentSource;
+              recordLiveNumericKey(appendTarget, newKeyStr);
+              _setOverflowIndex(appendTarget, newIndex);
+              _recordOverflowGenerated(appendTarget, newIndex, newKeyStr);
               stack.removeLast();
-              frame.onResult(currentTarget);
+              frame.onResult(appendTarget);
               continue;
             }
             if ((frame.options?.strictMerge ?? true) &&
                 isConflict(currentTarget)) {
+              final Map<dynamic, dynamic> appendTarget =
+                  _owned(currentTarget, copyMemo, copiedContainers);
               final (BigInt nextConflict, String nextKeyStr) = _nextFreeIndex(
-                currentTarget,
-                _getConflictIndex(currentTarget),
-                liveNumericKeys: _isPureIdentityMap(currentTarget) ||
-                        currentTarget is SplayTreeMap
-                    ? getLiveUniqueNumericKeys(currentTarget)
+                appendTarget,
+                _getConflictIndex(appendTarget),
+                liveNumericKeys: _isPureIdentityMap(appendTarget) ||
+                        appendTarget is SplayTreeMap
+                    ? getLiveUniqueNumericKeys(appendTarget)
                     : null,
               );
               if (frame.options != null &&
@@ -1219,11 +1377,11 @@ final class Utils {
                   nextConflict >= BigInt.from(frame.options!.listLimit)) {
                 throwListLimitExceeded(frame.options!.listLimit);
               }
-              currentTarget[nextKeyStr] = currentSource;
-              recordLiveNumericKey(currentTarget, nextKeyStr);
-              markConflict(currentTarget, nextConflict);
+              appendTarget[nextKeyStr] = currentSource;
+              recordLiveNumericKey(appendTarget, nextKeyStr);
+              markConflict(appendTarget, nextConflict);
               stack.removeLast();
-              frame.onResult(currentTarget);
+              frame.onResult(appendTarget);
               continue;
             }
             if (frame.options?.strictMerge ?? true) {
@@ -1241,6 +1399,15 @@ final class Utils {
               continue;
             }
             final String? key = _legacyScalarMergeKey(currentSource);
+            if (key == null && currentSource != null && currentSource != '') {
+              // A Date, a Uri or another opaque object is a value, not a key:
+              // it pairs with the target instead of being dropped.
+              stack.removeLast();
+              frame.onResult(
+                _limitedPair(currentTarget, currentSource, frame.options),
+              );
+              continue;
+            }
             if (key == null || _isProtectedObjectKey(key)) {
               stack.removeLast();
               frame.onResult(currentTarget);
@@ -1258,11 +1425,13 @@ final class Utils {
               _mapKeyMode(currentTarget),
               stringKeyed: currentTarget is Map<String, dynamic>,
             );
+            assert(_countWork(currentTarget.length));
             for (final MapEntry<dynamic, dynamic> entry
                 in currentTarget.entries) {
               mergeTarget[entry.key] = entry.value;
             }
             mergeTarget[key] = true;
+            copiedContainers?.add(mergeTarget);
             stack.removeLast();
             frame.onResult(mergeTarget);
             continue;
@@ -1270,6 +1439,18 @@ final class Utils {
             if (currentSource is Iterable) {
               final bool copySourceElements =
                   copyMemo != null && currentSource is! List;
+              if (currentSource is SparseList) {
+                // The target goes first; the sparse elements move up by one.
+                final SparseList shifted = SparseList(currentSource.length + 1)
+                  ..[0] = currentTarget;
+                for (final int i in currentSource.definedIndices) {
+                  shifted[i + 1] = currentSource[i];
+                }
+                copiedContainers?.add(shifted);
+                stack.removeLast();
+                frame.onResult(_enforceListLimit(shifted, frame.options));
+                continue;
+              }
               final List<dynamic> merged = currentSource is List
                   ? <dynamic>[currentTarget, ...currentSource]
                   : <dynamic>[
@@ -1304,9 +1485,18 @@ final class Utils {
               sourceMode,
               stringKeyed: currentSource is Map<String, dynamic>,
             );
+            copiedContainers?.add(mergeTarget);
             final bool copyTargetElements =
                 copyMemo != null && currentTarget is! List;
-            for (final (int i, dynamic item) in currentTarget.indexed) {
+            if (currentTarget is List) {
+              assert(_countWork(_definedCount(currentTarget)));
+            }
+            final Iterable<(int, dynamic)> targetElements =
+                currentTarget is SparseList
+                    ? currentTarget.definedIndices
+                        .map((final int i) => (i, currentTarget[i]))
+                    : currentTarget.indexed;
+            for (final (int i, dynamic item) in targetElements) {
               if (item is! Undefined) {
                 mergeTarget[i.toString()] = copyTargetElements
                     ? copyInputValue(item, copyMemo, copiedContainers)
@@ -1315,6 +1505,14 @@ final class Utils {
             }
             if (currentTarget is List && isConflict(currentTarget)) {
               markConflict(mergeTarget, BigInt.from(currentTarget.length - 1));
+            } else if (currentTarget is List && isOverflow(currentSource)) {
+              // An overflow map is an array past `listLimit`: an array that
+              // meets it becomes one too, and the two merge as arrays.
+              markOverflowBigInt(
+                mergeTarget,
+                BigInt.from(currentTarget.length - 1),
+              );
+              frame.appendCollisions = true;
             }
             final List<dynamic> snapshotKeys =
                 currentSource.keys.toList(growable: false);
@@ -1334,7 +1532,22 @@ final class Utils {
               mode,
               stringKeyed: currentSource is Map<String, dynamic>,
             );
+            copiedContainers?.add(resultMap);
             if (currentTarget is Undefined) {
+              for (final MapEntry<dynamic, dynamic> entry
+                  in currentSource.entries) {
+                resultMap[entry.key] = entry.value;
+              }
+              _copyMapMetadata(currentSource, resultMap);
+              stack.removeLast();
+              frame.onResult(resultMap);
+              continue;
+            }
+            // The target goes at 0. A source that already holds 0 is an
+            // appended list and shifts by 1, but one without 0 (like `a[20]`
+            // past `listLimit`) keeps the indices it was given.
+            if (!currentSource.keys.any((final dynamic k) => k == '0')) {
+              resultMap['0'] = currentTarget;
               for (final MapEntry<dynamic, dynamic> entry
                   in currentSource.entries) {
                 resultMap[entry.key] = entry.value;
@@ -1453,7 +1666,16 @@ final class Utils {
             if (currentTarget is! Undefined) currentTarget,
             currentSource,
           ];
-          frame.onResult(_enforceListLimit(combined, frame.options));
+          final dynamic limited = _enforceListLimit(combined, frame.options);
+          // A scalar meeting an object under `strictMerge` starts a conflict
+          // list, so that later conflicts on the path append to it.
+          frame.onResult(
+            identical(limited, combined) &&
+                    currentTarget is! Undefined &&
+                    (frame.options?.strictMerge ?? true)
+                ? markConflict(combined, BigInt.from(combined.length - 1))
+                : limited,
+          );
           continue;
         }
 
@@ -1486,6 +1708,7 @@ final class Utils {
         final bool destIsPureIdentity =
             combinedMode == _MapKeyMode.pureIdentity;
         if (!canReuseMap) {
+          assert(_countWork(currentTarget.length));
           for (final MapEntry<dynamic, dynamic> entry
               in currentTarget.entries) {
             mergeTarget[entry.key] = entry.value;
@@ -1502,12 +1725,15 @@ final class Utils {
               generatedIndices: liveGen,
               generatedKeyRefs: liveRefs,
             );
+            if (_isNamedOverflow(currentTarget)) {
+              _markNamedOverflow(mergeTarget);
+            }
           }
           if (isConflict(currentTarget)) {
             markConflict(mergeTarget, _getConflictIndex(currentTarget));
           }
+          copiedContainers?.add(mergeTarget);
           if (targetIsCopied) {
-            copiedContainers.add(mergeTarget);
             if (widenedReplacements != null) {
               widenedReplacements[currentTarget] = mergeTarget;
             }
@@ -1515,6 +1741,10 @@ final class Utils {
           }
         }
 
+        frame.appendCollisions = targetOverflow &&
+            isOverflow(currentSource) &&
+            !_isNamedOverflow(currentTarget) &&
+            !isConflict(currentTarget);
         final List<dynamic> snapshotKeys =
             currentSource.keys.toList(growable: false);
         frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
@@ -1559,6 +1789,7 @@ final class Utils {
               stringKeyed: mergeTarget is Map<String, dynamic> &&
                   liveSourceMap is Map<String, dynamic>,
             );
+            assert(_countWork(mergeTarget.length));
             for (final MapEntry<dynamic, dynamic> entry
                 in mergeTarget.entries) {
               widened[entry.key] = entry.value;
@@ -1630,6 +1861,24 @@ final class Utils {
 
           if (mergeTarget.containsKey(targetKey)) {
             final dynamic childTarget = mergeTarget[targetKey];
+            if (frame.appendCollisions &&
+                !(_isMergeContainer(childTarget) &&
+                    _isMergeContainer(entryValue))) {
+              // Taken index, not two containers: append after the highest one.
+              final (BigInt nextIndex, String nextKey) = _nextFreeIndex(
+                mergeTarget,
+                _getOverflowIndex(mergeTarget),
+                liveNumericKeys: _isPureIdentityMap(mergeTarget) ||
+                        mergeTarget is SplayTreeMap
+                    ? getLiveUniqueNumericKeys(mergeTarget)
+                    : null,
+              );
+              mergeTarget[nextKey] = entryValue;
+              recordLiveNumericKey(mergeTarget, nextKey);
+              _setOverflowIndex(mergeTarget, nextIndex);
+              _recordOverflowGenerated(mergeTarget, nextIndex, nextKey);
+              continue;
+            }
             frame.hasPendingWriteKey = true;
             frame.pendingWriteKey = targetKey;
             stack.add(
@@ -1661,6 +1910,7 @@ final class Utils {
                     activeSource,
                     rawKey,
                     writeKey,
+                    appendCollisions: frame.appendCollisions,
                   );
                 },
               ),
@@ -1675,11 +1925,21 @@ final class Utils {
             liveSourceMap,
             rawKey,
             targetKey,
+            appendCollisions: frame.appendCollisions,
           );
+          if (frame.appendCollisions &&
+              (rawKey is! String ||
+                  (parseCanonicalIndex(rawKey) == null &&
+                      _parseLiveGeneratedIndex(mergeTarget, targetKey) ==
+                          null))) {
+            _markNamedOverflow(mergeTarget);
+          }
           continue;
         }
 
-        if (liveSourceMap != null && isOverflow(liveSourceMap)) {
+        if (!frame.appendCollisions &&
+            liveSourceMap != null &&
+            isOverflow(liveSourceMap)) {
           final BigInt sMax = _getOverflowIndex(liveSourceMap);
           if (!isOverflow(mergeTarget)) {
             markOverflowBigInt(
@@ -1689,6 +1949,14 @@ final class Utils {
           } else if (sMax > _getOverflowIndex(mergeTarget)) {
             _setOverflowIndex(mergeTarget, sMax);
           }
+        }
+
+        // An object merged into an overflow map makes it an object past
+        // `listLimit`, no longer a stand-in for an array.
+        if (!frame.appendCollisions &&
+            frame.sourceKeys!.isNotEmpty &&
+            isOverflow(mergeTarget)) {
+          _markNamedOverflow(mergeTarget);
         }
 
         releaseActivePair(frame);
@@ -1701,12 +1969,24 @@ final class Utils {
         throw StateError('Invalid merge phase: ${frame.phase}');
       }
 
-      final List<dynamic> targetList = frame.targetList!;
+      List<dynamic> targetList = frame.targetList!;
       if (frame.listIndex >= frame.sourceListLength) {
         releaseActivePair(frame);
         if (frame.targetIsSet) {
           stack.removeLast();
-          frame.onResult(targetList.toSet());
+          final Set<dynamic> out = <dynamic>{};
+          for (final int i in _definedIndices(targetList)) {
+            final dynamic el = targetList[i];
+            if (el is! Undefined) {
+              out.add(
+                copiedContainers != null
+                    ? el
+                    : _compactForSet(el, copiedContainers),
+              );
+            }
+          }
+          copiedContainers?.add(out);
+          frame.onResult(out);
           continue;
         }
         if (frame.options != null &&
@@ -1724,7 +2004,7 @@ final class Utils {
           continue;
         }
         if (frame.options?.parseLists == false &&
-            targetList.any((final el) => el is Undefined)) {
+            _hasUndefinedHoles(targetList)) {
           stack.removeLast();
           frame.onResult(_createDefinedIndexMap(targetList));
           continue;
@@ -1737,15 +2017,27 @@ final class Utils {
         continue;
       }
 
-      final int idx = frame.listIndex++;
+      assert(_countWork(1));
+      final int position = frame.listIndex++;
+      final int idx = frame.sourceList is SparseList
+          ? frame.sourceListIndices![position]
+          : position;
       final dynamic rawItem =
           _resolveReplacement(frame.sourceList![idx], widenedReplacements);
       if (rawItem is Undefined) {
         continue;
       }
-      final dynamic item = frame.copySourceElements
+      dynamic item = frame.copySourceElements
           ? copyInputValue(rawItem, copyMemo!, copiedContainers)
           : rawItem;
+      // Direct `Utils.merge` callers (`copiedContainers == null`) do not run
+      // `Utils.compact` afterwards, so compact Set entries eagerly there; during
+      // `QS.decode` (`copiedContainers != null`), keep owned members live until
+      // the shared final `Utils.compact` pass.
+      final bool intoSet = frame.targetIsSet;
+      if (intoSet && copiedContainers == null) {
+        item = _compactForSet(item, copiedContainers);
+      }
 
       if (idx < targetList.length && targetList[idx] is! Undefined) {
         final dynamic childTarget = targetList[idx];
@@ -1756,7 +2048,10 @@ final class Utils {
               source: item,
               options: frame.options,
               onResult: (final dynamic value) {
-                targetList[idx] = value;
+                final List<dynamic> liveTarget = frame.targetList!;
+                liveTarget[idx] = intoSet && copiedContainers == null
+                    ? _compactForSet(value, copiedContainers)
+                    : value;
               },
             ),
           );
@@ -1766,7 +2061,40 @@ final class Utils {
         continue;
       }
 
+      // A wide gap (or repeated striding past `_maxPaddedGap`) in a list of our
+      // own — or in a temporary positional Set buffer — is kept sparse instead
+      // of padded with holes. Input-copied lists retain their `origin` identity
+      // so aliases and cycles stay intact on compaction.
+      final bool canPromoteTarget = targetList is! SparseList &&
+          (frame.targetIsSet ||
+              (copiedContainers != null &&
+                  copiedContainers.contains(targetList)));
+      if (canPromoteTarget &&
+          (idx - targetList.length > _maxPaddedGap ||
+              (idx > targetList.length &&
+                  targetList.length >= _maxPaddedGap))) {
+        final List<dynamic> oldList = targetList;
+        final bool mayBeAliased = _copiedInputList[oldList] == true;
+        final SparseList sparse = SparseList.from(
+          oldList,
+          origin: mayBeAliased ? oldList : null,
+        );
+        if (isConflict(oldList)) {
+          markConflict(sparse, _getConflictIndex(oldList));
+        }
+        if (mayBeAliased) {
+          rewireSparseList(oldList, sparse);
+        }
+        targetList = sparse;
+        if (!frame.targetIsSet) copiedContainers?.add(targetList);
+        frame.targetList = targetList;
+      }
+      if (targetList is SparseList) {
+        targetList.put(idx, item);
+        continue;
+      }
       while (targetList.length < idx) {
+        assert(_countWork(1));
         targetList.add(const Undefined());
       }
       if (targetList.length == idx) {
@@ -1933,10 +2261,10 @@ final class Utils {
   /// - Accepts `ByteBuffer` (decoded using `charset`) and any other scalar via
   ///   `toString()`; doubles are written like JavaScript (see [formatDouble]).
   /// - Chunks long strings in `_segmentLimit` pieces for throughput.
-  /// - When `format == Format.rfc1738`, allows `(` and `)` as unreserved.
-  /// - When `charset == latin1`, falls back to [escape] and converts JavaScript
-  ///   `%uXXXX` sequences into percent-encoded numeric entities
-  ///   (`%26%23NNNN%3B`, i.e. `&#NNNN;`) to match Node’s `qs`.
+  /// - When `format == Format.rfc1738` and `charset == utf8`, allows `(` and `)` as unreserved.
+  /// - When `charset == latin1`, encodes per ISO-8859-1 rules (`A-Za-z0-9@*_-./` unreserved,
+  ///   `(` and `)` percent-encoded in every format, and code points beyond Latin-1 as
+  ///   percent-encoded numeric entities `%26%23NNNN%3B`) to match Node’s `qs`.
   ///
   /// Note: Higher-level encoders are responsible for key assembly and joining.
   static String encode(
@@ -1976,17 +2304,7 @@ final class Utils {
       return '';
     }
 
-    if (charset == latin1) {
-      // `escape` leaves `+` untouched, but a literal `+` is decoded back to a
-      // space, so percent-encode `+` as `%2B` to round-trip (matching utf8).
-      return Utils.escape(str!, format: format)
-          .replaceAllMapped(
-            RegExp(r'%u[0-9a-f]{4}', caseSensitive: false),
-            (final Match match) =>
-                '%26%23${int.parse(match.group(0)!.substring(2), radix: 16)}%3B',
-          )
-          .replaceAll('+', '%2B');
-    }
+    if (charset == latin1) return _encodeLatin1(str!);
 
     final StringBuffer buffer = StringBuffer();
     final String s = str!;
@@ -2012,6 +2330,51 @@ final class Utils {
       }
     }
 
+    return buffer.toString();
+  }
+
+  /// Percent-encodes [s] for ISO-8859-1, as Node qs does: `A-Za-z0-9@*_-./`
+  /// stay as they are, other Latin-1 characters become `%XX`, and everything
+  /// beyond Latin-1 becomes a numeric entity (`&#NNNN;`, itself percent-encoded
+  /// as `%26%23NNNN%3B`).
+  ///
+  /// Browsers write one entity per code point, so a surrogate pair is one
+  /// entity and a lone surrogate (not a character) is `U+FFFD`. `+` is
+  /// `%2B` (it would otherwise decode back to a space), and `(` / `)` are
+  /// percent-encoded in every format, matching Node `qs` `6.17.2`.
+  static String _encodeLatin1(final String s) {
+    final StringBuffer buffer = StringBuffer();
+    final int len = s.length;
+    for (int i = 0; i < len; ++i) {
+      int c = s.codeUnitAt(i);
+      if ((c >= 0x30 && c <= 0x39) || // 0-9
+          (c >= 0x41 && c <= 0x5A) || // A-Z
+          (c >= 0x61 && c <= 0x7A) || // a-z
+          c == 0x40 || // @
+          c == 0x2A || // *
+          c == 0x5F || // _
+          c == 0x2D || // -
+          c == 0x2E || // .
+          c == 0x2F) {
+        // /
+        buffer.writeCharCode(c);
+      } else if (c < 256) {
+        buffer.write(hexTable[c]);
+      } else {
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < len) {
+          final int low = s.codeUnitAt(i + 1);
+          if (low >= 0xDC00 && low <= 0xDFFF) {
+            c = 0x10000 + (((c & 0x3FF) << 10) | (low & 0x3FF));
+            i++;
+          }
+        }
+        if (c >= 0xD800 && c <= 0xDFFF) c = 0xFFFD; // lone surrogate
+        buffer
+          ..write('%26%23')
+          ..write(c)
+          ..write('%3B');
+      }
+    }
     return buffer.toString();
   }
 
@@ -2151,18 +2514,212 @@ final class Utils {
     }
   }
 
-  /// Removes [Undefined] markers from maps/lists **in place**.
+  /// The largest gap a list is padded across before it is kept sparse.
+  static const int _maxPaddedGap = 8;
+
+  /// [map] itself, or a copy when the decoder does not own it: a custom decoder
+  /// can return a map from an earlier result, which must not change. Structured
+  /// input has been copied up front.
+  static Map<dynamic, dynamic> _owned(
+    final Map<dynamic, dynamic> map,
+    final Map<Object, Object>? copyMemo,
+    final Set<Object>? copiedContainers,
+  ) {
+    if (copyMemo != null ||
+        copiedContainers == null ||
+        copiedContainers.contains(map)) {
+      return map;
+    }
+    final Map<dynamic, dynamic> copy = copyMap(map);
+    copiedContainers.add(copy);
+    return copy;
+  }
+
+  /// A shallow copy of [map] with its key equality and overflow metadata.
+  @internal
+  static Map<dynamic, dynamic> copyMap(final Map<dynamic, dynamic> map) {
+    final Map<dynamic, dynamic> copy =
+        _allocateShallowCopy(map) as Map<dynamic, dynamic>;
+    assert(_countWork(map.length));
+    for (final MapEntry<dynamic, dynamic> entry in map.entries) {
+      copy[entry.key] = entry.value;
+    }
+    _copyMapMetadata(map, copy);
+    return copy;
+  }
+
+  /// The plain list a [SparseList] stands for, without its holes.
+  static List<dynamic> _denseList(final SparseList list) {
+    final List<dynamic> dense = list.definedValues();
+    if (isConflict(list)) markConflict(dense, _getConflictIndex(list));
+    return dense;
+  }
+
+  /// Removes [Undefined] markers and materializes [SparseList] holders inside
+  /// [value] before storing it in a `Set` (which [compact] does not traverse).
+  ///
+  /// Any unowned container that requires cleanup is copied so caller-owned or
+  /// unmodifiable containers are never mutated.
+  static dynamic _compactForSet(
+    final dynamic value,
+    final Set<Object>? copiedContainers,
+  ) {
+    final Map<Object, Object> replaced = Map<Object, Object>.identity();
+
+    bool needsListCleanup(final List<dynamic> list) {
+      if (list is SparseList) return true;
+      for (int i = 0; i < list.length; i++) {
+        final dynamic el = list[i];
+        if (el is Undefined || el is SparseList) return true;
+      }
+      return false;
+    }
+
+    bool needsMapCleanup(final Map<dynamic, dynamic> map) {
+      for (final dynamic v in map.values) {
+        if (v is Undefined || v is SparseList) return true;
+      }
+      return false;
+    }
+
+    dynamic prepareNode(final dynamic v) {
+      if (v is SparseList) {
+        return replaced[v] ??= _denseList(v);
+      }
+      if (v is List) {
+        final Object? existing = replaced[v];
+        if (existing != null) return existing;
+        final bool owned =
+            copiedContainers != null && copiedContainers.contains(v);
+        if (!owned && needsListCleanup(v)) {
+          final List<dynamic> copy = <dynamic>[
+            for (int i = 0; i < v.length; i++)
+              if (v[i] is! Undefined) v[i],
+          ];
+          if (isConflict(v)) markConflict(copy, _getConflictIndex(v));
+          copiedContainers?.add(copy);
+          replaced[v] = copy;
+          return copy;
+        }
+        return v;
+      }
+      if (v is Map) {
+        final Object? existing = replaced[v];
+        if (existing != null) return existing;
+        final bool owned =
+            copiedContainers != null && copiedContainers.contains(v);
+        if (!owned && needsMapCleanup(v)) {
+          final Map<dynamic, dynamic> copy = copyMap(v);
+          copiedContainers?.add(copy);
+          replaced[v] = copy;
+          return copy;
+        }
+        return v;
+      }
+      return v;
+    }
+
+    final dynamic root = prepareNode(value);
+    final Set<Object> visited = Set<Object>.identity();
+    final List<Object?> stack = <Object?>[root];
+    while (stack.isNotEmpty) {
+      final Object? node = stack.removeLast();
+      if (node is! Map && node is! List) continue;
+      if (!visited.add(node!)) continue;
+      if (node is Map) {
+        final bool owned =
+            copiedContainers == null || copiedContainers.contains(node);
+        for (final dynamic key in List<dynamic>.of(node.keys)) {
+          final dynamic child = node[key];
+          if (child is Undefined) {
+            if (owned) node.remove(key);
+            continue;
+          }
+          final dynamic prepared = prepareNode(child);
+          if (!identical(child, prepared) && owned) {
+            node[key] = prepared;
+          }
+          stack.add(prepared);
+        }
+      } else if (node is List) {
+        final bool owned =
+            copiedContainers == null || copiedContainers.contains(node);
+        int write = 0;
+        for (int i = 0; i < node.length; i++) {
+          final dynamic element = node[i];
+          if (element is Undefined) {
+            continue;
+          }
+          final dynamic prepared = prepareNode(element);
+          if (owned && (write != i || !identical(prepared, element))) {
+            node[write] = prepared;
+          }
+          write++;
+          stack.add(prepared);
+        }
+        if (owned && write < node.length) {
+          node.removeRange(write, node.length);
+        }
+      }
+    }
+    return root;
+  }
+
+  static void _invalidateCompactedGeneratedKey(
+    final Map<dynamic, dynamic> map,
+    final String key,
+    final Set<BigInt> genIndices,
+    final bool isPureIdentity,
+    final Set<String>? genKeyRefs,
+    final int maxDigits,
+  ) {
+    if (isPureIdentity) {
+      if (genKeyRefs != null && genKeyRefs.remove(key)) {
+        final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
+        if (idx != null) {
+          bool stillHasRef = false;
+          for (final String ref in genKeyRefs) {
+            if (_parseBoundedGeneratedIndex(ref, maxDigits) == idx) {
+              stillHasRef = true;
+              break;
+            }
+          }
+          if (!stillHasRef) {
+            genIndices.remove(idx);
+          }
+        }
+        if (genKeyRefs.isEmpty) {
+          _overflowGeneratedKeyRefs[map] = null;
+        }
+      }
+    } else {
+      final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
+      if (idx != null) {
+        genIndices.remove(idx);
+      }
+    }
+    if (genIndices.isEmpty) {
+      _overflowGeneratedIndices[map] = null;
+    }
+  }
+
+  /// Removes [Undefined] markers from maps/lists **in place** for owned
+  /// containers, and copies-on-write any borrowed (unowned) container whose
+  /// reachable graph needs compaction.
   ///
   /// - Traverses iteratively with an **identity-based** visited set to tolerate
   ///   cycles without recursion.
   /// - Preserves insertion order of `Map`/`List`.
-  /// - Safe for decode results (decode builds a fresh structure), but be careful
-  ///   when calling with shared objects because this mutates them.
+  /// - Leaves borrowed containers that need no compaction untouched by identity.
+  /// - Safe for decode results (decode tracks owned containers in
+  ///   [copiedContainers]); when [copiedContainers] is `null`, all visited
+  ///   containers are treated as owned and mutated in place.
   ///
   /// Returns the same `root` instance for chaining.
   static Map<String, dynamic> compact(
     final Map<String, dynamic> root, [
     final Map<Object, Object>? widenedReplacements,
+    final Set<Object>? copiedContainers,
   ]) {
     final bool hasReplacements =
         widenedReplacements != null && widenedReplacements.isNotEmpty;
@@ -2170,11 +2727,215 @@ final class Utils {
 
     // Identity-based visited set: ensures each concrete object is processed once
     final HashSet visited = HashSet.identity()..add(root);
+    // Lazily allocated when a borrowed (unowned) container is encountered.
+    Map<Object, Object>? cowCopies;
+    Set<Object>? cleanBorrowed;
+    // A list held in two places must stay one list once it is expanded;
+    // input-copied lists update their original backing `List` in place.
+    final Map<SparseList, List<dynamic>> expanded =
+        Map<SparseList, List<dynamic>>.identity();
+    List<dynamic> dense(final SparseList list) => expanded[list] ??= () {
+          final List<dynamic>? origin = list.origin;
+          if (origin != null) {
+            final List<dynamic> values = list.definedValues();
+            origin
+              ..clear()
+              ..addAll(values);
+            if (isConflict(list)) markConflict(origin, _getConflictIndex(list));
+            return origin;
+          }
+          final List<dynamic> created = _denseList(list);
+          copiedContainers?.add(created);
+          return created;
+        }();
+
+    // Iteratively compacts a borrowed (unowned) Map/List subgraph using
+    // copy-on-write: clean borrowed nodes keep their exact identity, while any
+    // borrowed node on a path (including cycles and read-only parents) to an
+    // Undefined hole, SparseList, or replacement is copied into a fresh owned
+    // container with aliases, cycles, key-equality mode, and metadata intact.
+    Object compactBorrowed(final Object entry) {
+      final Set<Object> ownedSet = copiedContainers!;
+      final Map<Object, Object> copies =
+          cowCopies ??= Map<Object, Object>.identity();
+      final Set<Object> clean = cleanBorrowed ??= Set<Object>.identity();
+
+      final Object? existingCopy = copies[entry];
+      if (existingCopy != null) return existingCopy;
+      if (clean.contains(entry)) return entry;
+
+      final List<Object> discovered = <Object>[];
+      final Set<Object> seenLocal = Set<Object>.identity()..add(entry);
+      final Map<Object, List<Object>> borrowedParents =
+          Map<Object, List<Object>>.identity();
+      final Set<Object> dirty = Set<Object>.identity();
+      final List<Object> dirtyQueue = <Object>[];
+      final List<Object> ownedDescendants = <Object>[];
+      final List<Object> bfs = <Object>[entry];
+
+      void markDirty(final Object node) {
+        if (dirty.add(node)) {
+          dirtyQueue.add(node);
+        }
+      }
+
+      void inspectChild(final Object parent, final dynamic rawChild) {
+        dynamic v = rawChild;
+        if (hasReplacements) {
+          v = _resolveReplacement(v, widenedReplacements);
+        }
+        if (v is SparseList) {
+          v = dense(v);
+        }
+        if (v is Undefined || !identical(v, rawChild)) {
+          markDirty(parent);
+        }
+        if (v is Undefined) return;
+        if (v is Map || v is List) {
+          final Object childObj = v as Object;
+          if (ownedSet.contains(childObj)) {
+            ownedDescendants.add(childObj);
+          } else if (copies.containsKey(childObj)) {
+            markDirty(parent);
+          } else if (!clean.contains(childObj)) {
+            (borrowedParents[childObj] ??= <Object>[]).add(parent);
+            if (seenLocal.add(childObj)) {
+              bfs.add(childObj);
+            }
+          }
+        } else if (v is Set && ownedSet.contains(v)) {
+          ownedDescendants.add(v);
+        }
+      }
+
+      while (bfs.isNotEmpty) {
+        final Object cur = bfs.removeLast();
+        discovered.add(cur);
+        if (cur is Map) {
+          assert(_countWork(cur.length));
+          for (final dynamic value in cur.values) {
+            inspectChild(cur, value);
+          }
+        } else if (cur is List) {
+          assert(_countWork(cur.length));
+          for (int i = 0; i < cur.length; i++) {
+            inspectChild(cur, cur[i]);
+          }
+        }
+      }
+
+      while (dirtyQueue.isNotEmpty) {
+        final Object d = dirtyQueue.removeLast();
+        final List<Object>? parents = borrowedParents[d];
+        if (parents == null) continue;
+        for (final Object parent in parents) {
+          if (dirty.add(parent)) {
+            dirtyQueue.add(parent);
+          }
+        }
+      }
+
+      for (final Object u in dirty) {
+        final Object copy = _allocateShallowCopy(u);
+        copies[u] = copy;
+        ownedSet.add(copy);
+        visited.add(copy);
+      }
+
+      for (final Object u in dirty) {
+        final Object dst = copies[u]!;
+        if (u is Map && dst is Map) {
+          assert(_countWork(u.length));
+          _copyMapMetadata(u, dst);
+          final Set<BigInt>? genIndices = _overflowGeneratedIndices[dst];
+          final bool trackGenerated =
+              genIndices != null && genIndices.isNotEmpty;
+          final bool isPureIdentity = trackGenerated && _isPureIdentityMap(dst);
+          final Set<String>? genKeyRefs =
+              isPureIdentity ? _overflowGeneratedKeyRefs[dst] : null;
+          final int maxDigits =
+              trackGenerated ? _getOverflowIndex(dst).toString().length : 0;
+
+          for (final MapEntry<dynamic, dynamic> e in u.entries) {
+            dynamic value = e.value;
+            if (hasReplacements) {
+              value = _resolveReplacement(value, widenedReplacements);
+            }
+            if (value is SparseList) {
+              value = dense(value);
+            }
+            if (value is Undefined) {
+              if (trackGenerated && e.key is String) {
+                _invalidateCompactedGeneratedKey(
+                  dst,
+                  e.key as String,
+                  genIndices,
+                  isPureIdentity,
+                  genKeyRefs,
+                  maxDigits,
+                );
+              }
+              continue;
+            }
+            if (value is Object) {
+              final Object? cow = copies[value];
+              if (cow != null) value = cow;
+            }
+            dst[e.key] = value;
+          }
+        } else if (u is List && dst is List) {
+          assert(_countWork(u.length));
+          for (int i = 0; i < u.length; i++) {
+            dynamic value = u[i];
+            if (hasReplacements) {
+              value = _resolveReplacement(value, widenedReplacements);
+            }
+            if (value is SparseList) {
+              value = dense(value);
+            }
+            if (value is Undefined) continue;
+            if (value is Object) {
+              final Object? cow = copies[value];
+              if (cow != null) value = cow;
+            }
+            dst.add(value);
+          }
+          if (isConflict(u)) {
+            markConflict(dst, _getConflictIndex(u));
+          }
+        }
+      }
+
+      for (final Object u in discovered) {
+        if (!dirty.contains(u)) {
+          clean.add(u);
+        }
+      }
+      for (final Object ownedChild in ownedDescendants) {
+        if (visited.add(ownedChild)) {
+          stack.add(ownedChild);
+        }
+      }
+
+      return copies[entry] ?? entry;
+    }
+
+    if (hasReplacements) {
+      for (final Object replacement in widenedReplacements.values) {
+        if (replacement is SparseList) {
+          final List<dynamic> materialized = dense(replacement);
+          if (visited.add(materialized)) {
+            stack.add(materialized);
+          }
+        }
+      }
+    }
 
     while (stack.isNotEmpty) {
       final Object node = stack.removeLast();
 
       if (node is Map) {
+        assert(_countWork(node.length));
         final Set<BigInt>? genIndices = _overflowGeneratedIndices[node];
         final bool trackGenerated = genIndices != null && genIndices.isNotEmpty;
         final bool isPureIdentity = trackGenerated && _isPureIdentityMap(node);
@@ -2193,72 +2954,174 @@ final class Utils {
               value = resolved;
             }
           }
+          if (value is SparseList) {
+            value = dense(value);
+            node[key] = value;
+          }
+          if (copiedContainers != null &&
+              (value is Map || value is List) &&
+              !copiedContainers.contains(value)) {
+            final Object compacted = compactBorrowed(value as Object);
+            if (!identical(compacted, value)) {
+              node[key] = compacted;
+            }
+            continue;
+          }
           switch (value) {
             case Undefined():
               node.remove(key);
               if (trackGenerated && key is String) {
-                if (isPureIdentity) {
-                  if (genKeyRefs != null && genKeyRefs.remove(key)) {
-                    final BigInt? idx =
-                        _parseBoundedGeneratedIndex(key, maxDigits);
-                    if (idx != null) {
-                      bool stillHasRef = false;
-                      for (final String ref in genKeyRefs) {
-                        if (_parseBoundedGeneratedIndex(ref, maxDigits) ==
-                            idx) {
-                          stillHasRef = true;
-                          break;
-                        }
-                      }
-                      if (!stillHasRef) {
-                        genIndices.remove(idx);
-                      }
-                    }
-                    if (genKeyRefs.isEmpty) {
-                      _overflowGeneratedKeyRefs[node] = null;
-                    }
-                  }
-                } else {
-                  final BigInt? idx =
-                      _parseBoundedGeneratedIndex(key, maxDigits);
-                  if (idx != null) {
-                    genIndices.remove(idx);
-                  }
-                }
-                if (genIndices.isEmpty) {
-                  _overflowGeneratedIndices[node] = null;
-                }
+                _invalidateCompactedGeneratedKey(
+                  node,
+                  key,
+                  genIndices,
+                  isPureIdentity,
+                  genKeyRefs,
+                  maxDigits,
+                );
               }
             case Map() || List() when visited.add(value):
+              stack.add(value);
+            case Set()
+                when copiedContainers != null &&
+                    copiedContainers.contains(value) &&
+                    visited.add(value):
               stack.add(value);
             default:
               break;
           }
         }
       } else if (node is List) {
-        for (int i = node.length - 1; i >= 0; i--) {
-          dynamic v = node[i];
+        // Close the gaps in one pass: `removeAt` per hole would be quadratic.
+        assert(_countWork(node.length));
+        int write = 0;
+        for (int i = 0; i < node.length; i++) {
+          final dynamic element = node[i];
+          dynamic v = element;
           if (hasReplacements) {
-            final dynamic resolved =
-                _resolveReplacement(v, widenedReplacements);
-            if (!identical(resolved, v)) {
-              node[i] = resolved;
-              v = resolved;
+            v = _resolveReplacement(v, widenedReplacements);
+          }
+          if (v is SparseList) {
+            v = dense(v);
+          }
+          if (v is Undefined) {
+            continue;
+          }
+          if (copiedContainers != null &&
+              (v is Map || v is List) &&
+              !copiedContainers.contains(v)) {
+            v = compactBorrowed(v as Object);
+          } else {
+            switch (v) {
+              case Map() || List() when visited.add(v):
+                stack.add(v);
+              case Set()
+                  when copiedContainers != null &&
+                      copiedContainers.contains(v) &&
+                      visited.add(v):
+                stack.add(v);
+              default:
+                break;
             }
           }
+          if (write != i || !identical(v, element)) node[write] = v;
+          write++;
+        }
+        if (write < node.length) node.removeRange(write, node.length);
+      } else if (node is Set) {
+        // Only merged sets owned by this decode reach here; caller-owned sets
+        // and borrowed member graphs are never mutated in place.
+        bool changed = false;
+        final List<dynamic> rebuilt = <dynamic>[];
+        for (final dynamic element in node) {
+          dynamic v = element;
+          if (hasReplacements) {
+            v = _resolveReplacement(v, widenedReplacements);
+          }
+          if (v is SparseList) {
+            v = dense(v);
+          }
+          if (v is Undefined) {
+            changed = true;
+            continue;
+          }
+          if (copiedContainers != null &&
+              (v is Map || v is List) &&
+              !copiedContainers.contains(v)) {
+            v = compactBorrowed(v as Object);
+          }
+          if (!identical(v, element)) {
+            changed = true;
+          }
+          rebuilt.add(v);
           switch (v) {
-            case Undefined():
-              node.removeAt(i);
-            case Map() || List() when visited.add(v):
+            case Map() || List()
+                when (copiedContainers == null ||
+                        copiedContainers.contains(v)) &&
+                    visited.add(v):
+              stack.add(v);
+            case Set()
+                when copiedContainers != null &&
+                    copiedContainers.contains(v) &&
+                    visited.add(v):
               stack.add(v);
             default:
               break;
           }
         }
+        if (changed) {
+          node
+            ..clear()
+            ..addAll(rebuilt);
+        }
       }
     }
 
     return root;
+  }
+
+  /// Appends the elements of the overflow map [source] to the overflow map
+  /// [target], [offset] indices further along, and returns [target].
+  ///
+  /// An element keeps its place relative to the others (a gap stays a gap).
+  /// A key that is not an index takes the next free index instead.
+  static Map<dynamic, dynamic> _appendOverflow(
+    final Map<dynamic, dynamic> target,
+    final BigInt offset,
+    final Map<dynamic, dynamic> source, {
+    final int? listLimit,
+    final bool throwOnLimitExceeded = false,
+  }) {
+    BigInt currentMax = _getOverflowIndex(target);
+    final BigInt? limitBig = listLimit != null ? BigInt.from(listLimit) : null;
+    final Set<String>? exactKeys =
+        (_isPureIdentityMap(target) || target is SplayTreeMap)
+            ? _collectExactStringKeys(target)
+            : null;
+    for (final MapEntry<dynamic, dynamic> entry in source.entries.toList()) {
+      final dynamic key = entry.key;
+      final BigInt? idx = key is String
+          ? (parseCanonicalIndex(key) ?? _parseLiveGeneratedIndex(source, key))
+          : null;
+      // `_nextFreeIndex` returns the first free index after its second
+      // argument, so ask for the one just below the wanted position.
+      final (BigInt nextIdx, String nextKey) = _nextFreeIndex(
+        target,
+        idx == null ? currentMax : offset + idx - BigInt.one,
+        cachedExactStringKeys: exactKeys,
+      );
+      if (throwOnLimitExceeded &&
+          listLimit != null &&
+          (listLimit < 0 || nextIdx >= limitBig!)) {
+        throwListLimitExceeded(listLimit);
+      }
+      target[nextKey] = entry.value;
+      exactKeys?.add(nextKey);
+      if (nextIdx > currentMax) currentMax = nextIdx;
+      _recordOverflowGenerated(target, nextIdx, nextKey);
+    }
+    _setOverflowIndex(target, currentMax);
+    return target;
   }
 
   /// Concatenates two values, spreading iterables.
@@ -2287,6 +3150,13 @@ final class Utils {
         throwListLimitExceeded(listLimit);
       }
       final Map<dynamic, dynamic> overflowMap = a as Map<dynamic, dynamic>;
+      if (isOverflow(b)) {
+        return _appendOverflow(
+          overflowMap,
+          _getOverflowIndex(overflowMap) + BigInt.one,
+          b as Map<dynamic, dynamic>,
+        );
+      }
       BigInt currentMax = _getOverflowIndex(overflowMap);
       final Set<String>? exactKeys =
           (_isPureIdentityMap(overflowMap) || overflowMap is SplayTreeMap)
@@ -2318,10 +3188,31 @@ final class Utils {
       return overflowMap;
     }
 
+    if (isOverflow(b)) {
+      // `b` is an array past `listLimit`: spread it after `a`, one index per
+      // element, the way an array is spread by concatenation.
+      final List<dynamic> head = a is Iterable ? a.toList() : <dynamic>[a];
+      if (throwOnLimitExceeded &&
+          listLimit != null &&
+          (listLimit < 0 || head.length > listLimit)) {
+        throwListLimitExceeded(listLimit);
+      }
+      final Map<dynamic, dynamic> target = _createDefinedIndexMap(head);
+      markOverflow(target, head.length - 1);
+      return _appendOverflow(
+        target,
+        BigInt.from(head.length),
+        b as Map<dynamic, dynamic>,
+        listLimit: listLimit,
+        throwOnLimitExceeded: throwOnLimitExceeded,
+      );
+    }
+
     final List<dynamic> result = <dynamic>[
       if (a is Iterable) ...a else a,
       if (b is Iterable) ...b else b,
     ];
+    assert(_countWork(result.length));
 
     if (listLimit != null && result.length > listLimit) {
       if (throwOnLimitExceeded) {
@@ -2340,19 +3231,11 @@ final class Utils {
   static dynamic apply<T>(dynamic val, final T Function(T) fn) =>
       val is Iterable ? val.map((item) => fn(item)).toList() : fn(val);
 
-  static bool _isFalsyMergeSource(final dynamic source) =>
-      source == null ||
-      source is Undefined ||
-      source == false ||
-      source == '' ||
-      source == 0 ||
-      source == BigInt.zero ||
-      source is double && source.isNaN;
-
   static String? _legacyScalarMergeKey(final dynamic source) {
-    if (_isFalsyMergeSource(source)) return null;
+    if (source == null || source == '') return null;
     return switch (source) {
       String value => value,
+      double value => toJsString(value),
       num value => value.toString(),
       BigInt value => value.toString(),
       bool value => value.toString(),
@@ -2431,61 +3314,88 @@ final class Utils {
       (val is Iterable && val.isEmpty) ||
       (val is Map && val.isEmpty);
 
-  /// Decodes numeric HTML entities like `&#169;` into Unicode characters.
+  /// Decodes decimal numeric HTML entities like `&#169;` into Unicode characters.
   ///
-  /// - Only decimal entities are recognized.
-  /// - Gracefully leaves malformed/partial sequences untouched.
-  /// - Produces surrogate pairs for code points &gt; `0xFFFF`.
+  /// - Only decimal entities are recognized (`&#NNN;`); malformed or partial
+  ///   sequences stay untouched.
+  /// - Code points above `U+FFFF` become surrogate pairs.
+  /// - A value above `U+10FFFF` is not a code point and decodes to `U+FFFD`,
+  ///   however many digits it has: digit parsing saturates, so a run of
+  ///   thousands of digits costs one linear scan and no big integers.
+  /// - A surrogate-half entity decodes to `U+FFFD` unless it is a high half
+  ///   (`&#55357;`) immediately followed by a low half (`&#56832;`): older
+  ///   ISO-8859-1 `stringify` output wrote an astral character as two such
+  ///   entities, and they still combine into that one character.
   static String interpretNumericEntities(final String s) {
-    if (s.length < 4) return s;
-    if (!s.contains('&#')) return s;
+    final int n = s.length;
+    if (n < 4) return s;
+    int i = s.indexOf('&#');
+    if (i < 0) return s;
+
     final StringBuffer sb = StringBuffer();
-    int i = 0;
-    while (i < s.length) {
-      final int ch = s.codeUnitAt(i);
-      if (ch == 0x26 /* & */ &&
-          i + 2 < s.length &&
-          s.codeUnitAt(i + 1) == 0x23 /* # */) {
-        int j = i + 2;
-        if (j < s.length) {
-          int code = 0;
-          bool overflow = false;
-          final int start = j;
-          while (j < s.length) {
-            final int cu = s.codeUnitAt(j);
-            if (cu < 0x30 || cu > 0x39) break; // 0..9
-            if (!overflow) {
-              code = code * 10 + (cu - 0x30);
-              if (code > 0x10FFFF) {
-                overflow = true;
-              }
-            }
-            j++;
-          }
-          if (j < s.length &&
-              s.codeUnitAt(j) == 0x3B /* ; */ &&
-              j > start &&
-              !overflow) {
-            if (code <= 0xFFFF) {
-              sb.writeCharCode(code);
-            } else {
-              final v = code - 0x10000;
-              sb.writeCharCode(0xD800 | (v >> 10)); // high surrogate
-              sb.writeCharCode(0xDC00 | (v & 0x3FF)); // low surrogate
-            }
-            i = j + 1;
-            continue;
+    int copied = 0;
+    while (i >= 0) {
+      final (int code, int end) = _scanNumericEntity(s, i);
+      if (end < 0) {
+        // Not a well-formed entity: keep the literal '&' and look further.
+        i = s.indexOf('&#', i + 1);
+        continue;
+      }
+      sb.write(s.substring(copied, i));
+      int next = end;
+      if (code > 0x10FFFF) {
+        sb.writeCharCode(0xFFFD);
+      } else if (code >= 0xD800 && code <= 0xDFFF) {
+        bool paired = false;
+        if (code <= 0xDBFF) {
+          final (int low, int lowEnd) = _scanNumericEntity(s, end);
+          if (lowEnd >= 0 && low >= 0xDC00 && low <= 0xDFFF) {
+            sb
+              ..writeCharCode(code)
+              ..writeCharCode(low);
+            next = lowEnd;
+            paired = true;
           }
         }
-        // not a well-formed entity: keep literal '&'
-        sb.writeCharCode(0x26);
-        i++;
+        if (!paired) sb.writeCharCode(0xFFFD);
       } else {
-        sb.writeCharCode(ch);
-        i++;
+        // `StringBuffer.writeCharCode` writes a surrogate pair for `> 0xFFFF`.
+        sb.writeCharCode(code);
       }
+      copied = next;
+      i = next < n ? s.indexOf('&#', next) : -1;
     }
+    sb.write(s.substring(copied));
     return sb.toString();
+  }
+
+  /// Scans a decimal entity `&#digits;` starting at [start].
+  ///
+  /// Returns `(codePoint, endExclusive)`, with the value saturated at
+  /// `0x110000` (anything above `U+10FFFF`), or `(0, -1)` when there is no
+  /// well-formed entity at [start].
+  static (int, int) _scanNumericEntity(final String s, final int start) {
+    final int n = s.length;
+    if (start + 3 >= n ||
+        s.codeUnitAt(start) != 0x26 /* & */ ||
+        s.codeUnitAt(start + 1) != 0x23 /* # */) {
+      return (0, -1);
+    }
+    int j = start + 2;
+    int code = 0;
+    while (j < n) {
+      final int cu = s.codeUnitAt(j);
+      if (cu < 0x30 || cu > 0x39) break; // 0..9
+      if (code <= 0x10FFFF) {
+        code = code * 10 + (cu - 0x30);
+        if (code > 0x10FFFF) code = 0x110000;
+      }
+      j++;
+    }
+    if (j == start + 2 || j >= n || s.codeUnitAt(j) != 0x3B /* ; */) {
+      return (0, -1);
+    }
+    return (code, j + 1);
   }
 
   /// Create an index-keyed map from an iterable.

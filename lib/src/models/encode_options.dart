@@ -1,6 +1,7 @@
 import 'dart:convert' show Encoding, latin1, utf8;
 
 import 'package:equatable/equatable.dart';
+import 'package:meta/meta.dart' show internal;
 import 'package:qs_dart/src/enums/format.dart';
 import 'package:qs_dart/src/enums/list_format.dart';
 import 'package:qs_dart/src/utils.dart';
@@ -136,6 +137,11 @@ final class EncodeOptions with Equatable {
   /// Set an [Encoder] to affect the encoding of values.
   /// Note: the [encoder] option does not apply if [encode] is `false`
   final Encoder? _encoder;
+
+  /// Whether a custom [encoder] was supplied. The comma format hands a custom
+  /// encoder nested values as they are, and the default one their text.
+  @internal
+  bool get hasCustomEncoder => _encoder != null;
 
   /// Convenience getter for accessing the [format]'s [Format.formatter]
   Formatter get formatter => format.formatter;

@@ -6,7 +6,7 @@
 
 A query string encoding and decoding library for Dart.
 
-Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (targeting `qs` **v6.17.1** parity).
+Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (targeting `qs` **v6.17.2** parity).
 
 [![Pub Version](https://img.shields.io/pub/v/qs_dart)](https://pub.dev/packages/qs_dart)
 [![Pub Publisher](https://img.shields.io/pub/publisher/qs_dart)](https://pub.dev/publishers/tusar.dev/packages)
@@ -211,12 +211,13 @@ expect(
 );
 ```
 
-`parameterLimit` bounds the number of parameters. A single parameter can produce multiple values
+`parameterLimit` bounds the number of parameters. Empty parts, such as the one in `a=b&&c=d`, are not
+counted (Node `qs` counts them). A single parameter can produce multiple values
 when `comma: true` is enabled. With [DecodeOptions.throwOnLimitExceeded] enabled,
 [DecodeOptions.listLimit] applies to each list or comma group built by the parser. Their total
 can reach `parameterLimit * listLimit`. For untrusted input, bound the raw input size as well.
 
-**Bracket & parser-differential security note:** `qs` splits each token on the first `]=` before falling back to `=` (for example, `a=b[c]=d` decodes as `{'a=b': {'c': 'd'}}` and `role=guest%5D=admin` decodes as `{'role=guest]': 'admin'}`). When `qs_dart` sits behind a proxy, WAF, or gateway that parses query strings with standard flat `URLSearchParams` rules, validate authorization decisions against the exact structure produced by the downstream parser rather than assuming two parsers split brackets identically.
+**Bracket & parser-differential security note:** `qs` ends a key at the first `]=` instead of the first `=` when a bracket (literal or percent-encoded) opens before the first `=`, or when the pair contains a literal `]=` (for example, `a[>=]=23` decodes as `{'a': {'>=': '23'}}` and `a=b[c]=d` decodes as `{'a=b': {'c': 'd'}}`, while `role=guest%5D=admin` decodes as `{'role': 'guest]=admin'}`). When `qs_dart` sits behind a proxy, WAF, or gateway that parses query strings with standard flat `URLSearchParams` rules, validate authorization decisions against the exact structure produced by the downstream parser rather than assuming two parsers split brackets identically.
 
 To bypass the leading question mark, use [DecodeOptions.ignoreQueryPrefix]:
 
@@ -503,8 +504,8 @@ expect(
 
 [DecodeOptions.listLimit] sets the representation threshold for each list. With the default limit of
 20, `a[19]=b` can still become a [List], while `a[20]=b` falls back to a [Map] without discarding values.
-List-to-list merges count occupied slots. Prepending a scalar instead checks the resulting list's
-full length, including holes, so `a=x&a[19]=y` produces `{'a': {'0': 'x', '20': 'y'}}`.
+Merges count the elements that exist, not the span of a sparse list, so `a=x&a[19]=y` produces
+`{'a': ['x', 'y']}`.
 With `comma: true`, a single value can expand into more elements than the threshold. Set
 [DecodeOptions.throwOnLimitExceeded] to `true` to reject an oversized list or comma group (including one under `[]=`).
 In strict mode, `listLimit` applies to each list built by the parser, and their total can reach
@@ -599,6 +600,8 @@ Note the difference between repeated keys and empty-bracket keys when `comma: tr
 - `a[]=b,c&a[]=d` nests the comma group inside the bracket list: `{'a': [['b', 'c'], 'd']}`
 
 (_[decode] cannot convert nested [Map]s, such as `'a={b:1},{c:d}'`_)
+
+Numeric entities are only interpreted when the effective charset is ISO-8859-1 (`charset: latin1`, or a `utf8=%26%2310003%3B` sentinel detected with [DecodeOptions.charsetSentinel]); with UTF-8 they stay literal. When [DecodeOptions.interpretNumericEntities] is enabled, a numeric entity above `U+10FFFF` or a lone surrogate-half entity decodes to `U+FFFD`; a high half directly followed by a low half still combines into one code point.
 
 ### Decoding primitive/scalar values (`num`, `bool`, `null`, etc.)
 
@@ -809,6 +812,7 @@ expect(
 
 **Note:** When using [EncodeOptions.listFormat] set to [ListFormat.comma], you can also pass the [EncodeOptions.commaRoundTrip]
 option set to `true` or `false`, to append `[]` on single-item [List]s, so that they can round trip through a parse.
+Each item is encoded on its own and the separator is a literal `,`, so `{'a': ['c,d', 'e']}` is `a=c%2Cd,e` (as of Node `qs` `6.17.2`; earlier releases wrote `%2C` for the separator).
 Set [EncodeOptions.commaCompactNulls] to `true` with the same format when you'd like to drop `null` entries instead of keeping empty slots (for example, `[true, false, null, true]` becomes `true,false,true`).
 
 When [Map]s are encoded, by default they use bracket notation:
@@ -1203,7 +1207,7 @@ expect(
 );
 ```
 
-Characters that don't exist in [latin1] will be converted to numeric entities, similar to what browsers do:
+Characters that don't exist in [latin1] will be converted to numeric entities, similar to what browsers do (one entity per code point, so `😀` is `&#128512;`):
 
 ```dart
 expect(
@@ -1311,7 +1315,7 @@ expect(
 ### RFC 3986, RFC 1738, and WHATWG encoding formats
 
 The default [EncodeOptions.format] is [Format.rfc3986] which encodes `' '` to `%20` which is backward compatible.
-You can also set [EncodeOptions.format] to [Format.rfc1738] (which encodes `' '` to `+` and leaves `(` / `)` unencoded)
+You can also set [EncodeOptions.format] to [Format.rfc1738] (which encodes `' '` to `+`, and in UTF-8 leaves `(` / `)` unencoded; in `latin1` mode `(` and `)` are always percent-encoded as `%28`/`%29` like Node `qs`)
 or [Format.whatwg] (which matches WHATWG `URLSearchParams` in UTF-8: `' '` to `+`, `*` unencoded, and `~`, `(`, `)` percent-encoded).
 Note that adding [Format.whatwg] to the [Format] enum requires Dart callers with an exhaustive `switch (format)` (without a `default` branch) to handle the new value.
 
@@ -1356,14 +1360,16 @@ expect(
 );
 ```
 
-### Node `qs` v6.17.1 parity & intentional divergences
+### Node `qs` v6.17.2 parity & intentional divergences
 
-`qs_dart` targets Node [`qs`](https://github.com/ljharb/qs) **v6.17.1** parity across Dart VM and `dart2js`, with the following explicit intentional divergences:
+`qs_dart` targets Node [`qs`](https://github.com/ljharb/qs) **v6.17.2** parity across Dart VM and `dart2js`, with the following explicit intentional divergences:
 
 - **Safe array-index cap (`2^53 - 1`)**: Canonical numeric bracket/overflow/conflict indices are capped at `9007199254740991` (`2^53 - 1`, with exact `BigInt` overflow arithmetic across Dart VM and `dart2js`). Keys `>= 2^53` stay ordinary string map keys instead of reproducing JS IEEE-754 precision-loss overwrites at `2^53`.
-- **HTML numeric entities above `U+10FFFF`**: Out-of-range decimal entities (`> 0x10FFFF`) are preserved literally with bounded ASCII digit accumulation instead of wrapping or truncating.
 - **Structured-input cyclic merge safety**: Decoding pre-parsed `Map` inputs iteratively copies caller-owned `Map`/`List` containers without mutation and includes an active-pair cycle guard (derived from upstream `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping infinitely.
-- **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true`, and `a.[b]` skips the degenerate dot before `[`.
+- **Custom decoder container ownership**: `QS.decode` never mutates caller-owned `Map`/`List` containers returned by custom decoders during merging or compaction (including read-only, `const`, and fixed-length containers): borrowed containers that need merging or compaction are copied on write while preserving aliases, cycles, and parser-managed overflow/conflict metadata, whereas clean borrowed containers that need no compaction or merging retain their caller identity (this is copy-on-write non-mutation, not a deep snapshot). Standalone unmerged caller `Set`s remain outside plain `Map`/`List` compaction.
+- **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true` (Node accepts an explicit `allowDots: false` and keeps the encoded dot).
+- **JavaScript-only behaviours**: Node drops keys that collide with `Object.prototype` members (`toString`, `hasOwnProperty`, `__proto__`, `constructor[prototype]`) and writes a `Map`/object inside a comma list as `[object Object]`; Dart maps have no prototype, so those keys are kept as ordinary keys and a `Map` inside a comma list is written as its Dart text (for example `{b: 1}`). With `listLimit: -1` the `RangeError` carries no `limit` value.
+- **`skipNulls` and `['']`**: with `ListFormat.comma` and `skipNulls: true`, a list holding only `''` writes nothing, where Node writes `a=`.
 - **Custom map key equality**. Copies retain value equality for standard maps and key identity for
   verified `Map.identity()` and `HashMap.identity()` types. For other map types, distinct keys
   that compare equal under `==` remain separate entries through identity equality. For example,
@@ -1373,7 +1379,6 @@ expect(
   equality. To retain key identity before any collision is visible, use a recognized type such as
   `Map<String, dynamic>.identity()` or `Map<Object?, dynamic>.identity()`.
 - **`dart2js` JS-string identity in `Map.identity()`**: On the Dart VM, `Map.identity()` keeps distinct `String` object instances with equal text separate (for example, an explicit string key colliding with a generated overflow key across consecutive shifts); under `dart2js`, JavaScript strings are primitives compared by value, so equal-text `String` keys merge by value.
-- **Latin-1 `Format.rfc1738` parentheses**: When encoding with `charset: latin1` and `format: Format.rfc1738`, `Utils.escape` leaves `(` and `)` unescaped (for example `{'a': '()'}` encodes as `a=()`, whereas Node `qs` emits `a=%28%29` under `iso-8859-1` + `RFC1738`).
 - **Numeric-root `[]` list-length checks (Decision D10)**: When decoding structured `Map` inputs whose key ends in `[]` with a canonical numeric root (such as `{'0[]': [['a', 'b']]}`), with `throwOnLimitExceeded: true` the existing `List` length or UTF-16 `String` length at that index counts toward `listLimit` (independent of `parseLists`); map-owned `'length'` keys and JavaScript `Array.prototype` properties are intentionally not duck-typed as list lengths.
 
 ---

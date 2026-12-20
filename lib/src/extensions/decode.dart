@@ -21,11 +21,23 @@ part of '../qs.dart';
 /// - The implementation aims to match `qs` semantics; comments explain how each phase maps
 ///   to the reference behavior.
 
+/// Prefix-tree node counting flat keys passing through or ending at a segment path.
+final class _KeyTreeNode {
+  int ends = 0;
+  int passes = 0;
+  final Map<String, _KeyTreeNode> next = <String, _KeyTreeNode>{};
+}
+
 /// Internal decoding surface grouped under the `QS` extension.
 ///
 /// These static helpers are private to the library and orchestrate the
 /// string → structure pipeline used by `QS.decode`.
 extension _$Decode on QS {
+  /// The charset sentinels, lowercased: percent escapes are case-insensitive,
+  /// so a sentinel part is compared after lowercasing it.
+  static final String _charsetSentinel = Sentinel.charset.encoded.toLowerCase();
+  static final String _isoSentinel = Sentinel.iso.encoded.toLowerCase();
+
   /// Interprets a single scalar value as a list element when the `comma`
   /// option is enabled and a comma is present, and enforces `listLimit`.
   ///
@@ -211,12 +223,16 @@ extension _$Decode on QS {
   /// - Comma‑split growth honors `throwOnLimitExceeded` (see `_parseListValue`);
   ///   empty‑bracket pushes (`[]=`) are created during structure building in `_parseObject`.
   static Map<String, dynamic> _parseQueryStringValues(
-    final String str, [
-    final DecodeOptions options = const DecodeOptions(),
-  ]) {
+    final String str,
+    final DecodeOptions options,
+    final Set<Object> copiedContainers,
+  ) {
     // 1) Normalize the incoming string (drop `?`, normalize %5B/%5D to brackets).
-    final String cleanStr =
-        _cleanQueryString(str, ignoreQueryPrefix: options.ignoreQueryPrefix);
+    //    The raw string is kept: only a literal `]=` may end a key after the
+    //    first `=` (see the split-point rule in step 5).
+    final String rawStr =
+        _stripQueryPrefix(str, ignoreQueryPrefix: options.ignoreQueryPrefix);
+    final String cleanStr = _normalizeEncodedBrackets(rawStr);
 
     // 2) Resolve the parameter limit; `double.infinity` denotes no limit.
     final int? limit = options.parameterLimit == double.infinity
@@ -236,6 +252,21 @@ extension _$Decode on QS {
     final List<String> parts =
         _collectNonEmptyParts(cleanStr, options.delimiter, maxParts: takeCount);
 
+    // Only a literal `]=` still ends the key after the first `=`. Splitting the
+    // raw string is deferred to the rare part that needs it.
+    List<String>? rawParts;
+    bool hasLiteralBracketEquals(final int index) {
+      rawParts ??= identical(rawStr, cleanStr)
+          ? parts
+          : _collectNonEmptyParts(
+              rawStr,
+              options.delimiter,
+              maxParts: takeCount,
+            );
+      return rawParts!.length != parts.length ||
+          rawParts![index].contains(']=');
+    }
+
     if (options.throwOnLimitExceeded && limit != null && parts.length > limit) {
       throw RangeError(
         'Parameter limit exceeded. Only $limit parameter${limit == 1 ? '' : 's'} allowed.',
@@ -254,9 +285,12 @@ extension _$Decode on QS {
         final String p = parts[i];
 
         if (p.startsWith('utf8=')) {
-          if (p == Sentinel.charset.toString()) {
+          // Percent escapes are case-insensitive, so the sentinel matches in
+          // either hex case.
+          final String sentinel = p.toLowerCase();
+          if (sentinel == _charsetSentinel) {
             charset = utf8;
-          } else if (p == Sentinel.iso.toString()) {
+          } else if (sentinel == _isoSentinel) {
             charset = latin1;
           }
           skipIndex = i;
@@ -267,20 +301,40 @@ extension _$Decode on QS {
 
     // 5) Parse each `key=value` pair, honoring bracket-`]=` short-circuit for speed.
     final Map<String, dynamic> obj = {};
+    copiedContainers.add(obj);
+    // Track containers created by duplicate combining for each key so in-place
+    // growth never mutates an initial token list recorded in `log`.
+    final Map<String, Object> combinedByKey = <String, Object>{};
+    final List<(String, dynamic)>? log =
+        options.duplicates == Duplicates.combine && options.parseLists
+            ? <(String, dynamic)>[]
+            : null;
+    Map<String, int>? lazyFirstLogIndex;
+    bool hasBracketKey = false;
+    bool hasPair = false;
 
     for (i = 0; i < parts.length; ++i) {
       if (i == skipIndex) continue;
 
       final String part = parts[i];
+
+      // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group
+      // that opens before the first `=`; an encoded bracket after it is data.
+      final int equalsPos = part.indexOf('=');
       final int bracketEqualsPos = part.indexOf(']=');
-      final int pos =
-          bracketEqualsPos == -1 ? part.indexOf('=') : bracketEqualsPos + 1;
+      final int pos = bracketEqualsPos == -1 ||
+              bracketEqualsPos + 1 == equalsPos ||
+              (part.lastIndexOf('[', equalsPos) == -1 &&
+                  !hasLiteralBracketEquals(i))
+          ? equalsPos
+          : bracketEqualsPos + 1;
 
       // `[]` belongs to the key, so anchor strictly at the key/value split point
       // (after %5B/%5D normalization) and do not gate on `options.parseLists`.
-      final bool isEmptyBracketKey = pos > 1 &&
-          part.codeUnitAt(pos - 2) == 0x5B /* '[' */ &&
-          part.codeUnitAt(pos - 1) == 0x5D /* ']' */;
+      final int keyEnd = pos == -1 ? part.length : pos;
+      final bool isEmptyBracketKey = keyEnd > 1 &&
+          part.codeUnitAt(keyEnd - 2) == 0x5B /* '[' */ &&
+          part.codeUnitAt(keyEnd - 1) == 0x5D /* ']' */;
 
       late final String key;
       dynamic val;
@@ -293,27 +347,49 @@ extension _$Decode on QS {
         // Decode the key slice as a key; values decode as values
         final String rawKey = part.substring(0, pos);
         key = options.decodeKey(rawKey, charset: charset) ?? '';
+      }
+      if (key.isEmpty) continue;
+
+      // These escapes are decoded case-insensitively later, so give each one a
+      // single spelling for `duplicates`.
+      final String mapKey = options.decodeDotInKeys && key.contains('%2e')
+          ? key.replaceAll('%2e', '%2E')
+          : key;
+
+      if (pos != -1) {
         // Decode the substring *after* '=', applying list parsing and the configured decoder.
-        final bool existingKey = obj.containsKey(key);
+        final bool existingKey = obj.containsKey(mapKey);
         final bool combiningDuplicates = existingKey &&
             (options.duplicates == Duplicates.combine || isEmptyBracketKey);
-        final dynamic existingValue = obj[key];
+        dynamic existingValue = obj[mapKey];
+        if (combiningDuplicates && _isLazyIterable(existingValue)) {
+          existingValue =
+              _materializeLazyIterable(existingValue as Iterable<dynamic>);
+          obj[mapKey] = existingValue;
+          final int? firstIdx = lazyFirstLogIndex?.remove(mapKey);
+          if (firstIdx != null && log != null) {
+            log[firstIdx] = (mapKey, existingValue);
+          }
+        }
         final int currentListLength =
             combiningDuplicates && existingValue is Iterable
                 ? existingValue.length
                 : 0;
 
+        final dynamic parsedListValue = _parseListValue(
+          part.substring(pos + 1),
+          options,
+          currentListLength,
+        );
         val = Utils.apply<dynamic>(
-          _parseListValue(
-            part.substring(pos + 1),
-            options,
-            currentListLength,
-          ),
+          parsedListValue,
           (final dynamic v) =>
               options.decodeValue(v as String?, charset: charset),
         );
+        if (parsedListValue is List && val is Object) {
+          copiedContainers.add(val);
+        }
       }
-      if (key.isEmpty) continue;
 
       // Optional HTML numeric entity interpretation (legacy Latin-1 queries).
       // Map one level over comma-split elements so lists and falsy decoder
@@ -328,6 +404,7 @@ extension _$Decode on QS {
                   ? item
                   : Utils.interpretNumericEntities(item.toString()),
           ];
+          copiedContainers.add(val as Object);
         } else {
           val = Utils.interpretNumericEntities(val.toString());
         }
@@ -336,27 +413,78 @@ extension _$Decode on QS {
       // Quirk: a key ending in `[]=` wraps list values and always combines duplicates.
       if (isEmptyBracketKey && val is Iterable) {
         val = [val];
+        copiedContainers.add(val as Object);
       }
 
-      val = _promoteCommaListIfNeeded(val, options);
+      // Logged before soft comma-overflow promotion below, since later duplicates
+      // grow that overflow map in place.
+      final int logIdx = log?.length ?? -1;
+      if (options.comma && _isLazyIterable(val)) {
+        val = _materializeLazyIterable(val as Iterable<dynamic>);
+      }
+      log?.add((mapKey, val));
+
+      final dynamic promoted = _promoteCommaListIfNeeded(val, options);
+      if (!identical(promoted, val) && promoted is Object) {
+        copiedContainers.add(promoted);
+      }
+      val = promoted;
 
       // Duplicate key policy: combine/first/last (default: combine).
-      final bool existing = obj.containsKey(key);
+      final bool existing = obj.containsKey(mapKey);
+      if (log != null && !existing && !hasPair) {
+        if (mapKey.endsWith('[]')) {
+          hasBracketKey = true;
+          hasPair = obj.containsKey(mapKey.substring(0, mapKey.length - 2));
+        } else if (hasBracketKey) {
+          hasPair = obj.containsKey('$mapKey[]');
+        }
+      }
       switch ((existing, options.duplicates)) {
         case (true, Duplicates.combine):
         case (true, _) when isEmptyBracketKey:
           // Combine by policy, and always combine bracket-notation duplicates.
-          obj[key] = Utils.combine(
-            obj[key],
-            val,
-            listLimit: options.listLimit,
-            throwOnLimitExceeded: options.throwOnLimitExceeded,
+          dynamic current = obj[mapKey];
+          final bool own =
+              current is Object && identical(current, combinedByKey[mapKey]);
+          if (!own && _isLazyIterable(current)) {
+            current = _materializeLazyIterable(current as Iterable<dynamic>);
+            final int? firstIdx = lazyFirstLogIndex?.remove(mapKey);
+            if (firstIdx != null && log != null) {
+              log[firstIdx] = (mapKey, current);
+            }
+          }
+          dynamic incoming = val;
+          if (_isLazyIterable(incoming)) {
+            incoming = _materializeLazyIterable(incoming as Iterable<dynamic>);
+            if (log != null) {
+              log[logIdx] = (mapKey, incoming);
+            }
+          }
+          final dynamic combined = _combineDuplicate(
+            current,
+            incoming,
+            own: own,
+            options: options,
+            copiedContainers: copiedContainers,
           );
+          obj[mapKey] = combined;
+          if (combined is Object) {
+            combinedByKey[mapKey] = combined;
+          }
           break;
         case (false, _):
         case (true, Duplicates.last):
           // New key, or `last` policy: store the current value.
-          obj[key] = val;
+          obj[mapKey] = val;
+          combinedByKey.remove(mapKey);
+          if (log != null) {
+            if (_isLazyIterable(val)) {
+              (lazyFirstLogIndex ??= <String, int>{})[mapKey] = logIdx;
+            } else {
+              lazyFirstLogIndex?.remove(mapKey);
+            }
+          }
           break;
         case (true, Duplicates.first):
           // Existing key + `first` policy: keep the original value.
@@ -364,7 +492,185 @@ extension _$Decode on QS {
       }
     }
 
+    if (hasPair && log != null) {
+      _foldBracketSpellings(obj, log, options, copiedContainers);
+    }
+
     return obj;
+  }
+
+  static bool _isLazyIterable(final dynamic value) =>
+      value is Iterable && value is! List && value is! Set;
+
+  static List<dynamic> _materializeLazyIterable(
+    final Iterable<dynamic> value,
+  ) =>
+      value.toList(growable: false);
+
+  /// Combines a duplicate value into `current`, appending in place only when
+  /// `own` is `true` (a list previously built by duplicate combining here).
+  /// Never mutates a caller-owned list or overflow map, and materializes lazy
+  /// iterables once so length checks and replay never re-iterate them.
+  static dynamic _combineDuplicate(
+    final dynamic current,
+    final dynamic val, {
+    required final bool own,
+    required final DecodeOptions options,
+    required final Set<Object> copiedContainers,
+  }) {
+    final dynamic left = !own && _isLazyIterable(current)
+        ? _materializeLazyIterable(current as Iterable<dynamic>)
+        : current;
+    final dynamic right = _isLazyIterable(val)
+        ? _materializeLazyIterable(val as Iterable<dynamic>)
+        : val;
+
+    if (own &&
+        left is List &&
+        !Utils.isOverflow(right) &&
+        left.length + (right is Iterable ? right.length : 1) <=
+            options.listLimit) {
+      if (right is Iterable) {
+        left.addAll(right);
+      } else {
+        left.add(right);
+      }
+      return left;
+    }
+
+    // `combine` appends to an overflow map in place, so copy one that was not
+    // created as an owned combined container here.
+    final dynamic base =
+        Utils.isOverflow(left) && (!own || !copiedContainers.contains(left))
+            ? Utils.copyMap(left as Map<dynamic, dynamic>)
+            : left;
+    final dynamic combined = Utils.combine(
+      base,
+      right,
+      listLimit: options.listLimit,
+      throwOnLimitExceeded: options.throwOnLimitExceeded,
+    );
+    copiedContainers.add(combined as Object);
+    return combined;
+  }
+
+  /// Returns whether `segment` matches JS `/^\[\d+\]$/` (ASCII digits `0`-`9`).
+  static bool _isBracketedAsciiDigits(final String segment) {
+    if (segment.length < 3 ||
+        segment.codeUnitAt(0) != 0x5B ||
+        segment.codeUnitAt(segment.length - 1) != 0x5D) {
+      return false;
+    }
+    for (int i = 1; i < segment.length - 1; i++) {
+      final int cu = segment.codeUnitAt(i);
+      if (cu < 0x30 || cu > 0x39) return false;
+    }
+    return true;
+  }
+
+  /// Rebuilds paired plain and `[]` spellings in arrival order under whichever
+  /// spelling came first (upstream Node `qs` commit `0ca5fa89`, without JS-only
+  /// `__proto__` substring exclusion because Dart treats all string keys as data).
+  static void _foldBracketSpellings(
+    final Map<String, dynamic> obj,
+    final List<(String, dynamic)> log,
+    final DecodeOptions options,
+    final Set<Object> copiedContainers,
+  ) {
+    final List<String> keys = obj.keys.toList(growable: false);
+    final List<String> bases = <String>[];
+    for (final String key in keys) {
+      if (key.length > 2 && key.endsWith('[]')) {
+        final String base = key.substring(0, key.length - 2);
+        if (!base.endsWith('[]') && obj.containsKey(base)) {
+          bases.add(base);
+        }
+      }
+    }
+    if (bases.isEmpty) return;
+
+    final Map<String, List<String>> segmentsOf = <String, List<String>>{};
+    final _KeyTreeNode root = _KeyTreeNode();
+    try {
+      for (final String key in keys) {
+        final List<String> segments = _splitKeyIntoSegments(
+          originalKey: key,
+          allowDots: options.allowDots,
+          maxDepth: options.depth,
+          strictDepth: options.strictDepth,
+        );
+        segmentsOf[key] = segments;
+        _KeyTreeNode node = root;
+        for (final String seg in segments) {
+          node = node.next.putIfAbsent(seg, _KeyTreeNode.new);
+          node.passes++;
+        }
+        node.ends++;
+      }
+    } on RangeError {
+      // `strictDepth` throws here; leave keys intact so `_parseKeys` throws in original order.
+      return;
+    }
+
+    final Map<String, List<dynamic>> valsByGroup = <String, List<dynamic>>{};
+    for (final String base in bases) {
+      final List<String> baseSegments = segmentsOf[base]!;
+      final String bracketKey = '$base[]';
+      final List<String> bracketSegments = segmentsOf[bracketKey]!;
+      bool foldable = bracketSegments.length == baseSegments.length + 1 &&
+          bracketSegments.last == '[]' &&
+          !_isBracketedAsciiDigits(baseSegments.last);
+      _KeyTreeNode node = root;
+      if (foldable) {
+        for (int s = 0; s < baseSegments.length; s++) {
+          final String seg = baseSegments[s];
+          if (seg == '[]' || (s > 0 && node.ends != 0)) {
+            foldable = false;
+            break;
+          }
+          node = node.next[seg]!;
+        }
+      }
+      final dynamic bracketVal = obj[bracketKey];
+      if (foldable &&
+          node.passes == 2 &&
+          !(options.allowEmptyLists &&
+              (bracketVal == '' ||
+                  (options.strictNullHandling && bracketVal == null)))) {
+        valsByGroup[base] = <dynamic>[];
+      }
+    }
+    if (valsByGroup.isEmpty) return;
+
+    final Map<String, String> firstByGroup = <String, String>{};
+    for (final (String entryKey, dynamic entryVal) in log) {
+      final String group = entryKey.endsWith('[]')
+          ? entryKey.substring(0, entryKey.length - 2)
+          : entryKey;
+      final List<dynamic>? groupVals = valsByGroup[group];
+      if (groupVals != null) {
+        firstByGroup.putIfAbsent(group, () => entryKey);
+        groupVals.add(entryVal);
+      }
+    }
+
+    firstByGroup.forEach((final String group, final String survivor) {
+      final List<dynamic> vals = valsByGroup[group]!;
+      dynamic folded = vals[0];
+      for (int v = 1; v < vals.length; v++) {
+        // `vals[0]` can belong to a custom decoder, so only append in place after `v == 1`.
+        folded = _combineDuplicate(
+          folded,
+          vals[v],
+          own: v > 1,
+          options: options,
+          copiedContainers: copiedContainers,
+        );
+      }
+      final String otherKey = survivor == group ? '$group[]' : group;
+      obj.remove(otherKey);
+      obj[survivor] = folded;
+    });
   }
 
   /// Reduces a list of key segments (e.g. `["a", "[b]", "[0]"]`) and a
@@ -399,7 +705,11 @@ extension _$Decode on QS {
     final bool valuesParsed, {
     final Map<Object, Object>? copyMemo,
     final Set<Object>? copiedContainers,
+    final Map<Object, Object>? widenedReplacements,
   }) {
+    final dynamic resolvedVal =
+        Utils.resolveReplacement(val, widenedReplacements);
+
     // Determine the current list length if we are appending into `[]` with a
     // canonical numeric root path (matching Node qs `lib/parse.js`, independent
     // of `options.parseLists`; Decision D10: only `List` and `String` UTF-16
@@ -410,9 +720,12 @@ extension _$Decode on QS {
       final BigInt? parentIndex = Utils.parseCanonicalIndex(parentPath);
 
       if (parentIndex != null &&
-          val is List &&
-          parentIndex < BigInt.from(val.length)) {
-        final dynamic parent = val[parentIndex.toInt()];
+          resolvedVal is List &&
+          parentIndex < BigInt.from(resolvedVal.length)) {
+        final dynamic parent = Utils.resolveReplacement(
+          resolvedVal[parentIndex.toInt()],
+          widenedReplacements,
+        );
         if (parent is List) {
           currentListLength = parent.length;
         } else if (parent is String) {
@@ -423,12 +736,23 @@ extension _$Decode on QS {
 
     // Lazily parse comma-lists once per leaf unless the caller already did.
     dynamic leaf = valuesParsed
-        ? val
+        ? resolvedVal
         : _parseListValue(
-            val,
+            resolvedVal,
             options,
             currentListLength,
           );
+    // A comma group split here (object input) is subject to `listLimit` like
+    // one split while tokenizing a query string: past it, it becomes an object.
+    // Keep the unpromoted `List<String>` outside `copiedContainers` because
+    // `Utils.merge` expects owned lists to be `List<dynamic>`.
+    if (!valuesParsed && !identical(leaf, resolvedVal) && leaf is List) {
+      final dynamic promoted = _promoteCommaListIfNeeded(leaf, options);
+      if (!identical(promoted, leaf) && promoted is Object) {
+        copiedContainers?.add(promoted);
+      }
+      leaf = promoted;
+    }
 
     for (int i = chain.length - 1; i >= 0; --i) {
       dynamic obj;
@@ -441,12 +765,35 @@ extension _$Decode on QS {
           // leaf can already be overflow (e.g. duplicates combine/listLimit),
           // so preserve it instead of re-wrapping into a list.
           obj = leaf;
+        } else if (leaf is SparseList) {
+          if (leaf.length > options.listLimit) {
+            if (options.throwOnLimitExceeded) {
+              Utils.throwListLimitExceeded(options.listLimit);
+            }
+            obj = Utils.markOverflow(
+              Utils.createDefinedIndexMap(leaf),
+              leaf.length - 1,
+            );
+          } else if (leaf.origin != null || Utils.isConflict(leaf)) {
+            // Detach a promoted/conflict list with ordinary list semantics,
+            // matching dense `Utils.combine([], ...)` and Node `[].concat(s)`.
+            obj = leaf.cloneDetached();
+          } else {
+            obj = leaf;
+          }
         } else {
           final dynamic combineLeaf =
               copyMemo != null && leaf is Iterable && leaf is! List
                   ? <dynamic>[
                       for (final dynamic item in leaf)
-                        Utils.copyInputValue(item, copyMemo, copiedContainers),
+                        Utils.resolveReplacement(
+                          Utils.copyInputValue(
+                            item,
+                            copyMemo,
+                            copiedContainers,
+                          ),
+                          widenedReplacements,
+                        ),
                     ]
                   : leaf;
           obj = options.allowEmptyLists &&
@@ -485,12 +832,12 @@ extension _$Decode on QS {
           // Numeric segment treated as list index when lists are enabled and the
           // token was actually bracketed (to disambiguate bare numeric keys).
           final int listIndex = index.toInt();
-          obj = List<dynamic>.filled(
-            listIndex + 1,
-            const Undefined(),
-            growable: true,
-          );
-          obj[listIndex] = leaf;
+          // Index 0 is a plain one-element list. A later index stands for the
+          // `Undefined`-padded list without allocating the padding (see
+          // `SparseList`), so a run of `a[i]=…` keys stays linear.
+          obj = listIndex == 0
+              ? <dynamic>[leaf]
+              : (SparseList()..put(listIndex, leaf));
         } else if (isValidListIndex && options.throwOnLimitExceeded) {
           Utils.throwListLimitExceeded(options.listLimit);
         } else if (isValidListIndex) {
@@ -502,6 +849,9 @@ extension _$Decode on QS {
         }
       }
 
+      if (!identical(obj, leaf)) {
+        copiedContainers?.add(obj as Object);
+      }
       leaf = obj;
     }
 
@@ -518,6 +868,7 @@ extension _$Decode on QS {
     final bool valuesParsed = false,
     final Map<Object, Object>? copyMemo,
     final Set<Object>? copiedContainers,
+    final Map<Object, Object>? widenedReplacements,
   ]) {
     if (givenKey == null || givenKey.isEmpty) return null;
 
@@ -535,6 +886,7 @@ extension _$Decode on QS {
       valuesParsed,
       copyMemo: copyMemo,
       copiedContainers: copiedContainers,
+      widenedReplacements: widenedReplacements,
     );
   }
 
@@ -633,11 +985,19 @@ extension _$Decode on QS {
         _ => false,
       };
 
+  /// Returns whether [s] at [start] begins with an encoded dot (`%2E`/`%2e`).
+  static bool _startsWithEncodedDot(final String s, final int start) =>
+      start + 2 < s.length &&
+      s.codeUnitAt(start) == 0x25 /* % */ &&
+      s.codeUnitAt(start + 1) == 0x32 /* 2 */ &&
+      (s.codeUnitAt(start + 2) == 0x45 /* E */ ||
+          s.codeUnitAt(start + 2) == 0x65 /* e */);
+
   /// Convert top‑level dots to bracket segments (depth‑aware).
   /// - Only dots at depth == 0 split.
   /// - Dots inside `[...]` are preserved.
   /// - Degenerate cases are preserved and do not create empty segments:
-  ///   * ".[" (e.g., "a.[b]") skips the dot so "a.[b]" behaves like "a[b]".
+  ///   * ".[" (e.g., "a.[b]") keeps the dot literal so "a.[b]" has parent key "a." (matching Node `qs`).
   ///   * leading '.' (e.g., ".a") starts a new segment → "[a]" (leading dot is ignored).
   ///   * double dots ("a..b") keep the first dot literal.
   ///   * trailing dot ("a.") keeps the trailing dot (ignored by the splitter).
@@ -667,19 +1027,20 @@ extension _$Decode on QS {
           final bool hasNext = i + 1 < s.length;
           final String next = hasNext ? s[i + 1] : '\u0000';
 
-          if (hasNext && next == '[') {
-            // Degenerate ".[" → skip the dot so "a.[b]" behaves like "a[b]".
-            i++; // consume the '.'
-          } else if (!hasNext || next == '.') {
-            // Preserve literal dot for trailing/duplicate dots.
+          if (!hasNext || next == '.' || next == '[') {
+            // Preserve literal dot for trailing/duplicate dots or a dot right
+            // before '[' (e.g., "a.[b]" -> "a.[b]", matching Node qs).
             sb.write('.');
             i++;
           } else {
-            // Normal split: convert top-level ".a" or "a.b" into a bracket segment.
+            // Normal split: convert top-level ".a" or "a.b" (including encoded
+            // dots like "a.%2Ex") into a bracket segment.
             final int start = ++i;
             int j = start;
-            if (start >= s.length || !_isDotSegmentStart(s.codeUnitAt(start))) {
-              // keep as literal if next char isn't an ident start
+            if (start >= s.length ||
+                (!_isDotSegmentStart(s.codeUnitAt(start)) &&
+                    !_startsWithEncodedDot(s, start))) {
+              // keep as literal if next char isn't an ident or encoded-dot start
               sb.write('.');
               continue;
             }
@@ -704,54 +1065,54 @@ extension _$Decode on QS {
     return sb.toString();
   }
 
-  /// Normalizes the raw query-string prior to tokenization:
-  /// - Optionally drops exactly one leading `?` (when `ignoreQueryPrefix` is true).
-  /// - Rewrites percent-encoded bracket characters (%5B/%5b → '[', %5D/%5d → ']')
-  ///   in a single pass for faster downstream bracket parsing.
-  static String _cleanQueryString(
-    String str, {
+  /// Drops exactly one leading `?` when [ignoreQueryPrefix] is true (qs
+  /// semantics: not all leading question marks).
+  static String _stripQueryPrefix(
+    final String str, {
     required final bool ignoreQueryPrefix,
-  }) {
-    // Drop exactly one leading '?' (qs semantics) — not all leading question marks.
-    if (ignoreQueryPrefix &&
-        str.isNotEmpty &&
-        str.codeUnitAt(0) == 0x3F /* '?' */) {
-      str = str.substring(1);
-    }
+  }) =>
+      ignoreQueryPrefix && str.isNotEmpty && str.codeUnitAt(0) == 0x3F /* '?' */
+          ? str.substring(1)
+          : str;
 
-    if (str.length < 3) return str;
+  /// Rewrites percent-encoded bracket characters (%5B/%5b → '[', %5D/%5d → ']')
+  /// in a single pass for faster downstream bracket parsing.
+  ///
+  /// Returns [str] itself (same instance) when it holds no encoded bracket, so
+  /// callers can tell whether anything changed with `identical`.
+  static String _normalizeEncodedBrackets(final String str) {
+    final int n = str.length;
+    if (n < 3) return str;
 
     // Single-pass scan; we avoid full percent-decoding and only normalize
     // bracket tokens that matter for key splitting.
-    final StringBuffer sb = StringBuffer();
-    final int n = str.length;
-    int i = 0;
+    StringBuffer? sb;
+    int copied = 0; // start of the pending, not yet copied run
+    int i = str.indexOf('%');
 
-    while (i < n) {
-      final int c = str.codeUnitAt(i);
-
+    while (i >= 0 && i + 2 < n) {
       // Match "%5B" / "%5b" -> '['  and  "%5D" / "%5d" -> ']'
-      if (c == 0x25 /* '%' */ && i + 2 < n) {
-        final int c1 = str.codeUnitAt(i + 1);
-
-        if (c1 == 0x35 /* '5' */) {
-          final int c2 = str.codeUnitAt(i + 2);
-          if (c2 == 0x42 /* 'B' */ || c2 == 0x62 /* 'b' */) {
-            sb.writeCharCode(0x5B); // '['
-            i += 3;
-            continue;
-          } else if (c2 == 0x44 /* 'D' */ || c2 == 0x64 /* 'd' */) {
-            sb.writeCharCode(0x5D); // ']'
-            i += 3;
-            continue;
-          }
+      if (str.codeUnitAt(i + 1) == 0x35 /* '5' */) {
+        final int c2 = str.codeUnitAt(i + 2);
+        final int? bracket = switch (c2) {
+          0x42 /* B */ || 0x62 /* b */ => 0x5B,
+          0x44 /* D */ || 0x64 /* d */ => 0x5D,
+          _ => null,
+        };
+        if (bracket != null) {
+          (sb ??= StringBuffer())
+            ..write(str.substring(copied, i))
+            ..writeCharCode(bracket);
+          copied = i + 3;
+          i = str.indexOf('%', copied);
+          continue;
         }
       }
-
-      sb.writeCharCode(c);
-      i++;
+      i = str.indexOf('%', i + 1);
     }
 
+    if (sb == null) return str;
+    sb.write(str.substring(copied));
     return sb.toString();
   }
 
@@ -860,6 +1221,31 @@ extension _$Decode on QS {
     }
 
     if (structuredKeys.isEmpty) return const StructuredKeyScan.empty();
+
+    // A repeated top-level `[]` group contributes indices `0..n-1` (or its
+    // overflow map's numeric keys). Add any colliding plain numeric key from
+    // `tempObj` to `roots` so it merges instead of taking the flat overwrite
+    // fast path and silently dropping values.
+    final dynamic appendGroup = tempObj['[]'];
+    if (appendGroup is List) {
+      final BigInt groupLen = BigInt.from(appendGroup.length);
+      for (final String key in tempObj.keys) {
+        if (structuredKeys.contains(key)) continue;
+        final BigInt? index = Utils.parseCanonicalIndex(key);
+        if (index != null && index < groupLen) {
+          roots.add(key);
+        }
+      }
+    } else if (appendGroup is Map) {
+      for (final String key in tempObj.keys) {
+        if (structuredKeys.contains(key)) continue;
+        if (appendGroup.containsKey(key) &&
+            Utils.parseCanonicalIndex(key) != null) {
+          roots.add(key);
+        }
+      }
+    }
+
     return StructuredKeyScan(
       hasAnyStructuredSyntax: true,
       structuredRoots: roots,
