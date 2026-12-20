@@ -10,6 +10,13 @@ import 'package:qs_dart/src/models/sparse_list.dart';
 import 'package:qs_dart/src/models/undefined.dart';
 import 'package:qs_dart/src/utils/codec.dart' as codec;
 
+part 'utils/combine.dart';
+part 'utils/compact.dart';
+part 'utils/copy.dart';
+part 'utils/list_limits.dart';
+part 'utils/map_keys.dart';
+part 'utils/metadata.dart';
+
 /// Internal utilities and helpers used by the library.
 ///
 /// This class gathers low-level building blocks used by the public
@@ -46,104 +53,17 @@ final class Utils {
   @internal
   static final BigInt maxSafeArrayIndex = BigInt.parse('9007199254740991');
 
-  static final Type _plainStringMapType = <String, dynamic>{}.runtimeType;
-  static final Type _plainDynamicMapType = <dynamic, dynamic>{}.runtimeType;
-
-  /// Verified `String`-keyed identity map runtime types (VM & `dart2js`).
-  static final Set<Type> _stringIdentityMapTypes = _identityMapTypes<String>();
-
-  /// Verified broad-key identity map runtime types (VM & `dart2js`).
-  static final Set<Type> _broadIdentityMapTypes = <Type>{
-    ..._identityMapTypes<dynamic>(),
-    ..._identityMapTypes<Object>(),
-    ..._identityMapTypes<Object?>(),
-  };
-
-  static Set<Type> _identityMapTypes<K>() => <Type>{
-        Map<K, dynamic>.identity().runtimeType,
-        Map<K, Object?>.identity().runtimeType,
-        Map<K, Object>.identity().runtimeType,
-        Map<K, String>.identity().runtimeType,
-        Map<K, int>.identity().runtimeType,
-        Map<K, bool>.identity().runtimeType,
-        Map<K, bool?>.identity().runtimeType,
-        HashMap<K, dynamic>.identity().runtimeType,
-        HashMap<K, Object?>.identity().runtimeType,
-        HashMap<K, Object>.identity().runtimeType,
-        HashMap<K, String>.identity().runtimeType,
-        HashMap<K, int>.identity().runtimeType,
-        HashMap<K, bool>.identity().runtimeType,
-        HashMap<K, bool?>.identity().runtimeType,
-      };
-
-  /// Tracks array-overflow objects (from listLimit) without mutating user data.
-  static final Expando<BigInt> _overflowIndex =
-      Expando<BigInt>('qsOverflowIndex');
-
-  /// Tracks generated overflow indices above [maxSafeArrayIndex].
-  static final Expando<Set<BigInt>> _overflowGeneratedIndices =
-      Expando<Set<BigInt>>('qsOverflowGeneratedIndices');
-
-  /// Tracks exact generated `String` key references on pure identity maps.
-  static final Expando<Set<String>> _overflowGeneratedKeyRefs =
-      Expando<Set<String>>('qsOverflowGeneratedKeyRefs');
-
-  /// Tracks overflow maps that hold a named (non-index) key or were merged
-  /// into as an object: those are objects past `listLimit`, not stand-ins for
-  /// an array, so a later array does not merge into them as an array.
-  static final Expando<bool> _namedOverflow = Expando<bool>('qsNamedOverflow');
-
-  /// Tracks containers created by `strictMerge` object/primitive conflicts.
-  static final Expando<BigInt> _conflictIndex =
-      Expando<BigInt>('qsConflictIndex');
-
-  /// Tracks maps allocated with pure reference-identity key equality.
-  static final Expando<bool> _pureIdentityMaps =
-      Expando<bool>('qsPureIdentityMaps');
-
-  /// Tracks maps allocated with hybrid equality (`String` by value, non-`String` by identity).
-  static final Expando<bool> _hybridIdentityMaps =
-      Expando<bool>('qsHybridIdentityMaps');
-
-  /// Tracks lists created by [copyInputValue] that may be aliased or cyclic in structured input.
-  static final Expando<bool> _copiedInputList =
-      Expando<bool>('qsCopiedInputList');
+  /// Elements visited or copied while merging and compacting. It counts only
+  /// when assertions are on, so that a test can check how decoding scales
+  /// without timing it.
+  @visibleForTesting
+  static int debugDecodeWork = 0;
 
   /// Parses [key] as a canonical ASCII non-negative decimal integer in
   /// `0..=maxSafeArrayIndex` without leading zeros.
   @internal
-  static BigInt? parseCanonicalIndex(final String key) {
-    final int len = key.length;
-    if (len == 0 || len > 16) return null;
-    if (len == 1) {
-      final int cu = key.codeUnitAt(0);
-      return (cu >= 0x30 && cu <= 0x39) ? BigInt.from(cu - 0x30) : null;
-    }
-    if (key.codeUnitAt(0) == 0x30 /* '0' */) return null;
-    for (int i = 0; i < len; i++) {
-      final int cu = key.codeUnitAt(i);
-      if (cu < 0x30 || cu > 0x39) return null;
-    }
-    final BigInt? parsed = BigInt.tryParse(key);
-    if (parsed == null || parsed > maxSafeArrayIndex) return null;
-    return parsed;
-  }
-
-  /// Bounded canonical decimal parser used only for checking keys against
-  /// generated overflow indices (`> maxSafeArrayIndex`).
-  static BigInt? _parseBoundedGeneratedIndex(
-    final String key,
-    final int maxDigits,
-  ) {
-    final int len = key.length;
-    if (len < 16 || len > maxDigits) return null;
-    if (key.codeUnitAt(0) == 0x30 /* '0' */) return null;
-    for (int i = 0; i < len; i++) {
-      final int cu = key.codeUnitAt(i);
-      if (cu < 0x30 || cu > 0x39) return null;
-    }
-    return BigInt.tryParse(key);
-  }
+  static BigInt? parseCanonicalIndex(final String key) =>
+      _parseCanonicalIndex(key);
 
   /// Marks a map as an overflow container with the given `int` max index.
   @internal
@@ -151,7 +71,7 @@ final class Utils {
     final T obj,
     final int maxIndex,
   ) =>
-      markOverflowBigInt(obj, BigInt.from(maxIndex));
+      _markOverflow<T>(obj, maxIndex);
 
   /// Marks a map as an overflow container with a [BigInt] max index and
   /// optional generated-index provenance.
@@ -161,310 +81,45 @@ final class Utils {
     final BigInt maxIndex, {
     final Set<BigInt>? generatedIndices,
     final Set<String>? generatedKeyRefs,
-  }) {
-    _overflowIndex[obj] = maxIndex;
-    _overflowGeneratedIndices[obj] =
-        (generatedIndices != null && generatedIndices.isNotEmpty)
-            ? generatedIndices
-            : null;
-    _overflowGeneratedKeyRefs[obj] =
-        (generatedKeyRefs != null && generatedKeyRefs.isNotEmpty)
-            ? generatedKeyRefs
-            : null;
-    return obj;
-  }
+  }) =>
+      _markOverflowBigInt<T>(obj, maxIndex,
+          generatedIndices: generatedIndices,
+          generatedKeyRefs: generatedKeyRefs);
 
   /// Returns `true` if the given object is marked as an overflow container.
   @internal
-  static bool isOverflow(final dynamic obj) =>
-      obj is Map && _overflowIndex[obj] != null;
+  static bool isOverflow(final dynamic obj) => _isOverflow(obj);
 
   /// Returns the tracked max numeric index for an overflow map, or `null`.
   @internal
   static BigInt? getOverflowIndex(final Map<dynamic, dynamic> obj) =>
-      _overflowIndex[obj];
+      _getOverflowIndexOrNull(obj);
 
   /// Returns the tracked generated overflow indices (`> maxSafeArrayIndex`), or `null`.
   @internal
   static Set<BigInt>? getOverflowGeneratedIndices(
     final Map<dynamic, dynamic> obj,
   ) =>
-      _overflowGeneratedIndices[obj];
+      _getOverflowGeneratedIndices(obj);
 
   /// Returns the tracked generated key references on pure identity maps, or `null`.
   @internal
   static Set<String>? getOverflowGeneratedKeyRefs(
     final Map<dynamic, dynamic> obj,
   ) =>
-      _overflowGeneratedKeyRefs[obj];
-
-  static bool _isNamedOverflow(final Map<dynamic, dynamic> obj) =>
-      _namedOverflow[obj] == true;
-
-  static void _markNamedOverflow(final Map<dynamic, dynamic> obj) =>
-      _namedOverflow[obj] = true;
-
-  /// Returns the tracked max numeric index for an overflow map, or `-1`.
-  static BigInt _getOverflowIndex(final Map<dynamic, dynamic> obj) =>
-      _overflowIndex[obj] ?? -BigInt.one;
-
-  /// Updates the tracked max numeric index for an overflow map.
-  static void _setOverflowIndex(
-    final Map<dynamic, dynamic> obj,
-    final BigInt maxIndex,
-  ) =>
-      _overflowIndex[obj] = maxIndex;
+      _getOverflowGeneratedKeyRefs(obj);
 
   /// Marks a container (`List` or `Map`) as produced by a `strictMerge` conflict.
   @internal
   static T markConflict<T extends Object>(
     final T obj,
     final BigInt maxIndex,
-  ) {
-    _conflictIndex[obj] = maxIndex;
-    return obj;
-  }
+  ) =>
+      _markConflict<T>(obj, maxIndex);
 
   /// Returns `true` if [obj] is marked as a `strictMerge` conflict container.
   @internal
-  static bool isConflict(final dynamic obj) =>
-      (obj is Map || obj is List) && _conflictIndex[obj] != null;
-
-  /// Returns the tracked conflict max index, or `-1`.
-  static BigInt _getConflictIndex(final Object obj) =>
-      _conflictIndex[obj] ?? -BigInt.one;
-
-  /// Returns the larger of [current] and [parseCanonicalIndex(key)] (if valid).
-  static BigInt _updateCanonicalMax(final BigInt current, final String key) {
-    final BigInt? parsed = parseCanonicalIndex(key);
-    if (parsed == null) {
-      return current;
-    }
-    return parsed > current ? parsed : current;
-  }
-
-  /// Returns the max of [min] and every canonical numeric `String` key in [map].
-  static BigInt _maxCanonicalNumericIndex(
-    final Map<dynamic, dynamic> map,
-    final BigInt min,
-  ) {
-    assert(_countWork(map.length));
-    BigInt max = min;
-    for (final dynamic key in map.keys) {
-      if (key is String) {
-        max = _updateCanonicalMax(max, key);
-      }
-    }
-    return max;
-  }
-
-  static bool _isPureIdentityMap(final Map<dynamic, dynamic> map) =>
-      _pureIdentityMaps[map] == true;
-
-  static bool _isHybridIdentityMap(final Map<dynamic, dynamic> map) =>
-      _hybridIdentityMaps[map] == true;
-
-  static bool _hasEqualDistinctStringKeys(final Map<dynamic, dynamic> source) {
-    if (source.length < 2) return false;
-    final Set<String> seen = HashSet<String>();
-    for (final dynamic key in source.keys) {
-      if (key is String && !seen.add(key)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  static bool _hasEqualDistinctKeys(final Map<dynamic, dynamic> source) {
-    if (source.length < 2) return false;
-    final Set<dynamic> seen = HashSet<dynamic>();
-    for (final dynamic key in source.keys) {
-      if (!seen.add(key)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /// Zero-heuristic verified-type key-mode classification (Decision F03b).
-  static _MapKeyMode _mapKeyMode(final Map<dynamic, dynamic> source) {
-    final Type type = source.runtimeType;
-    if (type == _plainStringMapType || type == _plainDynamicMapType) {
-      return _MapKeyMode.standard;
-    }
-    if (_pureIdentityMaps[source] == true) return _MapKeyMode.pureIdentity;
-    if (_hybridIdentityMaps[source] == true) return _MapKeyMode.hybrid;
-
-    if (_stringIdentityMapTypes.contains(type)) {
-      return _MapKeyMode.pureIdentity;
-    }
-    if (_broadIdentityMapTypes.contains(type)) {
-      for (final dynamic key in source.keys) {
-        if (key is String) {
-          return _MapKeyMode.pureIdentity;
-        }
-      }
-      return _MapKeyMode.hybrid;
-    }
-    if (_hasEqualDistinctStringKeys(source)) {
-      return _MapKeyMode.pureIdentity;
-    }
-    if (_hasEqualDistinctKeys(source)) {
-      return _MapKeyMode.hybrid;
-    }
-    return _MapKeyMode.standard;
-  }
-
-  static _MapKeyMode _combineKeyModes(
-    final _MapKeyMode a,
-    final _MapKeyMode b,
-  ) =>
-      a.index >= b.index ? a : b;
-
-  static Map<dynamic, dynamic> _createDestinationMap(
-    final _MapKeyMode mode, {
-    required final bool stringKeyed,
-  }) {
-    switch (mode) {
-      case _MapKeyMode.pureIdentity:
-        final Map<dynamic, dynamic> dest = stringKeyed
-            ? LinkedHashMap<String, dynamic>.identity()
-            : LinkedHashMap<dynamic, dynamic>.identity();
-        _pureIdentityMaps[dest] = true;
-        return dest;
-      case _MapKeyMode.hybrid:
-        final Map<dynamic, dynamic> dest = LinkedHashMap<dynamic, dynamic>(
-          equals: (final dynamic a, final dynamic b) =>
-              (a is String && b is String) ? a == b : identical(a, b),
-          hashCode: (final dynamic k) =>
-              k is String ? k.hashCode : identityHashCode(k),
-        );
-        _hybridIdentityMaps[dest] = true;
-        return dest;
-      case _MapKeyMode.standard:
-        return stringKeyed ? <String, dynamic>{} : <dynamic, dynamic>{};
-    }
-  }
-
-  static Set<String> _collectExactStringKeys(
-    final Map<dynamic, dynamic> target,
-  ) {
-    assert(_countWork(target.length));
-    final Set<String> keys = HashSet<String>();
-    for (final dynamic key in target.keys) {
-      if (key is String) {
-        keys.add(key);
-      }
-    }
-    return keys;
-  }
-
-  static Map<String, String?> _buildPreExistingUniqueStringKeys(
-    final Map<dynamic, dynamic> map,
-  ) {
-    final Map<String, String?> unique = <String, String?>{};
-    for (final dynamic key in map.keys) {
-      if (key is String) {
-        if (unique.containsKey(key)) {
-          unique[key] = null;
-        } else {
-          unique[key] = key;
-        }
-      }
-    }
-    return unique;
-  }
-
-  static (BigInt, String) _nextFreeIndex(
-    final Map<dynamic, dynamic> target,
-    final BigInt currentMax, {
-    final Set<String>? cachedExactStringKeys,
-    final Map<String, String?>? liveNumericKeys,
-  }) {
-    BigInt candidate = currentMax + BigInt.one;
-    if (liveNumericKeys != null) {
-      String candidateStr = candidate.toString();
-      while (liveNumericKeys.containsKey(candidateStr)) {
-        candidate += BigInt.one;
-        candidateStr = candidate.toString();
-      }
-      return (candidate, candidateStr);
-    }
-    if (_isPureIdentityMap(target) || target is SplayTreeMap) {
-      final Set<String> exactKeys =
-          cachedExactStringKeys ?? _collectExactStringKeys(target);
-      String candidateStr = candidate.toString();
-      while (exactKeys.contains(candidateStr)) {
-        candidate += BigInt.one;
-        candidateStr = candidate.toString();
-      }
-      return (candidate, candidateStr);
-    }
-
-    String candidateStr = candidate.toString();
-    while (target.containsKey(candidateStr)) {
-      candidate += BigInt.one;
-      candidateStr = candidate.toString();
-    }
-    return (candidate, candidateStr);
-  }
-
-  static void _recordOverflowGenerated(
-    final Map<dynamic, dynamic> map,
-    final BigInt index,
-    final String keyStr,
-  ) {
-    if (index <= maxSafeArrayIndex) return;
-    final Set<BigInt> indices = _overflowGeneratedIndices[map] ??= <BigInt>{};
-    indices.add(index);
-    if (_isPureIdentityMap(map)) {
-      final Set<String> refs =
-          _overflowGeneratedKeyRefs[map] ??= Set<String>.identity();
-      refs.add(keyStr);
-    }
-  }
-
-  static void _copyMapMetadata(
-    final Map<dynamic, dynamic> src,
-    final Map<dynamic, dynamic> dst,
-  ) {
-    if (isOverflow(src)) {
-      final BigInt maxIndex = _getOverflowIndex(src);
-      final Set<BigInt>? srcGen = _overflowGeneratedIndices[src];
-      Set<BigInt>? dstGen;
-      Set<String>? dstRefs;
-      if (srcGen != null && srcGen.isNotEmpty) {
-        final int maxDigits = maxIndex.toString().length;
-        final bool srcWasPure = _isPureIdentityMap(src);
-        final bool dstIsPure = _isPureIdentityMap(dst);
-        final Set<String>? srcRefs =
-            srcWasPure ? _overflowGeneratedKeyRefs[src] : null;
-        for (final dynamic k in src.keys) {
-          if (k is! String) continue;
-          if (srcWasPure && (srcRefs == null || !srcRefs.contains(k))) {
-            continue;
-          }
-          final BigInt? idx = _parseBoundedGeneratedIndex(k, maxDigits);
-          if (idx != null && srcGen.contains(idx)) {
-            (dstGen ??= <BigInt>{}).add(idx);
-            if (dstIsPure) {
-              (dstRefs ??= Set<String>.identity()).add(k);
-            }
-          }
-        }
-      }
-      markOverflowBigInt(
-        dst,
-        maxIndex,
-        generatedIndices: dstGen,
-        generatedKeyRefs: dstRefs,
-      );
-      if (_isNamedOverflow(src)) _markNamedOverflow(dst);
-    }
-    if (isConflict(src)) {
-      markConflict(dst, _getConflictIndex(src));
-    }
-  }
+  static bool isConflict(final dynamic obj) => _isConflict(obj);
 
   /// Copies the entries of the top-level structured input map in iteration order
   /// without aliasing [input] into [memo] or [copiedContainers] and without
@@ -475,31 +130,7 @@ final class Utils {
     final Map<Object, Object> memo,
     final Set<Object> copiedContainers,
   ) =>
-      <MapEntry<String, dynamic>>[
-        for (final MapEntry<String, dynamic> entry in input.entries)
-          MapEntry<String, dynamic>(
-            entry.key,
-            copyInputValue(entry.value, memo, copiedContainers),
-          ),
-      ];
-
-  static dynamic _resolveReplacement(
-    final dynamic value,
-    final Map<Object, Object>? replacements,
-  ) {
-    if (replacements == null || replacements.isEmpty || value is! Object) {
-      return value;
-    }
-    Object cur = value;
-    Object? next = replacements[cur];
-    if (next == null) return cur;
-    while (next != null) {
-      cur = next;
-      next = replacements[cur];
-    }
-    replacements[value] = cur;
-    return cur;
-  }
+      _copyTopLevelInputEntries(input, memo, copiedContainers);
 
   /// Resolves [value] to its latest promoted/widened container representative.
   @internal
@@ -518,136 +149,41 @@ final class Utils {
     final dynamic value,
     final Map<Object, Object> memo, [
     final Set<Object>? copiedContainers,
-  ]) {
-    if (value is! Map && value is! List) {
-      return value;
-    }
+  ]) =>
+      _copyInputValue(value, memo, copiedContainers);
 
-    final Object obj = value as Object;
-    final Object? existing = memo[obj];
-    if (existing != null) {
-      return existing;
-    }
-
-    final Object rootCopy = _allocateShallowCopy(obj);
-    if (rootCopy is List) _copiedInputList[rootCopy] = true;
-    memo[obj] = rootCopy;
-    copiedContainers?.add(rootCopy);
-
-    final List<(Object, Object)> worklist = <(Object, Object)>[(obj, rootCopy)];
-    int cursor = 0;
-
-    while (cursor < worklist.length) {
-      final (Object src, Object dst) = worklist[cursor++];
-      if (src is Map && dst is Map) {
-        for (final MapEntry<dynamic, dynamic> entry in src.entries) {
-          dst[entry.key] = _enqueueCopy(
-            entry.value,
-            memo,
-            worklist,
-            copiedContainers,
-          );
-        }
-        _copyMapMetadata(src, dst);
-      } else if (src is List && dst is List) {
-        for (int i = 0; i < src.length; i++) {
-          dst.add(_enqueueCopy(src[i], memo, worklist, copiedContainers));
-        }
-        if (isConflict(src)) {
-          markConflict(dst, _getConflictIndex(src));
-        }
-      }
-    }
-
-    return rootCopy;
-  }
-
-  static dynamic _enqueueCopy(
-    final dynamic rawVal,
-    final Map<Object, Object> memo,
-    final List<(Object, Object)> worklist, [
-    final Set<Object>? copiedContainers,
-  ]) {
-    if (rawVal is! Map && rawVal is! List) {
-      return rawVal;
-    }
-    final Object childObj = rawVal as Object;
-    final Object? existing = memo[childObj];
-    if (existing != null) {
-      return existing;
-    }
-    final Object childCopy = _allocateShallowCopy(childObj);
-    if (childCopy is List) _copiedInputList[childCopy] = true;
-    memo[childObj] = childCopy;
-    copiedContainers?.add(childCopy);
-    worklist.add((childObj, childCopy));
-    return childCopy;
-  }
-
-  static Object _allocateShallowCopy(final Object obj) {
-    if (obj is List) {
-      return <dynamic>[];
-    }
-    final Map<dynamic, dynamic> map = obj as Map<dynamic, dynamic>;
-    final _MapKeyMode mode = _mapKeyMode(map);
-    return _createDestinationMap(
-      mode,
-      stringKeyed: map is Map<String, dynamic>,
-    );
-  }
-
-  static int _countDefinedElements(final List<dynamic> list) {
-    if (list is SparseList) return list.definedCount;
-    assert(_countWork(list.length));
-    int count = 0;
-    for (int i = 0; i < list.length; i++) {
-      if (list[i] is! Undefined) {
-        count++;
-      }
-    }
-    return count;
-  }
+  /// A shallow copy of [map] with its key equality and overflow metadata.
+  @internal
+  static Map<dynamic, dynamic> copyMap(final Map<dynamic, dynamic> map) =>
+      _copyMap(map);
 
   @internal
   static Map<String, dynamic> createDefinedIndexMap(final List<dynamic> list) =>
       _createDefinedIndexMap(list);
 
-  static bool _hasUndefinedHoles(final List<dynamic> list) => list is SparseList
-      ? list.definedCount < list.length
-      : list.any((final el) => el is Undefined);
+  @internal
+  static Never throwListLimitExceeded(final int listLimit) =>
+      _throwListLimitExceeded(listLimit);
 
-  static Map<String, dynamic> _createDefinedIndexMap(final List<dynamic> list) {
-    final Map<String, dynamic> map = <String, dynamic>{};
-    assert(_countWork(_definedCount(list)));
-    for (final int i in _definedIndices(list)) {
-      final dynamic value = list[i];
-      if (value is! Undefined) {
-        map[i.toString()] = value;
-      }
+  /// The largest gap a list is padded across before it is kept sparse.
+  static const int _maxPaddedGap = 8;
+
+  /// [map] itself, or a copy when the decoder does not own it: a custom decoder
+  /// can return a map from an earlier result, which must not change. Structured
+  /// input has been copied up front.
+  static Map<dynamic, dynamic> _owned(
+    final Map<dynamic, dynamic> map,
+    final Map<Object, Object>? copyMemo,
+    final Set<Object>? copiedContainers,
+  ) {
+    if (copyMemo != null ||
+        copiedContainers == null ||
+        copiedContainers.contains(map)) {
+      return map;
     }
-    return map;
-  }
-
-  /// The indices of [list] that may hold a value: all of them, or only the
-  /// defined ones of a [SparseList].
-  static Iterable<int> _definedIndices(final List<dynamic> list) =>
-      list is SparseList
-          ? list.definedIndices
-          : Iterable<int>.generate(list.length);
-
-  /// How many indices [_definedIndices] yields.
-  static int _definedCount(final List<dynamic> list) =>
-      list is SparseList ? list.definedCount : list.length;
-
-  /// Elements visited or copied while merging and compacting. It counts only
-  /// when assertions are on, so that a test can check how decoding scales
-  /// without timing it.
-  @visibleForTesting
-  static int debugDecodeWork = 0;
-
-  static bool _countWork(final int elements) {
-    debugDecodeWork += elements;
-    return true;
+    final Map<dynamic, dynamic> copy = copyMap(map);
+    copiedContainers.add(copy);
+    return copy;
   }
 
   static bool _isMergeContainer(final dynamic value) =>
@@ -667,14 +203,6 @@ final class Utils {
     }
     return pair;
   }
-
-  @internal
-  static Never throwListLimitExceeded(final int listLimit) => throw RangeError(
-        listLimit < 0
-            ? 'List parsing is disabled (listLimit < 0).'
-            : 'List limit exceeded. Only $listLimit '
-                'element${listLimit == 1 ? '' : 's'} allowed in a list.',
-      );
 
   static dynamic _enforceListLimit(
     final List<dynamic> result,
@@ -726,22 +254,6 @@ final class Utils {
     );
   }
 
-  static BigInt? _parseLiveGeneratedIndex(
-    final Map<dynamic, dynamic> map,
-    final dynamic key,
-  ) {
-    if (key is! String) return null;
-    final Set<BigInt>? gens = _overflowGeneratedIndices[map];
-    if (gens == null || gens.isEmpty) return null;
-    if (_isPureIdentityMap(map)) {
-      final Set<String>? refs = _overflowGeneratedKeyRefs[map];
-      if (refs == null || !refs.contains(key)) return null;
-    }
-    final int maxDigits = _getOverflowIndex(map).toString().length;
-    final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
-    return (idx != null && gens.contains(idx)) ? idx : null;
-  }
-
   static void _applyPostKeyMetadata(
     final Map<dynamic, dynamic> activeTarget,
     final Map<dynamic, dynamic>? liveSourceMap,
@@ -789,6 +301,34 @@ final class Utils {
       }
     }
   }
+
+  static String? _legacyScalarMergeKey(final dynamic source) {
+    if (source == null || source == '') return null;
+    return switch (source) {
+      String value => value,
+      double value => toJsString(value),
+      num value => value.toString(),
+      BigInt value => value.toString(),
+      bool value => value.toString(),
+      Enum value => value.name,
+      _ => null,
+    };
+  }
+
+  static bool _isProtectedObjectKey(final String key) => const <String>{
+        '__defineGetter__',
+        '__defineSetter__',
+        '__lookupGetter__',
+        '__lookupSetter__',
+        '__proto__',
+        'constructor',
+        'hasOwnProperty',
+        'isPrototypeOf',
+        'propertyIsEnumerable',
+        'toLocaleString',
+        'toString',
+        'valueOf',
+      }.contains(key);
 
   /// Deeply merges `source` into `target` while preserving insertion order
   /// and list semantics used by `qs`.
@@ -2164,751 +1704,6 @@ final class Utils {
   static String? decode(final String? str, {final Encoding? charset = utf8}) =>
       codec.decode(str, charset: charset);
 
-  /// The largest gap a list is padded across before it is kept sparse.
-  static const int _maxPaddedGap = 8;
-
-  /// [map] itself, or a copy when the decoder does not own it: a custom decoder
-  /// can return a map from an earlier result, which must not change. Structured
-  /// input has been copied up front.
-  static Map<dynamic, dynamic> _owned(
-    final Map<dynamic, dynamic> map,
-    final Map<Object, Object>? copyMemo,
-    final Set<Object>? copiedContainers,
-  ) {
-    if (copyMemo != null ||
-        copiedContainers == null ||
-        copiedContainers.contains(map)) {
-      return map;
-    }
-    final Map<dynamic, dynamic> copy = copyMap(map);
-    copiedContainers.add(copy);
-    return copy;
-  }
-
-  /// A shallow copy of [map] with its key equality and overflow metadata.
-  @internal
-  static Map<dynamic, dynamic> copyMap(final Map<dynamic, dynamic> map) {
-    final Map<dynamic, dynamic> copy =
-        _allocateShallowCopy(map) as Map<dynamic, dynamic>;
-    assert(_countWork(map.length));
-    for (final MapEntry<dynamic, dynamic> entry in map.entries) {
-      copy[entry.key] = entry.value;
-    }
-    _copyMapMetadata(map, copy);
-    return copy;
-  }
-
-  /// The plain list a [SparseList] stands for, without its holes.
-  static List<dynamic> _denseList(final SparseList list) {
-    final List<dynamic> dense = list.definedValues();
-    if (isConflict(list)) markConflict(dense, _getConflictIndex(list));
-    return dense;
-  }
-
-  /// Removes [Undefined] markers and materializes [SparseList] holders inside
-  /// [value] before storing it in a `Set` (which [compact] does not traverse).
-  ///
-  /// Any unowned container that requires cleanup is copied so caller-owned or
-  /// unmodifiable containers are never mutated.
-  static dynamic _compactForSet(
-    final dynamic value,
-    final Set<Object>? copiedContainers,
-  ) {
-    final Map<Object, Object> replaced = Map<Object, Object>.identity();
-
-    bool needsListCleanup(final List<dynamic> list) {
-      if (list is SparseList) return true;
-      for (int i = 0; i < list.length; i++) {
-        final dynamic el = list[i];
-        if (el is Undefined || el is SparseList) return true;
-      }
-      return false;
-    }
-
-    bool needsMapCleanup(final Map<dynamic, dynamic> map) {
-      for (final dynamic v in map.values) {
-        if (v is Undefined || v is SparseList) return true;
-      }
-      return false;
-    }
-
-    dynamic prepareNode(final dynamic v) {
-      if (v is SparseList) {
-        return replaced[v] ??= _denseList(v);
-      }
-      if (v is List) {
-        final Object? existing = replaced[v];
-        if (existing != null) return existing;
-        final bool owned =
-            copiedContainers != null && copiedContainers.contains(v);
-        if (!owned && needsListCleanup(v)) {
-          final List<dynamic> copy = <dynamic>[
-            for (int i = 0; i < v.length; i++)
-              if (v[i] is! Undefined) v[i],
-          ];
-          if (isConflict(v)) markConflict(copy, _getConflictIndex(v));
-          copiedContainers?.add(copy);
-          replaced[v] = copy;
-          return copy;
-        }
-        return v;
-      }
-      if (v is Map) {
-        final Object? existing = replaced[v];
-        if (existing != null) return existing;
-        final bool owned =
-            copiedContainers != null && copiedContainers.contains(v);
-        if (!owned && needsMapCleanup(v)) {
-          final Map<dynamic, dynamic> copy = copyMap(v);
-          copiedContainers?.add(copy);
-          replaced[v] = copy;
-          return copy;
-        }
-        return v;
-      }
-      return v;
-    }
-
-    final dynamic root = prepareNode(value);
-    final Set<Object> visited = Set<Object>.identity();
-    final List<Object?> stack = <Object?>[root];
-    while (stack.isNotEmpty) {
-      final Object? node = stack.removeLast();
-      if (node is! Map && node is! List) continue;
-      if (!visited.add(node!)) continue;
-      if (node is Map) {
-        final bool owned =
-            copiedContainers == null || copiedContainers.contains(node);
-        for (final dynamic key in List<dynamic>.of(node.keys)) {
-          final dynamic child = node[key];
-          if (child is Undefined) {
-            if (owned) node.remove(key);
-            continue;
-          }
-          final dynamic prepared = prepareNode(child);
-          if (!identical(child, prepared) && owned) {
-            node[key] = prepared;
-          }
-          stack.add(prepared);
-        }
-      } else if (node is List) {
-        final bool owned =
-            copiedContainers == null || copiedContainers.contains(node);
-        int write = 0;
-        for (int i = 0; i < node.length; i++) {
-          final dynamic element = node[i];
-          if (element is Undefined) {
-            continue;
-          }
-          final dynamic prepared = prepareNode(element);
-          if (owned && (write != i || !identical(prepared, element))) {
-            node[write] = prepared;
-          }
-          write++;
-          stack.add(prepared);
-        }
-        if (owned && write < node.length) {
-          node.removeRange(write, node.length);
-        }
-      }
-    }
-    return root;
-  }
-
-  static void _invalidateCompactedGeneratedKey(
-    final Map<dynamic, dynamic> map,
-    final String key,
-    final Set<BigInt> genIndices,
-    final bool isPureIdentity,
-    final Set<String>? genKeyRefs,
-    final int maxDigits,
-  ) {
-    if (isPureIdentity) {
-      if (genKeyRefs != null && genKeyRefs.remove(key)) {
-        final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
-        if (idx != null) {
-          bool stillHasRef = false;
-          for (final String ref in genKeyRefs) {
-            if (_parseBoundedGeneratedIndex(ref, maxDigits) == idx) {
-              stillHasRef = true;
-              break;
-            }
-          }
-          if (!stillHasRef) {
-            genIndices.remove(idx);
-          }
-        }
-        if (genKeyRefs.isEmpty) {
-          _overflowGeneratedKeyRefs[map] = null;
-        }
-      }
-    } else {
-      final BigInt? idx = _parseBoundedGeneratedIndex(key, maxDigits);
-      if (idx != null) {
-        genIndices.remove(idx);
-      }
-    }
-    if (genIndices.isEmpty) {
-      _overflowGeneratedIndices[map] = null;
-    }
-  }
-
-  /// Removes [Undefined] markers from maps/lists **in place** for owned
-  /// containers, and copies-on-write any borrowed (unowned) container whose
-  /// reachable graph needs compaction.
-  ///
-  /// - Traverses iteratively with an **identity-based** visited set to tolerate
-  ///   cycles without recursion.
-  /// - Preserves insertion order of `Map`/`List`.
-  /// - Leaves borrowed containers that need no compaction untouched by identity.
-  /// - Safe for decode results (decode tracks owned containers in
-  ///   [copiedContainers]); when [copiedContainers] is `null`, all visited
-  ///   containers are treated as owned and mutated in place.
-  ///
-  /// Returns the same `root` instance for chaining.
-  static Map<String, dynamic> compact(
-    final Map<String, dynamic> root, [
-    final Map<Object, Object>? widenedReplacements,
-    final Set<Object>? copiedContainers,
-  ]) {
-    final bool hasReplacements =
-        widenedReplacements != null && widenedReplacements.isNotEmpty;
-    final List<Object> stack = [root];
-
-    // Identity-based visited set: ensures each concrete object is processed once
-    final HashSet visited = HashSet.identity()..add(root);
-    // Lazily allocated when a borrowed (unowned) container is encountered.
-    Map<Object, Object>? cowCopies;
-    Set<Object>? cleanBorrowed;
-    // A list held in two places must stay one list once it is expanded;
-    // input-copied lists update their original backing `List` in place.
-    final Map<SparseList, List<dynamic>> expanded =
-        Map<SparseList, List<dynamic>>.identity();
-    List<dynamic> dense(final SparseList list) => expanded[list] ??= () {
-          final List<dynamic>? origin = list.origin;
-          if (origin != null) {
-            final List<dynamic> values = list.definedValues();
-            origin
-              ..clear()
-              ..addAll(values);
-            if (isConflict(list)) markConflict(origin, _getConflictIndex(list));
-            return origin;
-          }
-          final List<dynamic> created = _denseList(list);
-          copiedContainers?.add(created);
-          return created;
-        }();
-
-    // Iteratively compacts a borrowed (unowned) Map/List subgraph using
-    // copy-on-write: clean borrowed nodes keep their exact identity, while any
-    // borrowed node on a path (including cycles and read-only parents) to an
-    // Undefined hole, SparseList, or replacement is copied into a fresh owned
-    // container with aliases, cycles, key-equality mode, and metadata intact.
-    Object compactBorrowed(final Object entry) {
-      final Set<Object> ownedSet = copiedContainers!;
-      final Map<Object, Object> copies =
-          cowCopies ??= Map<Object, Object>.identity();
-      final Set<Object> clean = cleanBorrowed ??= Set<Object>.identity();
-
-      final Object? existingCopy = copies[entry];
-      if (existingCopy != null) return existingCopy;
-      if (clean.contains(entry)) return entry;
-
-      final List<Object> discovered = <Object>[];
-      final Set<Object> seenLocal = Set<Object>.identity()..add(entry);
-      final Map<Object, List<Object>> borrowedParents =
-          Map<Object, List<Object>>.identity();
-      final Set<Object> dirty = Set<Object>.identity();
-      final List<Object> dirtyQueue = <Object>[];
-      final List<Object> ownedDescendants = <Object>[];
-      final List<Object> bfs = <Object>[entry];
-
-      void markDirty(final Object node) {
-        if (dirty.add(node)) {
-          dirtyQueue.add(node);
-        }
-      }
-
-      void inspectChild(final Object parent, final dynamic rawChild) {
-        dynamic v = rawChild;
-        if (hasReplacements) {
-          v = _resolveReplacement(v, widenedReplacements);
-        }
-        if (v is SparseList) {
-          v = dense(v);
-        }
-        if (v is Undefined || !identical(v, rawChild)) {
-          markDirty(parent);
-        }
-        if (v is Undefined) return;
-        if (v is Map || v is List) {
-          final Object childObj = v as Object;
-          if (ownedSet.contains(childObj)) {
-            ownedDescendants.add(childObj);
-          } else if (copies.containsKey(childObj)) {
-            markDirty(parent);
-          } else if (!clean.contains(childObj)) {
-            (borrowedParents[childObj] ??= <Object>[]).add(parent);
-            if (seenLocal.add(childObj)) {
-              bfs.add(childObj);
-            }
-          }
-        } else if (v is Set && ownedSet.contains(v)) {
-          ownedDescendants.add(v);
-        }
-      }
-
-      while (bfs.isNotEmpty) {
-        final Object cur = bfs.removeLast();
-        discovered.add(cur);
-        if (cur is Map) {
-          assert(_countWork(cur.length));
-          for (final dynamic value in cur.values) {
-            inspectChild(cur, value);
-          }
-        } else if (cur is List) {
-          assert(_countWork(cur.length));
-          for (int i = 0; i < cur.length; i++) {
-            inspectChild(cur, cur[i]);
-          }
-        }
-      }
-
-      while (dirtyQueue.isNotEmpty) {
-        final Object d = dirtyQueue.removeLast();
-        final List<Object>? parents = borrowedParents[d];
-        if (parents == null) continue;
-        for (final Object parent in parents) {
-          if (dirty.add(parent)) {
-            dirtyQueue.add(parent);
-          }
-        }
-      }
-
-      for (final Object u in dirty) {
-        final Object copy = _allocateShallowCopy(u);
-        copies[u] = copy;
-        ownedSet.add(copy);
-        visited.add(copy);
-      }
-
-      for (final Object u in dirty) {
-        final Object dst = copies[u]!;
-        if (u is Map && dst is Map) {
-          assert(_countWork(u.length));
-          _copyMapMetadata(u, dst);
-          final Set<BigInt>? genIndices = _overflowGeneratedIndices[dst];
-          final bool trackGenerated =
-              genIndices != null && genIndices.isNotEmpty;
-          final bool isPureIdentity = trackGenerated && _isPureIdentityMap(dst);
-          final Set<String>? genKeyRefs =
-              isPureIdentity ? _overflowGeneratedKeyRefs[dst] : null;
-          final int maxDigits =
-              trackGenerated ? _getOverflowIndex(dst).toString().length : 0;
-
-          for (final MapEntry<dynamic, dynamic> e in u.entries) {
-            dynamic value = e.value;
-            if (hasReplacements) {
-              value = _resolveReplacement(value, widenedReplacements);
-            }
-            if (value is SparseList) {
-              value = dense(value);
-            }
-            if (value is Undefined) {
-              if (trackGenerated && e.key is String) {
-                _invalidateCompactedGeneratedKey(
-                  dst,
-                  e.key as String,
-                  genIndices,
-                  isPureIdentity,
-                  genKeyRefs,
-                  maxDigits,
-                );
-              }
-              continue;
-            }
-            if (value is Object) {
-              final Object? cow = copies[value];
-              if (cow != null) value = cow;
-            }
-            dst[e.key] = value;
-          }
-        } else if (u is List && dst is List) {
-          assert(_countWork(u.length));
-          for (int i = 0; i < u.length; i++) {
-            dynamic value = u[i];
-            if (hasReplacements) {
-              value = _resolveReplacement(value, widenedReplacements);
-            }
-            if (value is SparseList) {
-              value = dense(value);
-            }
-            if (value is Undefined) continue;
-            if (value is Object) {
-              final Object? cow = copies[value];
-              if (cow != null) value = cow;
-            }
-            dst.add(value);
-          }
-          if (isConflict(u)) {
-            markConflict(dst, _getConflictIndex(u));
-          }
-        }
-      }
-
-      for (final Object u in discovered) {
-        if (!dirty.contains(u)) {
-          clean.add(u);
-        }
-      }
-      for (final Object ownedChild in ownedDescendants) {
-        if (visited.add(ownedChild)) {
-          stack.add(ownedChild);
-        }
-      }
-
-      return copies[entry] ?? entry;
-    }
-
-    if (hasReplacements) {
-      for (final Object replacement in widenedReplacements.values) {
-        if (replacement is SparseList) {
-          final List<dynamic> materialized = dense(replacement);
-          if (visited.add(materialized)) {
-            stack.add(materialized);
-          }
-        }
-      }
-    }
-
-    while (stack.isNotEmpty) {
-      final Object node = stack.removeLast();
-
-      if (node is Map) {
-        assert(_countWork(node.length));
-        final Set<BigInt>? genIndices = _overflowGeneratedIndices[node];
-        final bool trackGenerated = genIndices != null && genIndices.isNotEmpty;
-        final bool isPureIdentity = trackGenerated && _isPureIdentityMap(node);
-        final Set<String>? genKeyRefs =
-            isPureIdentity ? _overflowGeneratedKeyRefs[node] : null;
-        final int maxDigits =
-            trackGenerated ? _getOverflowIndex(node).toString().length : 0;
-
-        for (final dynamic key in List<dynamic>.of(node.keys)) {
-          dynamic value = node[key];
-          if (hasReplacements) {
-            final dynamic resolved =
-                _resolveReplacement(value, widenedReplacements);
-            if (!identical(resolved, value)) {
-              node[key] = resolved;
-              value = resolved;
-            }
-          }
-          if (value is SparseList) {
-            value = dense(value);
-            node[key] = value;
-          }
-          if (copiedContainers != null &&
-              (value is Map || value is List) &&
-              !copiedContainers.contains(value)) {
-            final Object compacted = compactBorrowed(value as Object);
-            if (!identical(compacted, value)) {
-              node[key] = compacted;
-            }
-            continue;
-          }
-          switch (value) {
-            case Undefined():
-              node.remove(key);
-              if (trackGenerated && key is String) {
-                _invalidateCompactedGeneratedKey(
-                  node,
-                  key,
-                  genIndices,
-                  isPureIdentity,
-                  genKeyRefs,
-                  maxDigits,
-                );
-              }
-            case Map() || List() when visited.add(value):
-              stack.add(value);
-            case Set()
-                when copiedContainers != null &&
-                    copiedContainers.contains(value) &&
-                    visited.add(value):
-              stack.add(value);
-            default:
-              break;
-          }
-        }
-      } else if (node is List) {
-        // Close the gaps in one pass: `removeAt` per hole would be quadratic.
-        assert(_countWork(node.length));
-        int write = 0;
-        for (int i = 0; i < node.length; i++) {
-          final dynamic element = node[i];
-          dynamic v = element;
-          if (hasReplacements) {
-            v = _resolveReplacement(v, widenedReplacements);
-          }
-          if (v is SparseList) {
-            v = dense(v);
-          }
-          if (v is Undefined) {
-            continue;
-          }
-          if (copiedContainers != null &&
-              (v is Map || v is List) &&
-              !copiedContainers.contains(v)) {
-            v = compactBorrowed(v as Object);
-          } else {
-            switch (v) {
-              case Map() || List() when visited.add(v):
-                stack.add(v);
-              case Set()
-                  when copiedContainers != null &&
-                      copiedContainers.contains(v) &&
-                      visited.add(v):
-                stack.add(v);
-              default:
-                break;
-            }
-          }
-          if (write != i || !identical(v, element)) node[write] = v;
-          write++;
-        }
-        if (write < node.length) node.removeRange(write, node.length);
-      } else if (node is Set) {
-        // Only merged sets owned by this decode reach here; caller-owned sets
-        // and borrowed member graphs are never mutated in place.
-        bool changed = false;
-        final List<dynamic> rebuilt = <dynamic>[];
-        for (final dynamic element in node) {
-          dynamic v = element;
-          if (hasReplacements) {
-            v = _resolveReplacement(v, widenedReplacements);
-          }
-          if (v is SparseList) {
-            v = dense(v);
-          }
-          if (v is Undefined) {
-            changed = true;
-            continue;
-          }
-          if (copiedContainers != null &&
-              (v is Map || v is List) &&
-              !copiedContainers.contains(v)) {
-            v = compactBorrowed(v as Object);
-          }
-          if (!identical(v, element)) {
-            changed = true;
-          }
-          rebuilt.add(v);
-          switch (v) {
-            case Map() || List()
-                when (copiedContainers == null ||
-                        copiedContainers.contains(v)) &&
-                    visited.add(v):
-              stack.add(v);
-            case Set()
-                when copiedContainers != null &&
-                    copiedContainers.contains(v) &&
-                    visited.add(v):
-              stack.add(v);
-            default:
-              break;
-          }
-        }
-        if (changed) {
-          node
-            ..clear()
-            ..addAll(rebuilt);
-        }
-      }
-    }
-
-    return root;
-  }
-
-  /// Appends the elements of the overflow map [source] to the overflow map
-  /// [target], [offset] indices further along, and returns [target].
-  ///
-  /// An element keeps its place relative to the others (a gap stays a gap).
-  /// A key that is not an index takes the next free index instead.
-  static Map<dynamic, dynamic> _appendOverflow(
-    final Map<dynamic, dynamic> target,
-    final BigInt offset,
-    final Map<dynamic, dynamic> source, {
-    final int? listLimit,
-    final bool throwOnLimitExceeded = false,
-  }) {
-    BigInt currentMax = _getOverflowIndex(target);
-    final BigInt? limitBig = listLimit != null ? BigInt.from(listLimit) : null;
-    final Set<String>? exactKeys =
-        (_isPureIdentityMap(target) || target is SplayTreeMap)
-            ? _collectExactStringKeys(target)
-            : null;
-    for (final MapEntry<dynamic, dynamic> entry in source.entries.toList()) {
-      final dynamic key = entry.key;
-      final BigInt? idx = key is String
-          ? (parseCanonicalIndex(key) ?? _parseLiveGeneratedIndex(source, key))
-          : null;
-      // `_nextFreeIndex` returns the first free index after its second
-      // argument, so ask for the one just below the wanted position.
-      final (BigInt nextIdx, String nextKey) = _nextFreeIndex(
-        target,
-        idx == null ? currentMax : offset + idx - BigInt.one,
-        cachedExactStringKeys: exactKeys,
-      );
-      if (throwOnLimitExceeded &&
-          listLimit != null &&
-          (listLimit < 0 || nextIdx >= limitBig!)) {
-        throwListLimitExceeded(listLimit);
-      }
-      target[nextKey] = entry.value;
-      exactKeys?.add(nextKey);
-      if (nextIdx > currentMax) currentMax = nextIdx;
-      _recordOverflowGenerated(target, nextIdx, nextKey);
-    }
-    _setOverflowIndex(target, currentMax);
-    return target;
-  }
-
-  /// Concatenates two values, spreading iterables.
-  ///
-  /// When [listLimit] is provided and exceeded, returns a map with string keys.
-  /// When [throwOnLimitExceeded] is true, throws instead of returning an
-  /// overflow map.
-  ///
-  /// **Note:** If [a] is already an overflow object, this method mutates [a]
-  /// in place by appending entries from [b], unless strict limit enforcement
-  /// throws first.
-  ///
-  /// Examples:
-  /// ```dart
-  /// combine([1,2], 3); // [1,2,3]
-  /// combine('a', ['b','c']); // ['a','b','c']
-  /// ```
-  static dynamic combine(
-    final dynamic a,
-    final dynamic b, {
-    final int? listLimit,
-    final bool throwOnLimitExceeded = false,
-  }) {
-    if (isOverflow(a)) {
-      if (throwOnLimitExceeded && listLimit != null) {
-        throwListLimitExceeded(listLimit);
-      }
-      final Map<dynamic, dynamic> overflowMap = a as Map<dynamic, dynamic>;
-      if (isOverflow(b)) {
-        return _appendOverflow(
-          overflowMap,
-          _getOverflowIndex(overflowMap) + BigInt.one,
-          b as Map<dynamic, dynamic>,
-        );
-      }
-      BigInt currentMax = _getOverflowIndex(overflowMap);
-      final Set<String>? exactKeys =
-          (_isPureIdentityMap(overflowMap) || overflowMap is SplayTreeMap)
-              ? _collectExactStringKeys(overflowMap)
-              : null;
-      if (b is Iterable) {
-        for (final dynamic item in b) {
-          final (BigInt nextIdx, String nextKey) = _nextFreeIndex(
-            overflowMap,
-            currentMax,
-            cachedExactStringKeys: exactKeys,
-          );
-          overflowMap[nextKey] = item;
-          exactKeys?.add(nextKey);
-          currentMax = nextIdx;
-          _recordOverflowGenerated(overflowMap, nextIdx, nextKey);
-        }
-      } else {
-        final (BigInt nextIdx, String nextKey) = _nextFreeIndex(
-          overflowMap,
-          currentMax,
-          cachedExactStringKeys: exactKeys,
-        );
-        overflowMap[nextKey] = b;
-        currentMax = nextIdx;
-        _recordOverflowGenerated(overflowMap, nextIdx, nextKey);
-      }
-      _setOverflowIndex(overflowMap, currentMax);
-      return overflowMap;
-    }
-
-    if (isOverflow(b)) {
-      // `b` is an array past `listLimit`: spread it after `a`, one index per
-      // element, the way an array is spread by concatenation.
-      final List<dynamic> head = a is Iterable ? a.toList() : <dynamic>[a];
-      if (throwOnLimitExceeded &&
-          listLimit != null &&
-          (listLimit < 0 || head.length > listLimit)) {
-        throwListLimitExceeded(listLimit);
-      }
-      final Map<dynamic, dynamic> target = _createDefinedIndexMap(head);
-      markOverflow(target, head.length - 1);
-      return _appendOverflow(
-        target,
-        BigInt.from(head.length),
-        b as Map<dynamic, dynamic>,
-        listLimit: listLimit,
-        throwOnLimitExceeded: throwOnLimitExceeded,
-      );
-    }
-
-    final List<dynamic> result = <dynamic>[
-      if (a is Iterable) ...a else a,
-      if (b is Iterable) ...b else b,
-    ];
-    assert(_countWork(result.length));
-
-    if (listLimit != null && result.length > listLimit) {
-      if (throwOnLimitExceeded) {
-        throwListLimitExceeded(listLimit);
-      }
-      final Map<String, dynamic> overflow = _createDefinedIndexMap(result);
-      return markOverflow(overflow, result.length - 1);
-    }
-
-    return result;
-  }
-
-  /// Applies `fn` to a scalar or maps it over an iterable, returning the result.
-  ///
-  /// Handy when a caller may pass a single value or a collection.
-  static dynamic apply<T>(dynamic val, final T Function(T) fn) =>
-      val is Iterable ? val.map((item) => fn(item)).toList() : fn(val);
-
-  static String? _legacyScalarMergeKey(final dynamic source) {
-    if (source == null || source == '') return null;
-    return switch (source) {
-      String value => value,
-      double value => toJsString(value),
-      num value => value.toString(),
-      BigInt value => value.toString(),
-      bool value => value.toString(),
-      Enum value => value.name,
-      _ => null,
-    };
-  }
-
-  static bool _isProtectedObjectKey(final String key) => const <String>{
-        '__defineGetter__',
-        '__defineSetter__',
-        '__lookupGetter__',
-        '__lookupSetter__',
-        '__proto__',
-        'constructor',
-        'hasOwnProperty',
-        'isPrototypeOf',
-        'propertyIsEnumerable',
-        'toLocaleString',
-        'toString',
-        'valueOf',
-      }.contains(key);
-
   /// Returns `true` if `val` is a scalar we should encode as-is.
   ///
   /// Scalars include: `num`, `BigInt`, `bool`, `Enum`, `DateTime`, `Duration`,
@@ -2944,18 +1739,62 @@ final class Utils {
   static String interpretNumericEntities(final String s) =>
       codec.interpretNumericEntities(s);
 
+  /// Removes [Undefined] markers from maps/lists **in place** for owned
+  /// containers, and copies-on-write any borrowed (unowned) container whose
+  /// reachable graph needs compaction.
+  ///
+  /// - Traverses iteratively with an **identity-based** visited set to tolerate
+  ///   cycles without recursion.
+  /// - Preserves insertion order of `Map`/`List`.
+  /// - Leaves borrowed containers that need no compaction untouched by identity.
+  /// - Safe for decode results (decode tracks owned containers in
+  ///   [copiedContainers]); when [copiedContainers] is `null`, all visited
+  ///   containers are treated as owned and mutated in place.
+  ///
+  /// Returns the same `root` instance for chaining.
+  static Map<String, dynamic> compact(
+    final Map<String, dynamic> root, [
+    final Map<Object, Object>? widenedReplacements,
+    final Set<Object>? copiedContainers,
+  ]) =>
+      _compact(root, widenedReplacements, copiedContainers);
+
+  /// Concatenates two values, spreading iterables.
+  ///
+  /// When [listLimit] is provided and exceeded, returns a map with string keys.
+  /// When [throwOnLimitExceeded] is true, throws instead of returning an
+  /// overflow map.
+  ///
+  /// **Note:** If [a] is already an overflow object, this method mutates [a]
+  /// in place by appending entries from [b], unless strict limit enforcement
+  /// throws first.
+  ///
+  /// Examples:
+  /// ```dart
+  /// combine([1,2], 3); // [1,2,3]
+  /// combine('a', ['b','c']); // ['a','b','c']
+  /// ```
+  static dynamic combine(
+    final dynamic a,
+    final dynamic b, {
+    final int? listLimit,
+    final bool throwOnLimitExceeded = false,
+  }) =>
+      _combine(a, b,
+          listLimit: listLimit, throwOnLimitExceeded: throwOnLimitExceeded);
+
+  /// Applies `fn` to a scalar or maps it over an iterable, returning the result.
+  ///
+  /// Handy when a caller may pass a single value or a collection.
+  static dynamic apply<T>(dynamic val, final T Function(T) fn) =>
+      _apply<T>(val, fn);
+
   /// Create an index-keyed map from an iterable.
-  static Map<String, dynamic> createIndexMap(final Iterable it) => it is List
-      ? <String, dynamic>{
-          for (int i = 0; i < it.length; i++) i.toString(): it[i],
-        }
-      : <String, dynamic>{
-          for (final (int i, dynamic value) in it.indexed) i.toString(): value,
-        };
+  static Map<String, dynamic> createIndexMap(final Iterable it) =>
+      _createIndexMap(it);
 }
 
-enum _MapKeyMode {
-  standard,
-  hybrid,
-  pureIdentity,
+bool _countWork(final int elements) {
+  Utils.debugDecodeWork += elements;
+  return true;
 }

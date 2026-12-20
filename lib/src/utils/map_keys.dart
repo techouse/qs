@@ -1,0 +1,258 @@
+// Map key-equality mode classification, destination map allocation, and metadata propagation.
+//
+// Responsibilities:
+// - Classifies maps as standard, hybrid, or pure-identity (`_MapKeyMode`,
+//   Decision F03b) using verified runtime `Type` tables.
+// - Allocates destination maps preserving key equality, tracks exact/unique
+//   string keys, computes next free overflow indices, and propagates overflow
+//   and conflict metadata between maps.
+//
+// Dependencies: `metadata.dart` (`Expando` tables & overflow/conflict helpers),
+// `Utils.maxSafeArrayIndex`, and `_countWork`.
+
+part of '../utils.dart';
+
+enum _MapKeyMode {
+  standard,
+  hybrid,
+  pureIdentity,
+}
+
+final Type _plainStringMapType = <String, dynamic>{}.runtimeType;
+
+final Type _plainDynamicMapType = <dynamic, dynamic>{}.runtimeType;
+
+/// Verified `String`-keyed identity map runtime types (VM & `dart2js`).
+final Set<Type> _stringIdentityMapTypes = _identityMapTypes<String>();
+
+/// Verified broad-key identity map runtime types (VM & `dart2js`).
+final Set<Type> _broadIdentityMapTypes = <Type>{
+  ..._identityMapTypes<dynamic>(),
+  ..._identityMapTypes<Object>(),
+  ..._identityMapTypes<Object?>(),
+};
+
+Set<Type> _identityMapTypes<K>() => <Type>{
+      Map<K, dynamic>.identity().runtimeType,
+      Map<K, Object?>.identity().runtimeType,
+      Map<K, Object>.identity().runtimeType,
+      Map<K, String>.identity().runtimeType,
+      Map<K, int>.identity().runtimeType,
+      Map<K, bool>.identity().runtimeType,
+      Map<K, bool?>.identity().runtimeType,
+      HashMap<K, dynamic>.identity().runtimeType,
+      HashMap<K, Object?>.identity().runtimeType,
+      HashMap<K, Object>.identity().runtimeType,
+      HashMap<K, String>.identity().runtimeType,
+      HashMap<K, int>.identity().runtimeType,
+      HashMap<K, bool>.identity().runtimeType,
+      HashMap<K, bool?>.identity().runtimeType,
+    };
+
+bool _isPureIdentityMap(final Map<dynamic, dynamic> map) =>
+    _pureIdentityMaps[map] == true;
+
+bool _isHybridIdentityMap(final Map<dynamic, dynamic> map) =>
+    _hybridIdentityMaps[map] == true;
+
+bool _hasEqualDistinctStringKeys(final Map<dynamic, dynamic> source) {
+  if (source.length < 2) return false;
+  final Set<String> seen = HashSet<String>();
+  for (final dynamic key in source.keys) {
+    if (key is String && !seen.add(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _hasEqualDistinctKeys(final Map<dynamic, dynamic> source) {
+  if (source.length < 2) return false;
+  final Set<dynamic> seen = HashSet<dynamic>();
+  for (final dynamic key in source.keys) {
+    if (!seen.add(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Zero-heuristic verified-type key-mode classification (Decision F03b).
+_MapKeyMode _mapKeyMode(final Map<dynamic, dynamic> source) {
+  final Type type = source.runtimeType;
+  if (type == _plainStringMapType || type == _plainDynamicMapType) {
+    return _MapKeyMode.standard;
+  }
+  if (_pureIdentityMaps[source] == true) return _MapKeyMode.pureIdentity;
+  if (_hybridIdentityMaps[source] == true) return _MapKeyMode.hybrid;
+
+  if (_stringIdentityMapTypes.contains(type)) {
+    return _MapKeyMode.pureIdentity;
+  }
+  if (_broadIdentityMapTypes.contains(type)) {
+    for (final dynamic key in source.keys) {
+      if (key is String) {
+        return _MapKeyMode.pureIdentity;
+      }
+    }
+    return _MapKeyMode.hybrid;
+  }
+  if (_hasEqualDistinctStringKeys(source)) {
+    return _MapKeyMode.pureIdentity;
+  }
+  if (_hasEqualDistinctKeys(source)) {
+    return _MapKeyMode.hybrid;
+  }
+  return _MapKeyMode.standard;
+}
+
+_MapKeyMode _combineKeyModes(
+  final _MapKeyMode a,
+  final _MapKeyMode b,
+) =>
+    a.index >= b.index ? a : b;
+
+Map<dynamic, dynamic> _createDestinationMap(
+  final _MapKeyMode mode, {
+  required final bool stringKeyed,
+}) {
+  switch (mode) {
+    case _MapKeyMode.pureIdentity:
+      final Map<dynamic, dynamic> dest = stringKeyed
+          ? LinkedHashMap<String, dynamic>.identity()
+          : LinkedHashMap<dynamic, dynamic>.identity();
+      _pureIdentityMaps[dest] = true;
+      return dest;
+    case _MapKeyMode.hybrid:
+      final Map<dynamic, dynamic> dest = LinkedHashMap<dynamic, dynamic>(
+        equals: (final dynamic a, final dynamic b) =>
+            (a is String && b is String) ? a == b : identical(a, b),
+        hashCode: (final dynamic k) =>
+            k is String ? k.hashCode : identityHashCode(k),
+      );
+      _hybridIdentityMaps[dest] = true;
+      return dest;
+    case _MapKeyMode.standard:
+      return stringKeyed ? <String, dynamic>{} : <dynamic, dynamic>{};
+  }
+}
+
+Set<String> _collectExactStringKeys(
+  final Map<dynamic, dynamic> target,
+) {
+  assert(_countWork(target.length));
+  final Set<String> keys = HashSet<String>();
+  for (final dynamic key in target.keys) {
+    if (key is String) {
+      keys.add(key);
+    }
+  }
+  return keys;
+}
+
+Map<String, String?> _buildPreExistingUniqueStringKeys(
+  final Map<dynamic, dynamic> map,
+) {
+  final Map<String, String?> unique = <String, String?>{};
+  for (final dynamic key in map.keys) {
+    if (key is String) {
+      if (unique.containsKey(key)) {
+        unique[key] = null;
+      } else {
+        unique[key] = key;
+      }
+    }
+  }
+  return unique;
+}
+
+(BigInt, String) _nextFreeIndex(
+  final Map<dynamic, dynamic> target,
+  final BigInt currentMax, {
+  final Set<String>? cachedExactStringKeys,
+  final Map<String, String?>? liveNumericKeys,
+}) {
+  BigInt candidate = currentMax + BigInt.one;
+  if (liveNumericKeys != null) {
+    String candidateStr = candidate.toString();
+    while (liveNumericKeys.containsKey(candidateStr)) {
+      candidate += BigInt.one;
+      candidateStr = candidate.toString();
+    }
+    return (candidate, candidateStr);
+  }
+  if (_isPureIdentityMap(target) || target is SplayTreeMap) {
+    final Set<String> exactKeys =
+        cachedExactStringKeys ?? _collectExactStringKeys(target);
+    String candidateStr = candidate.toString();
+    while (exactKeys.contains(candidateStr)) {
+      candidate += BigInt.one;
+      candidateStr = candidate.toString();
+    }
+    return (candidate, candidateStr);
+  }
+
+  String candidateStr = candidate.toString();
+  while (target.containsKey(candidateStr)) {
+    candidate += BigInt.one;
+    candidateStr = candidate.toString();
+  }
+  return (candidate, candidateStr);
+}
+
+void _recordOverflowGenerated(
+  final Map<dynamic, dynamic> map,
+  final BigInt index,
+  final String keyStr,
+) {
+  if (index <= Utils.maxSafeArrayIndex) return;
+  final Set<BigInt> indices = _overflowGeneratedIndices[map] ??= <BigInt>{};
+  indices.add(index);
+  if (_isPureIdentityMap(map)) {
+    final Set<String> refs =
+        _overflowGeneratedKeyRefs[map] ??= Set<String>.identity();
+    refs.add(keyStr);
+  }
+}
+
+void _copyMapMetadata(
+  final Map<dynamic, dynamic> src,
+  final Map<dynamic, dynamic> dst,
+) {
+  if (_isOverflow(src)) {
+    final BigInt maxIndex = _getOverflowIndex(src);
+    final Set<BigInt>? srcGen = _overflowGeneratedIndices[src];
+    Set<BigInt>? dstGen;
+    Set<String>? dstRefs;
+    if (srcGen != null && srcGen.isNotEmpty) {
+      final int maxDigits = maxIndex.toString().length;
+      final bool srcWasPure = _isPureIdentityMap(src);
+      final bool dstIsPure = _isPureIdentityMap(dst);
+      final Set<String>? srcRefs =
+          srcWasPure ? _overflowGeneratedKeyRefs[src] : null;
+      for (final dynamic k in src.keys) {
+        if (k is! String) continue;
+        if (srcWasPure && (srcRefs == null || !srcRefs.contains(k))) {
+          continue;
+        }
+        final BigInt? idx = _parseBoundedGeneratedIndex(k, maxDigits);
+        if (idx != null && srcGen.contains(idx)) {
+          (dstGen ??= <BigInt>{}).add(idx);
+          if (dstIsPure) {
+            (dstRefs ??= Set<String>.identity()).add(k);
+          }
+        }
+      }
+    }
+    _markOverflowBigInt(
+      dst,
+      maxIndex,
+      generatedIndices: dstGen,
+      generatedKeyRefs: dstRefs,
+    );
+    if (_isNamedOverflow(src)) _markNamedOverflow(dst);
+  }
+  if (_isConflict(src)) {
+    _markConflict(dst, _getConflictIndex(src));
+  }
+}
