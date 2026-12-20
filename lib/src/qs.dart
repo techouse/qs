@@ -107,7 +107,8 @@ final class QS {
     void processEntry(final String key, final dynamic value) {
       if (decodeFromString &&
           !structuredKeyScan.structuredKeys.contains(key) &&
-          !structuredKeyScan.structuredRoots.contains(key)) {
+          !structuredKeyScan.structuredRoots.contains(key) &&
+          !obj.containsKey(key)) {
         obj[key] = value;
         return;
       }
