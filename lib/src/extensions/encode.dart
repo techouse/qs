@@ -132,28 +132,21 @@ extension _$Encode on QS {
     final bool ownsState = prepState == null;
     final _CommaDatePrepState state = prepState ?? _CommaDatePrepState();
     final bool hasDepthLimit = config.depth != double.infinity;
-    final Set<Object>? seen = state.cacheDisabled
-        ? null
-        : (state.seen ??= HashSet<Object>.identity());
 
     try {
-      if (!state.cacheDisabled) {
-        if (state.cachingActive) {
-          final int? cachedRoot = state.cleanMeta?[value];
-          if (cachedRoot != null) {
-            final int cachedDepth = cachedRoot >> 1;
-            if (cachedDepth > 0 &&
-                hasDepthLimit &&
-                level + cachedDepth > config.depth) {
-              throw RangeError(
-                'Input depth exceeded depth option of ${config.depth}',
-              );
-            }
-            state.lastTopLevelInert = (cachedRoot & 1) != 0;
-            return value;
+      if (state.cachingActive && !state.cacheDisabled) {
+        final int? cachedRoot = state.cleanMeta?[value];
+        if (cachedRoot != null) {
+          final int cachedDepth = cachedRoot >> 1;
+          if (cachedDepth > 0 &&
+              hasDepthLimit &&
+              level + cachedDepth > config.depth) {
+            throw RangeError(
+              'Input depth exceeded depth option of ${config.depth}',
+            );
           }
-        } else if (!seen!.add(value)) {
-          state.cachingActive = true;
+          state.lastTopLevelInert = (cachedRoot & 1) != 0;
+          return value;
         }
       }
 
@@ -209,9 +202,9 @@ extension _$Encode on QS {
             frame.work++;
             frame.cacheable = false;
             frame.accept('');
-          } else if (state.cacheDisabled) {
+          } else if (!state.cachingActive || state.cacheDisabled) {
             enter(element, false);
-          } else if (state.cachingActive) {
+          } else {
             final int? cachedChild = state.cleanMeta?[element];
             if (cachedChild != null) {
               final int cachedDepth = cachedChild >> 1;
@@ -239,16 +232,6 @@ extension _$Encode on QS {
               }
               enter(element, childTrusted);
             }
-          } else if (!seen!.add(element)) {
-            state.cachingActive = true;
-            final bool childTrusted = _isTrustedCleanList(element);
-            if (!childTrusted) {
-              state.invalidate();
-              frame.cacheable = false;
-            }
-            enter(element, childTrusted);
-          } else {
-            enter(element, false);
           }
           continue;
         }
@@ -258,17 +241,24 @@ extension _$Encode on QS {
         final bool changed = frame.copy != null;
         final dynamic done = frame.copy ?? frame.source;
         if (!changed &&
-            frame.cacheable &&
             !state.cacheDisabled &&
             frame.work >= _minCacheSubtreeWork) {
-          final Map<Object, int> meta =
-              state.cleanMeta ??= HashMap<Object, int>.identity();
-          meta[frame.source] =
-              (frame.maxSubtreeDepth << 1) | (frame.inertForJoin ? 1 : 0);
+          if (state.cachingActive) {
+            if (frame.cacheable) {
+              final Map<Object, int> meta =
+                  state.cleanMeta ??= HashMap<Object, int>.identity();
+              meta[frame.source] =
+                  (frame.maxSubtreeDepth << 1) | (frame.inertForJoin ? 1 : 0);
+            }
+          } else {
+            final Set<Object> seen = state.seen ??= HashSet<Object>.identity();
+            if (!seen.add(frame.source)) {
+              state.cachingActive = true;
+            }
+          }
         }
         if (stack.isEmpty) {
-          state.lastTopLevelInert =
-              !changed && frame.cacheable && frame.inertForJoin;
+          state.lastTopLevelInert = !changed && frame.inertForJoin;
           return done;
         }
         final _Joining parent = stack.last;
@@ -295,7 +285,11 @@ extension _$Encode on QS {
   /// The text of a prepared comma-list element: a nested list is its elements
   /// joined by `,` the way JavaScript joins a nested array, a `Map` is its Dart
   /// text, and `null` inside a list is empty.
-  static String _joinedText(final dynamic value, final EncodeConfig config) {
+  static String _joinedText(
+    final dynamic value,
+    final EncodeConfig config, {
+    final bool trackCycles = true,
+  }) {
     String scalar(final dynamic v) => v is ByteBuffer
         ? _byteBufferToString(v, config.charset)
         : Utils.toJsString(v);
@@ -303,15 +297,18 @@ extension _$Encode on QS {
     if (value is! Iterable) return scalar(value);
 
     final StringBuffer out = StringBuffer();
-    final Set<Object> active = HashSet<Object>.identity()..add(value);
-    final List<Object> sources = <Object>[value];
+    final Set<Object>? active =
+        trackCycles ? (HashSet<Object>.identity()..add(value)) : null;
+    final List<Object>? sources = trackCycles ? <Object>[value] : null;
     final List<Iterator<dynamic>> stack = <Iterator<dynamic>>[value.iterator];
     bool first = true;
     while (stack.isNotEmpty) {
       final Iterator<dynamic> items = stack.last;
       if (!items.moveNext()) {
         stack.removeLast();
-        active.remove(sources.removeLast());
+        if (active != null) {
+          active.remove(sources!.removeLast());
+        }
         // An empty list still occupied its place in the parent.
         first = false;
         continue;
@@ -320,9 +317,8 @@ extension _$Encode on QS {
       first = false;
       final dynamic item = items.current;
       if (item is Iterable) {
-        if (!active.contains(item)) {
-          active.add(item);
-          sources.add(item);
+        if (active == null || active.add(item)) {
+          sources?.add(item);
           stack.add(item.iterator);
           first = true;
         }
@@ -553,13 +549,14 @@ extension _$Encode on QS {
               // when the outer list itself is trusted and has multiple items
               // without a custom encoder (which can run arbitrary mutations
               // between elements); invalidate deterministically in `finally`.
-              final _CommaDatePrepState? prepState = filteredItems.length > 1 &&
-                      !config.customEncoder &&
-                      _isTrustedCleanList(filteredItems)
-                  ? _CommaDatePrepState()
-                  : null;
+              final _CommaDatePrepState? prepState =
+                  !config.customEncoder && _isTrustedCleanList(filteredItems)
+                      ? _CommaDatePrepState()
+                      : null;
               final StringBuffer joined = StringBuffer();
               try {
+                final bool trackJoinCycles =
+                    config.serializeDate != null || config.customEncoder;
                 for (int i = 0; i < filteredItems.length; i++) {
                   if (i > 0) joined.write(',');
                   final dynamic item = _serializeJoined(
@@ -569,19 +566,20 @@ extension _$Encode on QS {
                     prepState: prepState,
                   );
                   if (item == null) continue;
+                  final bool itemInert = item is Iterable
+                      ? (prepState?.lastTopLevelInert ?? false)
+                      : _isInertCommaScalar(item);
                   if (prepState != null &&
                       prepState.cachingActive &&
-                      !prepState.cacheDisabled) {
-                    if (item is Iterable) {
-                      if (!prepState.lastTopLevelInert) {
-                        prepState.invalidate();
-                      }
-                    } else if (!_isInertCommaScalar(item)) {
-                      prepState.invalidate();
-                    }
+                      !prepState.cacheDisabled &&
+                      !itemInert) {
+                    prepState.invalidate();
                   }
+                  final bool checkCycles = trackJoinCycles || !itemInert;
                   if (config.encoder == null) {
-                    joined.write(_joinedText(item, config));
+                    joined.write(
+                      _joinedText(item, config, trackCycles: checkCycles),
+                    );
                     continue;
                   }
                   // A custom encoder gets containers as they are, like Node's;
@@ -589,7 +587,7 @@ extension _$Encode on QS {
                   joined.write(
                     config.encoder!(
                       !config.customEncoder && (item is Iterable || item is Map)
-                          ? _joinedText(item, config)
+                          ? _joinedText(item, config, trackCycles: checkCycles)
                           : item,
                     ),
                   );
