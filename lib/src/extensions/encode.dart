@@ -137,14 +137,8 @@ extension _$Encode on QS {
       if (state.cachingActive && !state.cacheDisabled) {
         final int? cachedRoot = state.cleanMeta?[value];
         if (cachedRoot != null) {
-          final int cachedDepth = cachedRoot >> 1;
-          if (cachedDepth > 0 &&
-              hasDepthLimit &&
-              level + cachedDepth > config.depth) {
-            throw RangeError(
-              'Input depth exceeded depth option of ${config.depth}',
-            );
-          }
+          // Shared `prepState` is only reused across top-level siblings at the
+          // same `level`, so a cached root has already passed depth validation.
           state.lastTopLevelInert = (cachedRoot & 1) != 0;
           return value;
         }

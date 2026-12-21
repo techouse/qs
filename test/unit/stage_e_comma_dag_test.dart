@@ -778,6 +778,99 @@ void main() {
       expect(identical(seenEnc[1], sibEnc), isTrue);
       expect(identical(seenEnc[2], sibEnc), isFalse);
       expect((seenEnc[2] as List<dynamic>).last, equals('E_DATE'));
+
+      // Guaranteed active-cache hits after lazy activation (3+ visits):
+      // 1) Cached child depth-boundary enforcement
+      final List<dynamic> cachedLeaf = List<dynamic>.filled(20, 'k');
+      final List<dynamic> cachedShallowThenDeep = <dynamic>[
+        <dynamic>[cachedLeaf],
+        <dynamic>[cachedLeaf],
+        <dynamic>[cachedLeaf],
+        <dynamic>[
+          <dynamic>[
+            <dynamic>[cachedLeaf],
+          ],
+        ],
+      ];
+      expect(
+        () => QS.encode(
+          {
+            'a': [cachedShallowThenDeep]
+          },
+          const EncodeOptions(listFormat: ListFormat.comma, depth: 5),
+        ),
+        throwsRangeError,
+      );
+
+      // 2) Cached child with non-inert element propagates inertForJoin=false to parent
+      int nonInertStrCalls = 0;
+      final List<dynamic> nonInertLeaf = List<dynamic>.filled(
+        20,
+        'x',
+        growable: true,
+      )..add(_MutatingToString(() => nonInertStrCalls++));
+      final String outNonInert = QS.encode(
+        {
+          'a': [
+            <dynamic>[
+              nonInertLeaf,
+              nonInertLeaf,
+              nonInertLeaf,
+              <dynamic>[nonInertLeaf],
+            ],
+          ],
+        },
+        const EncodeOptions(
+          listFormat: ListFormat.comma,
+          encodeValuesOnly: true,
+        ),
+      );
+      expect(outNonInert, contains('tok'));
+      expect(nonInertStrCalls, equals(4));
+
+      // 3) Nested untrusted custom list encountered while cachingActive==true invalidates cache
+      final List<dynamic> cachedBeforeMut =
+          List<dynamic>.filled(20, 'k', growable: true);
+      final _MutatingList<dynamic> nestedMut = _MutatingList<dynamic>(
+        <dynamic>['m'],
+        () => cachedBeforeMut.add(dSpoof),
+      );
+      final String outNestedMut = QS.encode(
+        {
+          'a': [
+            <dynamic>[
+              cachedBeforeMut,
+              cachedBeforeMut,
+              cachedBeforeMut,
+              nestedMut,
+              cachedBeforeMut,
+            ],
+          ],
+        },
+        const EncodeOptions(
+          listFormat: ListFormat.comma,
+          encodeValuesOnly: true,
+        ),
+      );
+      expect(outNestedMut, endsWith('2027-01-01T00%3A00%3A00.000Z'));
+
+      // 4) Default ISO-8601 serialization without custom serializeDate (top-level and nested)
+      final String outDefaultDates = QS.encode(
+        {
+          'a': [
+            DateTime.utc(2026, 1, 1),
+            <dynamic>[DateTime.utc(2026, 1, 2)],
+          ],
+        },
+        const EncodeOptions(
+          listFormat: ListFormat.comma,
+          encodeValuesOnly: true,
+        ),
+      );
+      expect(
+        outDefaultDates,
+        equals('a=2026-01-01T00%3A00%3A00.000Z,2026-01-02T00%3A00%3A00.000Z'),
+      );
     });
   });
 }
