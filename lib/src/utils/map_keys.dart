@@ -83,9 +83,9 @@ final bool _hasDistinctEqualStrings =
     !identical('qs', String.fromCharCodes(const <int>[0x71, 0x73]));
 
 /// Probes an unclassified map with a read-only `containsKey` check using
-/// [candidateKey] (if `length > 1`) or, when [candidateKey] is omitted, the
-/// first `String` key of `length > 1` in `map.keys` (single-char ASCII strings
-/// are canonicalized on Dart VM).
+/// [candidateKey] or, when [candidateKey] is omitted, the first non-empty
+/// `String` key in `map.keys` whose freshly allocated equal-text copy is
+/// demonstrably non-identical (`!identical(probe, key)`).
 ///
 /// Assumes uniform `String` key equality across the map (mixed-semantics
 /// custom `equals` closures that compare some `String` lengths by value and
@@ -105,22 +105,23 @@ bool? _probeExternalStringIdentity(
 }) {
   if (!_hasDistinctEqualStrings) return null;
   if (candidateKey != null) {
-    if (candidateKey.length <= 1) return null;
-    final String probe = String.fromCharCodes(candidateKey.codeUnits);
-    if (!identical(probe, candidateKey)) {
-      if (map.containsKey(probe)) {
-        _broadIdentityMaps[map] = false;
-        return false;
-      }
-      if (map.containsKey(candidateKey)) {
-        _broadIdentityMaps[map] = true;
-        return true;
+    if (candidateKey.isNotEmpty) {
+      final String probe = String.fromCharCodes(candidateKey.codeUnits);
+      if (!identical(probe, candidateKey)) {
+        if (map.containsKey(probe)) {
+          _broadIdentityMaps[map] = false;
+          return false;
+        }
+        if (map.containsKey(candidateKey)) {
+          _broadIdentityMaps[map] = true;
+          return true;
+        }
       }
     }
     return null;
   }
   for (final dynamic k in map.keys) {
-    if (k is String && k.length > 1) {
+    if (k is String && k.isNotEmpty) {
       final String probe = String.fromCharCodes(k.codeUnits);
       if (!identical(probe, k)) {
         if (map.containsKey(probe)) {
@@ -188,7 +189,7 @@ bool _isPureIdentityMap(final Map<dynamic, dynamic> map) =>
 /// classification ([_usesGeneratedKeyRefs]) at overflow marking time.
 ///
 /// Ordinary value-equality maps, hybrid maps, `SplayTreeMap`, and unclassified
-/// maps without a probeable `String` key (`length > 1`) drop attached refs at
+/// maps without a probeable non-empty `String` key drop attached refs at
 /// marking time (matching Stage D checkpoint `B`); an initially unclassified
 /// identity map still switches to exact reference tracking once it receives a
 /// probeable generated key via [_recordOverflowGenerated]. External callers
@@ -370,16 +371,9 @@ Map<String, String?> _buildPreExistingUniqueStringKeys(
       _pureIdentityMaps[target] != true &&
       _hybridIdentityMaps[target] != true &&
       target is! SplayTreeMap) {
-    // Single-character ASCII digits '0'..'9' are canonicalized on Dart VM, so
-    // `containsKey` is exact for length 1; only resolve uncertain occupancy
-    // once choosing a multi-character slot on an unclassified map.
-    while (candidateStr.length == 1 && target.containsKey(candidateStr)) {
-      candidate += BigInt.one;
-      candidateStr = candidate.toString();
-    }
-    if (candidateStr.length == 1) {
-      return (candidate, candidateStr);
-    }
+    // Resolve uncertain occupancy once on an unclassified map before trusting
+    // direct `containsKey` lookup at any digit (single-character digits can be
+    // non-canonical on Dart VM, e.g. via `String.fromCharCodes` or `utf8.decode`).
     _cacheExternalIdentityMap(target);
     if (_needsExactStringKeyScan(target)) {
       final Set<String> exactKeys =

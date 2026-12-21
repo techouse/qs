@@ -1172,7 +1172,8 @@ void main() {
         expect(intAppend.keyVisits, equals(0), reason: 'intAppend2 k=$k');
 
         // 2. Overflow append above maxSafeArrayIndex with 1-char String prefix:
-        // at most one bounded occupancy check before caching negative equality.
+        // classified on the first key during markOverflowBigInt, so combine
+        // performs zero key scans (0 scans / 0 visits).
         final _CountingMap<String, DateTime> charAppend =
             _CountingMap<String, DateTime>(
           <String, DateTime>{
@@ -1184,10 +1185,8 @@ void main() {
         Utils.combine(charAppend, List<DateTime>.filled(k, v));
         expect(
             Utils.getOverflowGeneratedIndices(charAppend)?.length, equals(k));
-        expect(charAppend.keyScans, equals(hasDistinctStrings ? 1 : 0),
-            reason: 'charAppend k=$k');
-        expect(charAppend.keyVisits, equals(hasDistinctStrings ? k : 0),
-            reason: 'charAppend k=$k');
+        expect(charAppend.keyScans, equals(0), reason: 'charAppend k=$k');
+        expect(charAppend.keyVisits, equals(0), reason: 'charAppend k=$k');
         charAppend.resetCounts();
         Utils.combine(charAppend, List<DateTime>.filled(k, v));
         expect(charAppend.keyScans, equals(0), reason: 'charAppend2 k=$k');
@@ -1418,10 +1417,146 @@ void main() {
     });
 
     test(
+        'fresh non-canonical single-digit keys are never duplicated and enforce strict listLimit across conflict and combine paths (Astra Recheck #5 Medium & Opus L1)',
+        () {
+      final List<Map<String, String?> Function()> factories =
+          <Map<String, String?> Function()>[
+        () => Map<String, String?>.identity(),
+        () => LinkedHashMap<String, String?>(
+              equals: (final String a, final String b) => identical(a, b),
+              hashCode: identityHashCode,
+            ),
+      ];
+
+      for (final Map<String, String?> Function() factory in factories) {
+        // 1. Astra Recheck #5 exact reproducer (with and without 'aa' sample,
+        // both unlimited and strict listLimit=10 rejecting without mutation):
+        for (final bool withSample in <bool>[true, false]) {
+          final Map<String, String?> mLim = factory()..['7'] = 'seven';
+          Utils.markConflict(mLim, BigInt.from(7));
+          mLim[String.fromCharCodes(const <int>[57])] = 'reserved';
+          if (withSample) {
+            mLim[String.fromCharCodes(const <int>[97, 97])] = 'sample';
+          }
+          expect(identical(mLim, Utils.merge(mLim, 'eight')), isTrue);
+          final List<String> keysBefore = mLim.keys.toList();
+          final List<String?> valsBefore = mLim.values.toList();
+          expect(
+            () => Utils.merge(
+              mLim,
+              'last',
+              const DecodeOptions(listLimit: 10, throwOnLimitExceeded: true),
+            ),
+            throwsRangeError,
+          );
+          expect(mLim.keys.toList(), equals(keysBefore));
+          expect(mLim.values.toList(), equals(valsBefore));
+
+          expect(identical(mLim, Utils.merge(mLim, 'last')), isTrue);
+          expect(
+            mLim.keys.toList(),
+            equals(withSample
+                ? <String>['7', '9', 'aa', '8', '10']
+                : <String>['7', '9', '8', '10']),
+          );
+          expect(mLim.values.last, equals('last'));
+        }
+
+        // 2. Reused map merge writing '8' via _applyPostKeyMetadata, plus
+        // Opus Recheck #5 L1 case (late fresh '9' on '8'-marked map) and
+        // fresh '9' already present BEFORE marking:
+        final Map<String, String?> mReuse = factory()..['7'] = 'seven';
+        Utils.markConflict(mReuse, BigInt.from(7));
+        mReuse[String.fromCharCodes(const <int>[57])] = 'reserved';
+        final Map<dynamic, dynamic> rReuse = Utils.merge(
+          mReuse,
+          <String, String?>{'8': 'eight'},
+          const DecodeOptions(),
+          null,
+          true,
+          Set<Object>.identity()..add(mReuse),
+          Map<Object, Object>.identity(),
+        ) as Map<dynamic, dynamic>;
+        expect(identical(mReuse, rReuse), isTrue);
+        expect(
+          () => Utils.merge(
+            mReuse,
+            'last',
+            const DecodeOptions(listLimit: 10, throwOnLimitExceeded: true),
+          ),
+          throwsRangeError,
+        );
+        expect(identical(mReuse, Utils.merge(mReuse, 'last')), isTrue);
+        expect(mReuse.keys.toList(), equals(<String>['7', '9', '8', '10']));
+
+        final Map<String, String?> mL1 = factory()..['8'] = 'eight';
+        Utils.markConflict(mL1, BigInt.from(8));
+        mL1[String.fromCharCodes(const <int>[57])] = 'reserved';
+        expect(identical(mL1, Utils.merge(mL1, 'last')), isTrue);
+        expect(mL1.keys.toList(), equals(<String>['8', '9', '10']));
+
+        final Map<String, String?> mPre = factory()
+          ..['8'] = 'eight'
+          ..[String.fromCharCodes(const <int>[57])] = 'reserved';
+        Utils.markConflict(mPre, BigInt.from(8));
+        expect(identical(mPre, Utils.merge(mPre, 'last')), isTrue);
+        expect(mPre.keys.toList(), equals(<String>['8', '9', '10']));
+
+        // 3. All 10 single digits d = 0..9 on empty-marked maps across
+        // conflict scalar merge, scalar combine, iterable combine, and
+        // overflow-source combine:
+        for (int d = 0; d <= 9; d++) {
+          final String nextExpected = (d + 1).toString();
+
+          final Map<String, String?> mConflict = factory();
+          Utils.markConflict(mConflict, BigInt.from(d - 1));
+          mConflict[String.fromCharCodes(<int>[48 + d])] = 'reserved';
+          expect(identical(mConflict, Utils.merge(mConflict, 'last')), isTrue);
+          expect(
+            mConflict.keys.toList(),
+            equals(<String>['$d', nextExpected]),
+          );
+
+          final Map<String, String?> mCombScalar = factory();
+          Utils.markOverflowBigInt(mCombScalar, BigInt.from(d - 1));
+          mCombScalar[String.fromCharCodes(<int>[48 + d])] = 'reserved';
+          Utils.combine(mCombScalar, 'last');
+          expect(
+            mCombScalar.keys.toList(),
+            equals(<String>['$d', nextExpected]),
+          );
+
+          final Map<String, String?> mCombIter = factory();
+          Utils.markOverflowBigInt(mCombIter, BigInt.from(d - 1));
+          mCombIter[String.fromCharCodes(<int>[48 + d])] = 'reserved';
+          Utils.combine(mCombIter, <String>['first', 'second']);
+          expect(
+            mCombIter.keys.toList(),
+            equals(<String>['$d', nextExpected, '${d + 2}']),
+          );
+
+          final Map<String, String?> mCombOvf = factory();
+          Utils.markOverflowBigInt(mCombOvf, BigInt.from(d - 1));
+          mCombOvf[String.fromCharCodes(<int>[48 + d])] = 'reserved';
+          final Map<String, dynamic> srcOvf = Utils.markOverflow(
+            <String, dynamic>{'0': 'first', '1': 'second'},
+            1,
+          );
+          Utils.combine(mCombOvf, srcOvf);
+          expect(
+            mCombOvf.keys.toList(),
+            equals(<String>['$d', nextExpected, '${d + 2}']),
+          );
+        }
+      }
+    });
+
+    test(
         'nonstandard setter that drops multi-char writes does not trigger a false-positive identity classification (Astra Recheck #4 Info & Opus I1)',
         () {
+      // Start empty so markOverflowBigInt is inconclusive before the dropped write.
       final _LossyWriteMap<String, String?> lossy =
-          _LossyWriteMap<String, String?>(<String, String?>{'0': 'zero'});
+          _LossyWriteMap<String, String?>(<String, String?>{});
       Utils.markOverflowBigInt(lossy, Utils.maxSafeArrayIndex);
       Utils.combine(lossy, 'dropped');
       expect(Utils.getOverflowGeneratedKeyRefs(lossy), isNull);
