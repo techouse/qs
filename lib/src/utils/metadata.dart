@@ -48,9 +48,11 @@ final Expando<bool> _pureIdentityMaps = Expando<bool>('qsPureIdentityMaps');
 final Expando<bool> _hybridIdentityMaps = Expando<bool>('qsHybridIdentityMaps');
 
 /// Tracks externally created broad-key identity maps (e.g.
-/// `Map<dynamic, dynamic>.identity()`) and probed unclassified maps:
+/// `Map<dynamic, dynamic>.identity()`) and cached/probed map equality
+/// (assuming uniform `String` key equality across each map):
 /// - `true`: proven identity-keyed map (sticky),
-/// - `false`: proven value-equality map (negative cache to avoid re-probing),
+/// - `false`: ordinary value-equality map, `SplayTreeMap`, or probed value map
+///   (negative cache to skip repeated `runtimeType` checks and probes),
 /// - `null`: unclassified / inconclusive.
 final Expando<bool> _broadIdentityMaps = Expando<bool>('qsBroadIdentityMaps');
 
@@ -173,7 +175,7 @@ T _markConflict<T extends Object>(
   final T obj,
   final BigInt maxIndex,
 ) {
-  if (obj is Map<dynamic, dynamic> && _conflictIndex[obj] == null) {
+  if (obj is Map<dynamic, dynamic> && _broadIdentityMaps[obj] == null) {
     _cacheExternalIdentityMap(obj);
   }
   _conflictIndex[obj] = maxIndex;

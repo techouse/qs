@@ -87,12 +87,18 @@ final bool _hasDistinctEqualStrings =
 /// first `String` key of `length > 1` in `map.keys` (single-char ASCII strings
 /// are canonicalized on Dart VM).
 ///
-/// Stickily caches both definitive outcomes in [_broadIdentityMaps]:
-/// - `true` when proven to compare `String` keys by reference identity,
-/// - `false` when proven to compare `String` keys by value (preventing
-///   repeated prefix scans on subsequent writes).
+/// Assumes uniform `String` key equality across the map (mixed-semantics
+/// custom `equals` closures that compare some `String` lengths by value and
+/// others by identity are outside the supported contract). Stickily caches
+/// definitive outcomes in [_broadIdentityMaps]:
+/// - `true` when the fresh equal-text copy misses AND the original key is
+///   confirmed present in [map] (guarding against nonstandard setters that
+///   drop or rename writes),
+/// - `false` when the fresh copy hits (value equality, preventing repeated
+///   prefix scans on subsequent writes).
 /// Returns `null` (leaving [_broadIdentityMaps] unset) when no probeable key
-/// exists yet, or on JavaScript where equal strings are always identical.
+/// exists yet, when the candidate key is absent from [map], or on JavaScript
+/// where equal strings are always identical.
 bool? _probeExternalStringIdentity(
   final Map<dynamic, dynamic> map, {
   final String? candidateKey,
@@ -102,9 +108,14 @@ bool? _probeExternalStringIdentity(
     if (candidateKey.length <= 1) return null;
     final String probe = String.fromCharCodes(candidateKey.codeUnits);
     if (!identical(probe, candidateKey)) {
-      final bool isIdentity = !map.containsKey(probe);
-      _broadIdentityMaps[map] = isIdentity;
-      return isIdentity;
+      if (map.containsKey(probe)) {
+        _broadIdentityMaps[map] = false;
+        return false;
+      }
+      if (map.containsKey(candidateKey)) {
+        _broadIdentityMaps[map] = true;
+        return true;
+      }
     }
     return null;
   }
@@ -112,9 +123,14 @@ bool? _probeExternalStringIdentity(
     if (k is String && k.length > 1) {
       final String probe = String.fromCharCodes(k.codeUnits);
       if (!identical(probe, k)) {
-        final bool isIdentity = !map.containsKey(probe);
-        _broadIdentityMaps[map] = isIdentity;
-        return isIdentity;
+        if (map.containsKey(probe)) {
+          _broadIdentityMaps[map] = false;
+          return false;
+        }
+        if (map.containsKey(k)) {
+          _broadIdentityMaps[map] = true;
+          return true;
+        }
       }
     }
   }
@@ -124,6 +140,11 @@ bool? _probeExternalStringIdentity(
 /// Caches identity-map classification once on externally constructed maps when
 /// they receive overflow or conflict metadata, keeping hot-path checks free of
 /// `runtimeType` and `Set<Type>` lookups.
+///
+/// Ordinary value-equality maps (and `SplayTreeMap`, whose comparator-based
+/// occupancy scans are handled directly by [_needsExactStringKeyScan]) are
+/// cached as `false` in [_broadIdentityMaps] so subsequent hot-path guards
+/// skip `runtimeType` checks and probes in one `Expando` read.
 ///
 /// When [candidateKey] is provided (after inserting a newly generated or
 /// conflict key), probes only that key without scanning existing entries.
@@ -141,6 +162,7 @@ void _cacheExternalIdentityMap(
       type == _plainDynamicMapType ||
       map is SplayTreeMap ||
       _ordinaryValueMapTypes.contains(type)) {
+    _broadIdentityMaps[map] = false;
     return;
   }
   if (_stringIdentityMapTypes.contains(type)) {
@@ -343,6 +365,32 @@ Map<String, String?> _buildPreExistingUniqueStringKeys(
   }
 
   String candidateStr = candidate.toString();
+  if (_hasDistinctEqualStrings &&
+      _broadIdentityMaps[target] == null &&
+      _pureIdentityMaps[target] != true &&
+      _hybridIdentityMaps[target] != true &&
+      target is! SplayTreeMap) {
+    // Single-character ASCII digits '0'..'9' are canonicalized on Dart VM, so
+    // `containsKey` is exact for length 1; only resolve uncertain occupancy
+    // once choosing a multi-character slot on an unclassified map.
+    while (candidateStr.length == 1 && target.containsKey(candidateStr)) {
+      candidate += BigInt.one;
+      candidateStr = candidate.toString();
+    }
+    if (candidateStr.length == 1) {
+      return (candidate, candidateStr);
+    }
+    _cacheExternalIdentityMap(target);
+    if (_needsExactStringKeyScan(target)) {
+      final Set<String> exactKeys =
+          cachedExactStringKeys ?? _collectExactStringKeys(target);
+      while (exactKeys.contains(candidateStr)) {
+        candidate += BigInt.one;
+        candidateStr = candidate.toString();
+      }
+      return (candidate, candidateStr);
+    }
+  }
   while (target.containsKey(candidateStr)) {
     candidate += BigInt.one;
     candidateStr = candidate.toString();
@@ -355,12 +403,12 @@ void _recordOverflowGenerated(
   final BigInt index,
   final String keyStr,
 ) {
-  if (index <= Utils.maxSafeArrayIndex) return;
-  final Set<BigInt> indices = _overflowGeneratedIndices[map] ??= <BigInt>{};
-  indices.add(index);
   if (!_usesGeneratedKeyRefs(map) && _broadIdentityMaps[map] == null) {
     _cacheExternalIdentityMap(map, candidateKey: keyStr);
   }
+  if (index <= Utils.maxSafeArrayIndex) return;
+  final Set<BigInt> indices = _overflowGeneratedIndices[map] ??= <BigInt>{};
+  indices.add(index);
   if (_usesGeneratedKeyRefs(map)) {
     final Set<String> refs =
         _overflowGeneratedKeyRefs[map] ??= Set<String>.identity();

@@ -23,9 +23,8 @@ Map<dynamic, dynamic> _appendOverflow(
 }) {
   BigInt currentMax = _getOverflowIndex(target);
   final BigInt? limitBig = listLimit != null ? BigInt.from(listLimit) : null;
-  final bool exactScan = _needsExactStringKeyScan(target);
-  final Set<String>? exactKeys =
-      exactScan ? _collectExactStringKeys(target) : null;
+  bool exactScan = _needsExactStringKeyScan(target);
+  Set<String>? exactKeys = exactScan ? _collectExactStringKeys(target) : null;
   for (final MapEntry<dynamic, dynamic> entry in source.entries.toList()) {
     final dynamic key = entry.key;
     final BigInt? idx = key is String
@@ -48,6 +47,10 @@ Map<dynamic, dynamic> _appendOverflow(
     exactKeys?.add(nextKey);
     if (nextIdx > currentMax) currentMax = nextIdx;
     _recordOverflowGenerated(target, nextIdx, nextKey);
+    if (!exactScan && _needsExactStringKeyScan(target)) {
+      exactScan = true;
+      exactKeys = _collectExactStringKeys(target);
+    }
   }
   _setOverflowIndex(target, currentMax);
   return target;
@@ -73,8 +76,8 @@ dynamic _combine(
       );
     }
     BigInt currentMax = _getOverflowIndex(overflowMap);
-    final bool exactScan = _needsExactStringKeyScan(overflowMap);
-    final Set<String>? exactKeys =
+    bool exactScan = _needsExactStringKeyScan(overflowMap);
+    Set<String>? exactKeys =
         exactScan ? _collectExactStringKeys(overflowMap) : null;
     if (b is Iterable) {
       for (final dynamic item in b) {
@@ -88,6 +91,10 @@ dynamic _combine(
         exactKeys?.add(nextKey);
         currentMax = nextIdx;
         _recordOverflowGenerated(overflowMap, nextIdx, nextKey);
+        if (!exactScan && _needsExactStringKeyScan(overflowMap)) {
+          exactScan = true;
+          exactKeys = _collectExactStringKeys(overflowMap);
+        }
       }
     } else {
       final (BigInt nextIdx, String nextKey) = _nextFreeIndex(

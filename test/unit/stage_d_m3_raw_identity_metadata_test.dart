@@ -1152,7 +1152,8 @@ void main() {
 
       for (final int k in <int>[64, 256, 1024]) {
         // 1. Overflow append above maxSafeArrayIndex with integer prefix:
-        // zero key scans after initial marking.
+        // at most one bounded occupancy check before the first multi-char slot,
+        // then negative caching eliminates all further key scans (linear O(k)).
         final _CountingMap<dynamic, DateTime> intAppend =
             _CountingMap<dynamic, DateTime>(
           <dynamic, DateTime>{for (int i = 0; i < k; i++) i: v},
@@ -1161,11 +1162,17 @@ void main() {
         intAppend.resetCounts();
         Utils.combine(intAppend, List<DateTime>.filled(k, v));
         expect(Utils.getOverflowGeneratedIndices(intAppend)?.length, equals(k));
-        expect(intAppend.keyScans, equals(0), reason: 'intAppend k=$k');
-        expect(intAppend.keyVisits, equals(0), reason: 'intAppend k=$k');
+        expect(intAppend.keyScans, equals(hasDistinctStrings ? 1 : 0),
+            reason: 'intAppend k=$k');
+        expect(intAppend.keyVisits, equals(hasDistinctStrings ? k : 0),
+            reason: 'intAppend k=$k');
+        intAppend.resetCounts();
+        Utils.combine(intAppend, List<DateTime>.filled(k, v));
+        expect(intAppend.keyScans, equals(0), reason: 'intAppend2 k=$k');
+        expect(intAppend.keyVisits, equals(0), reason: 'intAppend2 k=$k');
 
         // 2. Overflow append above maxSafeArrayIndex with 1-char String prefix:
-        // zero key scans after initial marking.
+        // at most one bounded occupancy check before caching negative equality.
         final _CountingMap<String, DateTime> charAppend =
             _CountingMap<String, DateTime>(
           <String, DateTime>{
@@ -1177,8 +1184,14 @@ void main() {
         Utils.combine(charAppend, List<DateTime>.filled(k, v));
         expect(
             Utils.getOverflowGeneratedIndices(charAppend)?.length, equals(k));
-        expect(charAppend.keyScans, equals(0), reason: 'charAppend k=$k');
-        expect(charAppend.keyVisits, equals(0), reason: 'charAppend k=$k');
+        expect(charAppend.keyScans, equals(hasDistinctStrings ? 1 : 0),
+            reason: 'charAppend k=$k');
+        expect(charAppend.keyVisits, equals(hasDistinctStrings ? k : 0),
+            reason: 'charAppend k=$k');
+        charAppend.resetCounts();
+        Utils.combine(charAppend, List<DateTime>.filled(k, v));
+        expect(charAppend.keyScans, equals(0), reason: 'charAppend2 k=$k');
+        expect(charAppend.keyVisits, equals(0), reason: 'charAppend2 k=$k');
 
         // 3. Conflict merge with integer prefix and increasing numeric keys:
         // linear key scans (no per-key prefix rescan) and actual reuse.
@@ -1206,11 +1219,36 @@ void main() {
             reason: 'conflict k=$k');
         expect(conflictTarget.keyVisits, lessThanOrEqualTo(k * 2),
             reason: 'conflict k=$k');
+
+        // 4. Repeated scalar conflict appends (merge_start.dart _setConflictIndex):
+        // at most one bounded occupancy check before the first multi-char slot.
+        final _CountingMap<dynamic, DateTime> scalarConflict =
+            _CountingMap<dynamic, DateTime>(
+          <dynamic, DateTime>{for (int i = 0; i < k; i++) i: v},
+        );
+        Utils.markConflict(scalarConflict, BigInt.from(10));
+        scalarConflict.resetCounts();
+        for (int i = 0; i < 32; i++) {
+          final Map<dynamic, dynamic> out = Utils.merge(
+            scalarConflict,
+            v,
+            const DecodeOptions(),
+            null,
+            true,
+            Set<Object>.identity()..add(scalarConflict),
+            Map<Object, Object>.identity(),
+          ) as Map<dynamic, dynamic>;
+          expect(identical(scalarConflict, out), isTrue);
+        }
+        expect(scalarConflict.keyScans, equals(hasDistinctStrings ? 1 : 0),
+            reason: 'scalarConflict k=$k');
+        expect(scalarConflict.keyVisits, equals(hasDistinctStrings ? k : 0),
+            reason: 'scalarConflict k=$k');
       }
 
-      // 4. Late identity classification control: an initially empty or
-      // integer-prefix uncached identity map still switches to exact ref mode
-      // on its first generated key write without scanning the prefix.
+      // 5. Late identity classification control: an initially integer-prefix
+      // uncached identity map still switches to exact ref mode on its first
+      // generated key write with at most one bounded occupancy check.
       if (hasDistinctStrings) {
         for (final Map<dynamic, DateTime> Function() factory
             in <Map<dynamic, DateTime> Function()>[
@@ -1226,9 +1264,8 @@ void main() {
           idMap.resetCounts();
 
           Utils.combine(idMap, v);
-          // Candidate-key probe classified identity without scanning keys.
-          expect(idMap.keyScans, equals(0));
-          expect(idMap.keyVisits, equals(0));
+          expect(idMap.keyScans, equals(1));
+          expect(idMap.keyVisits, equals(1));
           final String genKey = idMap.keys
               .whereType<String>()
               .singleWhere((final String s) => s == idx.toString());
@@ -1253,5 +1290,188 @@ void main() {
         }
       }
     });
+
+    test(
+        'unclassified identity maps resolve late multi-char occupied slots across scalar, merge, re-mark, and combine paths (Astra Recheck #4 Medium & Opus I2)',
+        () {
+      final List<Map<String, String?> Function()> factories =
+          <Map<String, String?> Function()>[
+        () => Map<String, String?>.identity(),
+        () => LinkedHashMap<String, String?>(
+              equals: (final String a, final String b) => identical(a, b),
+              hashCode: identityHashCode,
+            ),
+      ];
+
+      for (final Map<String, String?> Function() factory in factories) {
+        // 1. Astra Recheck #4 exact scalar reproducer: mark at 8, late 10,
+        // append 9 (1-char), append -> must skip occupied 10 and pick 11.
+        final Map<String, String?> m1 = factory()..['8'] = 'eight';
+        Utils.markConflict(m1, BigInt.from(8));
+        m1[_fresh('10')] = 'reserved';
+        expect(identical(m1, Utils.merge(m1, 'nine')), isTrue);
+        expect(identical(m1, Utils.merge(m1, 'appended')), isTrue);
+        expect(m1.keys.toList(), equals(<String>['8', '10', '9', '11']));
+        expect(m1.values.toList(),
+            equals(<String?>['eight', 'reserved', 'nine', 'appended']));
+
+        // 2. Reused map merge writes 9 via _applyPostKeyMetadata, then scalar
+        // append must skip late 10 and pick 11.
+        final Map<String, String?> m2 = factory()..['8'] = 'eight';
+        Utils.markConflict(m2, BigInt.from(8));
+        m2[_fresh('10')] = 'reserved';
+        final Map<dynamic, dynamic> r2 = Utils.merge(
+          m2,
+          <String, String?>{'9': 'nine'},
+          const DecodeOptions(),
+          null,
+          true,
+          Set<Object>.identity()..add(m2),
+          Map<Object, Object>.identity(),
+        ) as Map<dynamic, dynamic>;
+        expect(identical(m2, r2), isTrue);
+        expect(identical(m2, Utils.merge(m2, 'appended')), isTrue);
+        expect(m2.keys.toList(), equals(<String>['8', '10', '9', '11']));
+
+        // 3. Explicit Utils.markConflict re-mark after late 10/12 (Opus I2):
+        final Map<String, String?> m3 = factory()..['8'] = 'eight';
+        Utils.markConflict(m3, BigInt.from(8));
+        m3[_fresh('10')] = 'reserved';
+        m3['9'] = 'nine';
+        Utils.markConflict(m3, BigInt.from(9));
+        expect(identical(m3, Utils.merge(m3, 'appended')), isTrue);
+        expect(m3.keys.toList(), equals(<String>['8', '10', '9', '11']));
+
+        // 4. Direct late insertion control (no intermediate 1-char update) and
+        // stepping from occupied 1-char '9' into multi-char '10':
+        final Map<String, String?> m4 = factory()..['9'] = 'nine';
+        Utils.markConflict(m4, BigInt.from(9));
+        m4[_fresh('10')] = 'reserved';
+        expect(identical(m4, Utils.merge(m4, 'appended')), isTrue);
+        expect(m4.keys.toList(), equals(<String>['9', '10', '11']));
+
+        final Map<String, String?> m4b = factory()
+          ..['8'] = 'eight'
+          ..['9'] = 'nine';
+        Utils.markConflict(m4b, BigInt.from(8));
+        m4b[_fresh('10')] = 'reserved';
+        expect(identical(m4b, Utils.merge(m4b, 'appended')), isTrue);
+        expect(m4b.keys.toList(), equals(<String>['8', '9', '10', '11']));
+
+        // 5. Multi-item Utils.combine and overflow-map _appendOverflow with
+        // late '10' and '12': promotion during item 1 upgrades exactKeys for
+        // item 2 too.
+        final Map<String, String?> m5 = factory()..['8'] = 'eight';
+        Utils.markOverflowBigInt(m5, BigInt.from(8));
+        m5[_fresh('10')] = 'reserved10';
+        m5[_fresh('12')] = 'reserved12';
+        Utils.combine(m5, <String>['nine', 'eleven', 'thirteen']);
+        expect(
+          m5.keys.toList(),
+          equals(<String>['8', '10', '12', '9', '11', '13']),
+        );
+
+        final Map<String, String?> m6 = factory()..['8'] = 'eight';
+        Utils.markOverflowBigInt(m6, BigInt.from(8));
+        m6[_fresh('10')] = 'reserved10';
+        m6[_fresh('12')] = 'reserved12';
+        final Map<String, dynamic> srcOvf = Utils.markOverflow(
+          <String, dynamic>{'0': 'nine', '1': 'eleven', '2': 'thirteen'},
+          2,
+        );
+        Utils.combine(m6, srcOvf);
+        expect(
+          m6.keys.toList(),
+          equals(<String>['8', '10', '12', '9', '11', '13']),
+        );
+
+        // 6. Overflow scalar append (merge_start.dart:275) and reused
+        // overflow-map list collision append (merge_iter.dart:110):
+        final Map<String, String?> m7 = factory()..['8'] = 'eight';
+        Utils.markOverflowBigInt(m7, BigInt.from(8));
+        m7[_fresh('10')] = 'reserved';
+        expect(identical(m7, Utils.merge(m7, 'nine')), isTrue);
+        expect(identical(m7, Utils.merge(m7, 'appended')), isTrue);
+        expect(m7.keys.toList(), equals(<String>['8', '10', '9', '11']));
+
+        final Map<String, String?> m8 = factory()
+          ..['0'] = 'zero'
+          ..['1'] = 'one'
+          ..['8'] = 'eight';
+        Utils.markOverflowBigInt(m8, BigInt.from(8));
+        m8[_fresh('10')] = 'reserved';
+        final Map<dynamic, dynamic> r8 = Utils.merge(
+          m8,
+          <String>['collide0', 'collide1'],
+          const DecodeOptions(),
+          null,
+          true,
+          Set<Object>.identity()..add(m8),
+          Map<Object, Object>.identity(),
+        ) as Map<dynamic, dynamic>;
+        expect(identical(m8, r8), isTrue);
+        expect(
+          m8.keys.toList(),
+          equals(<String>['0', '1', '8', '10', '9', '11']),
+        );
+      }
+    });
+
+    test(
+        'nonstandard setter that drops multi-char writes does not trigger a false-positive identity classification (Astra Recheck #4 Info & Opus I1)',
+        () {
+      final _LossyWriteMap<String, String?> lossy =
+          _LossyWriteMap<String, String?>(<String, String?>{'0': 'zero'});
+      Utils.markOverflowBigInt(lossy, Utils.maxSafeArrayIndex);
+      Utils.combine(lossy, 'dropped');
+      expect(Utils.getOverflowGeneratedKeyRefs(lossy), isNull);
+
+      // Restore normal writes and verify value semantics remain intact.
+      lossy.dropLongWrites = false;
+      lossy.clear();
+      lossy['0'] = 'zero';
+      final String kA = _fresh(idx.toString());
+      lossy[kA] = 'old';
+      Utils.markOverflowBigInt(
+        lossy,
+        idx,
+        generatedIndices: <BigInt>{idx},
+        generatedKeyRefs: <String>{kA},
+      );
+      expect(Utils.getOverflowGeneratedKeyRefs(lossy), isNull);
+      lossy.remove(kA);
+      lossy[_fresh(kA)] = 'replacement';
+      final Map<dynamic, dynamic> shifted =
+          Utils.merge('head', lossy) as Map<dynamic, dynamic>;
+      expect(shifted[(idx + BigInt.one).toString()], equals('replacement'));
+    });
   });
+}
+
+final class _LossyWriteMap<K, V> extends MapBase<K, V> {
+  _LossyWriteMap(this._inner);
+
+  final Map<K, V> _inner;
+  bool dropLongWrites = true;
+
+  @override
+  V? operator [](final Object? key) => _inner[key];
+
+  @override
+  void operator []=(final K key, final V value) {
+    if (dropLongWrites && key is String && key.length > 1) return;
+    _inner[key] = value;
+  }
+
+  @override
+  void clear() => _inner.clear();
+
+  @override
+  Iterable<K> get keys => _inner.keys;
+
+  @override
+  V? remove(final Object? key) => _inner.remove(key);
+
+  @override
+  bool containsKey(final Object? key) => _inner.containsKey(key);
 }
