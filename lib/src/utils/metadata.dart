@@ -48,10 +48,10 @@ final Expando<bool> _pureIdentityMaps = Expando<bool>('qsPureIdentityMaps');
 final Expando<bool> _hybridIdentityMaps = Expando<bool>('qsHybridIdentityMaps');
 
 /// Tracks externally created broad-key identity maps (e.g.
-/// `Map<dynamic, dynamic>.identity()`) and unclassified identity maps proven
-/// by `_probeExternalStringIdentity` (such as `Map<String, String?>.identity()`
-/// or closure-based identity `LinkedHashMap`), cached stickily at marking or
-/// generated-key recording time.
+/// `Map<dynamic, dynamic>.identity()`) and probed unclassified maps:
+/// - `true`: proven identity-keyed map (sticky),
+/// - `false`: proven value-equality map (negative cache to avoid re-probing),
+/// - `null`: unclassified / inconclusive.
 final Expando<bool> _broadIdentityMaps = Expando<bool>('qsBroadIdentityMaps');
 
 /// Tracks lists created by [Utils.copyInputValue] that may be aliased or cyclic in structured input.
@@ -173,11 +173,27 @@ T _markConflict<T extends Object>(
   final T obj,
   final BigInt maxIndex,
 ) {
-  if (obj is Map<dynamic, dynamic>) {
+  if (obj is Map<dynamic, dynamic> && _conflictIndex[obj] == null) {
     _cacheExternalIdentityMap(obj);
   }
   _conflictIndex[obj] = maxIndex;
   return obj;
+}
+
+/// Updates the tracked conflict max index on an already-marked container
+/// without rescanning its keys (probing only [candidateKey] if the map is
+/// still unclassified).
+void _setConflictIndex(
+  final Object obj,
+  final BigInt maxIndex, {
+  final String? candidateKey,
+}) {
+  if (obj is Map<dynamic, dynamic> &&
+      candidateKey != null &&
+      _broadIdentityMaps[obj] == null) {
+    _cacheExternalIdentityMap(obj, candidateKey: candidateKey);
+  }
+  _conflictIndex[obj] = maxIndex;
 }
 
 /// Implementation of [Utils.isConflict].

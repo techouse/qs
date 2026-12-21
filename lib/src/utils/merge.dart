@@ -145,7 +145,7 @@ void _applyPostKeyMetadata(
       final BigInt curConflict = _getConflictIndex(activeTarget);
       final BigInt nextConflict = _updateCanonicalMax(curConflict, targetKey);
       if (nextConflict > curConflict) {
-        _markConflict(activeTarget, nextConflict);
+        _setConflictIndex(activeTarget, nextConflict, candidateKey: targetKey);
       }
     }
   }

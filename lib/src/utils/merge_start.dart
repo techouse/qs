@@ -307,7 +307,7 @@ extension _MergeStart on _MergeSession {
       }
       appendTarget[nextKeyStr] = currentSource;
       recordLiveNumericKey(appendTarget, nextKeyStr);
-      _markConflict(appendTarget, nextConflict);
+      _setConflictIndex(appendTarget, nextConflict, candidateKey: nextKeyStr);
       stack.removeLast();
       frame.onResult(appendTarget);
       return;

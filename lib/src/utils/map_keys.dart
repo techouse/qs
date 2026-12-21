@@ -82,23 +82,39 @@ Set<Type> _identityMapTypes<K>() => <Type>{
 final bool _hasDistinctEqualStrings =
     !identical('qs', String.fromCharCodes(const <int>[0x71, 0x73]));
 
-/// Probes an unclassified map with a read-only `containsKey` check on its
-/// first `String` key of length > 1 (single-char ASCII strings are
-/// canonicalized on Dart VM). When proven to compare `String` keys by
-/// reference identity, stickily records [_broadIdentityMaps] and returns
-/// `true`; returns `false` if proven value-based, or `null` if no probeable
-/// key exists (or on JS).
-bool? _probeExternalStringIdentity(final Map<dynamic, dynamic> map) {
+/// Probes an unclassified map with a read-only `containsKey` check using
+/// [candidateKey] (if `length > 1`) or, when [candidateKey] is omitted, the
+/// first `String` key of `length > 1` in `map.keys` (single-char ASCII strings
+/// are canonicalized on Dart VM).
+///
+/// Stickily caches both definitive outcomes in [_broadIdentityMaps]:
+/// - `true` when proven to compare `String` keys by reference identity,
+/// - `false` when proven to compare `String` keys by value (preventing
+///   repeated prefix scans on subsequent writes).
+/// Returns `null` (leaving [_broadIdentityMaps] unset) when no probeable key
+/// exists yet, or on JavaScript where equal strings are always identical.
+bool? _probeExternalStringIdentity(
+  final Map<dynamic, dynamic> map, {
+  final String? candidateKey,
+}) {
   if (!_hasDistinctEqualStrings) return null;
+  if (candidateKey != null) {
+    if (candidateKey.length <= 1) return null;
+    final String probe = String.fromCharCodes(candidateKey.codeUnits);
+    if (!identical(probe, candidateKey)) {
+      final bool isIdentity = !map.containsKey(probe);
+      _broadIdentityMaps[map] = isIdentity;
+      return isIdentity;
+    }
+    return null;
+  }
   for (final dynamic k in map.keys) {
     if (k is String && k.length > 1) {
       final String probe = String.fromCharCodes(k.codeUnits);
       if (!identical(probe, k)) {
-        if (map.containsKey(probe)) {
-          return false;
-        }
-        _broadIdentityMaps[map] = true;
-        return true;
+        final bool isIdentity = !map.containsKey(probe);
+        _broadIdentityMaps[map] = isIdentity;
+        return isIdentity;
       }
     }
   }
@@ -108,10 +124,16 @@ bool? _probeExternalStringIdentity(final Map<dynamic, dynamic> map) {
 /// Caches identity-map classification once on externally constructed maps when
 /// they receive overflow or conflict metadata, keeping hot-path checks free of
 /// `runtimeType` and `Set<Type>` lookups.
-void _cacheExternalIdentityMap(final Map<dynamic, dynamic> map) {
+///
+/// When [candidateKey] is provided (after inserting a newly generated or
+/// conflict key), probes only that key without scanning existing entries.
+void _cacheExternalIdentityMap(
+  final Map<dynamic, dynamic> map, {
+  final String? candidateKey,
+}) {
   if (_pureIdentityMaps[map] == true ||
       _hybridIdentityMaps[map] == true ||
-      _broadIdentityMaps[map] == true) {
+      _broadIdentityMaps[map] != null) {
     return;
   }
   final Type type = map.runtimeType;
@@ -126,7 +148,7 @@ void _cacheExternalIdentityMap(final Map<dynamic, dynamic> map) {
   } else if (_broadIdentityMapTypes.contains(type)) {
     _broadIdentityMaps[map] = true;
   } else {
-    _probeExternalStringIdentity(map);
+    _probeExternalStringIdentity(map, candidateKey: candidateKey);
   }
 }
 
@@ -144,10 +166,12 @@ bool _isPureIdentityMap(final Map<dynamic, dynamic> map) =>
 /// classification ([_usesGeneratedKeyRefs]) at overflow marking time.
 ///
 /// Ordinary value-equality maps, hybrid maps, `SplayTreeMap`, and unclassified
-/// maps without a probeable `String` key (`length > 1`) drop attached refs and
-/// stay value-based (matching Stage D checkpoint `B`). External callers pass
-/// through [Utils.markOverflowBigInt], which defensively copies incoming sets
-/// into owned mutable containers; internal callers pass fresh owned sets
+/// maps without a probeable `String` key (`length > 1`) drop attached refs at
+/// marking time (matching Stage D checkpoint `B`); an initially unclassified
+/// identity map still switches to exact reference tracking once it receives a
+/// probeable generated key via [_recordOverflowGenerated]. External callers
+/// pass through [Utils.markOverflowBigInt], which defensively copies incoming
+/// sets into owned mutable containers; internal callers pass fresh owned sets
 /// directly into [_markOverflowBigInt] with zero copy.
 Set<String>? _normalizeGeneratedKeyRefs(
   final Map<dynamic, dynamic> obj,
@@ -334,8 +358,8 @@ void _recordOverflowGenerated(
   if (index <= Utils.maxSafeArrayIndex) return;
   final Set<BigInt> indices = _overflowGeneratedIndices[map] ??= <BigInt>{};
   indices.add(index);
-  if (!_usesGeneratedKeyRefs(map)) {
-    _cacheExternalIdentityMap(map);
+  if (!_usesGeneratedKeyRefs(map) && _broadIdentityMaps[map] == null) {
+    _cacheExternalIdentityMap(map, candidateKey: keyStr);
   }
   if (_usesGeneratedKeyRefs(map)) {
     final Set<String> refs =

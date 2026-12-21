@@ -1,4 +1,4 @@
-import 'dart:collection' show HashMap, LinkedHashMap, SplayTreeMap;
+import 'dart:collection' show HashMap, LinkedHashMap, MapBase, SplayTreeMap;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:qs_dart/src/models/undefined.dart';
@@ -6,6 +6,72 @@ import 'package:qs_dart/src/utils.dart';
 import 'package:test/test.dart';
 
 String _fresh(final String s) => String.fromCharCodes(s.codeUnits);
+
+final class _CountingMap<K, V> extends MapBase<K, V> {
+  _CountingMap(this._inner);
+
+  final Map<K, V> _inner;
+  int keyScans = 0;
+  int keyVisits = 0;
+
+  void resetCounts() {
+    keyScans = 0;
+    keyVisits = 0;
+  }
+
+  @override
+  int get length => _inner.length;
+
+  @override
+  bool containsKey(final Object? key) => _inner.containsKey(key);
+
+  @override
+  V? operator [](final Object? key) => _inner[key];
+
+  @override
+  void operator []=(final K key, final V value) {
+    _inner[key] = value;
+  }
+
+  @override
+  void clear() => _inner.clear();
+
+  @override
+  Iterable<K> get keys => _CountingKeys<K>(this, _inner.keys);
+
+  @override
+  V? remove(final Object? key) => _inner.remove(key);
+}
+
+final class _CountingKeys<K> extends Iterable<K> {
+  _CountingKeys(this._owner, this._inner);
+
+  final _CountingMap<K, dynamic> _owner;
+  final Iterable<K> _inner;
+
+  @override
+  Iterator<K> get iterator {
+    _owner.keyScans++;
+    return _CountingIterator<K>(_owner, _inner.iterator);
+  }
+}
+
+final class _CountingIterator<K> implements Iterator<K> {
+  _CountingIterator(this._owner, this._inner);
+
+  final _CountingMap<K, dynamic> _owner;
+  final Iterator<K> _inner;
+
+  @override
+  K get current => _inner.current;
+
+  @override
+  bool moveNext() {
+    final bool hasNext = _inner.moveNext();
+    if (hasNext) _owner.keyVisits++;
+    return hasNext;
+  }
+}
 
 void main() {
   group('Stage D5 (DART-M3): raw Map.identity() metadata preservation', () {
@@ -1076,6 +1142,115 @@ void main() {
         expect(shifted['0'], equals('head'));
         expect(shifted['1'], equals(t0));
         expect(shifted[(idx + BigInt.one).toString()], equals(t1));
+      }
+    });
+
+    test(
+        'unlisted ordinary typed maps negatively cache value equality and avoid prefix rescans on append and conflict merge (Astra Recheck #3 Medium & Opus I1)',
+        () {
+      final DateTime v = DateTime.utc(2000);
+
+      for (final int k in <int>[64, 256, 1024]) {
+        // 1. Overflow append above maxSafeArrayIndex with integer prefix:
+        // zero key scans after initial marking.
+        final _CountingMap<dynamic, DateTime> intAppend =
+            _CountingMap<dynamic, DateTime>(
+          <dynamic, DateTime>{for (int i = 0; i < k; i++) i: v},
+        );
+        Utils.markOverflowBigInt(intAppend, Utils.maxSafeArrayIndex);
+        intAppend.resetCounts();
+        Utils.combine(intAppend, List<DateTime>.filled(k, v));
+        expect(Utils.getOverflowGeneratedIndices(intAppend)?.length, equals(k));
+        expect(intAppend.keyScans, equals(0), reason: 'intAppend k=$k');
+        expect(intAppend.keyVisits, equals(0), reason: 'intAppend k=$k');
+
+        // 2. Overflow append above maxSafeArrayIndex with 1-char String prefix:
+        // zero key scans after initial marking.
+        final _CountingMap<String, DateTime> charAppend =
+            _CountingMap<String, DateTime>(
+          <String, DateTime>{
+            for (int i = 0; i < k; i++) String.fromCharCode(256 + i): v,
+          },
+        );
+        Utils.markOverflowBigInt(charAppend, Utils.maxSafeArrayIndex);
+        charAppend.resetCounts();
+        Utils.combine(charAppend, List<DateTime>.filled(k, v));
+        expect(
+            Utils.getOverflowGeneratedIndices(charAppend)?.length, equals(k));
+        expect(charAppend.keyScans, equals(0), reason: 'charAppend k=$k');
+        expect(charAppend.keyVisits, equals(0), reason: 'charAppend k=$k');
+
+        // 3. Conflict merge with integer prefix and increasing numeric keys:
+        // linear key scans (no per-key prefix rescan) and actual reuse.
+        final _CountingMap<dynamic, DateTime> conflictTarget =
+            _CountingMap<dynamic, DateTime>(
+          <dynamic, DateTime>{for (int i = 0; i < k; i++) i: v},
+        );
+        Utils.markConflict(conflictTarget, BigInt.zero);
+        conflictTarget.resetCounts();
+        final Map<String, DateTime> src = <String, DateTime>{
+          for (int i = 0; i < k; i++) '${i + 10}': v,
+        };
+        final Map<dynamic, dynamic> merged = Utils.merge(
+          conflictTarget,
+          src,
+          const DecodeOptions(),
+          null,
+          true,
+          Set<Object>.identity()..add(conflictTarget),
+          Map<Object, Object>.identity(),
+        ) as Map<dynamic, dynamic>;
+        expect(identical(conflictTarget, merged), isTrue);
+        expect(conflictTarget.length, equals(k * 2));
+        expect(conflictTarget.keyScans, lessThanOrEqualTo(2),
+            reason: 'conflict k=$k');
+        expect(conflictTarget.keyVisits, lessThanOrEqualTo(k * 2),
+            reason: 'conflict k=$k');
+      }
+
+      // 4. Late identity classification control: an initially empty or
+      // integer-prefix uncached identity map still switches to exact ref mode
+      // on its first generated key write without scanning the prefix.
+      if (hasDistinctStrings) {
+        for (final Map<dynamic, DateTime> Function() factory
+            in <Map<dynamic, DateTime> Function()>[
+          () => Map<dynamic, DateTime>.identity()..[0] = v,
+          () => LinkedHashMap<dynamic, DateTime>(
+                equals: (final dynamic a, final dynamic b) => identical(a, b),
+                hashCode: identityHashCode,
+              )..[0] = v,
+        ]) {
+          final _CountingMap<dynamic, DateTime> idMap =
+              _CountingMap<dynamic, DateTime>(factory());
+          Utils.markOverflowBigInt(idMap, Utils.maxSafeArrayIndex);
+          idMap.resetCounts();
+
+          Utils.combine(idMap, v);
+          // Candidate-key probe classified identity without scanning keys.
+          expect(idMap.keyScans, equals(0));
+          expect(idMap.keyVisits, equals(0));
+          final String genKey = idMap.keys
+              .whereType<String>()
+              .singleWhere((final String s) => s == idx.toString());
+          expect(
+            identical(Utils.getOverflowGeneratedKeyRefs(idMap)!.single, genKey),
+            isTrue,
+          );
+          final DateTime vExplicit = DateTime.utc(2025);
+          final String expTwin = _fresh(genKey);
+          idMap['0'] = v;
+          idMap[expTwin] = vExplicit;
+          final Map<dynamic, dynamic> shifted =
+              Utils.merge('head', idMap) as Map<dynamic, dynamic>;
+          expect(shifted[expTwin], equals(vExplicit));
+          expect(
+            shifted.entries
+                .singleWhere((final MapEntry<dynamic, dynamic> e) =>
+                    e.key == (idx + BigInt.one).toString())
+                .value,
+            equals(v),
+          );
+        }
       }
     });
   });
