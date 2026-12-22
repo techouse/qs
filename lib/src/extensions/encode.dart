@@ -43,6 +43,15 @@ extension _$Encode on QS {
   /// Exact runtime types of built-in Dart `List` implementations across VM,
   /// AOT, `dart2js`, and Dart 3.0.0. Custom `List` subclasses, views such as
   /// `UnmodifiableListView`, `Set`s, and lazy `Iterable`s are excluded.
+  ///
+  /// This is a finite allowlist: built-in lists with any other element type
+  /// are walked on every visit as before (correct, but not memoised).
+  ///
+  /// SDK limitation: Dart has no non-overridable way to read an object's
+  /// class. A user class that implements `List` and overrides `runtimeType`
+  /// to return one of these exact types is indistinguishable from a built-in
+  /// list (on the VM built-in lists are themselves `ListBase`s), so such a
+  /// class can be memoised as if it were built-in.
   static final Set<Type> _trustedListTypes = <Type>{
     _dynGrowableListType,
     List<dynamic>.filled(0, null).runtimeType,
@@ -80,6 +89,10 @@ extension _$Encode on QS {
     <Iterable<dynamic>>[].runtimeType,
     <Iterable<Object?>>[].runtimeType,
     <Iterable<Object>>[].runtimeType,
+    <List<dynamic>?>[].runtimeType,
+    <List<Object?>?>[].runtimeType,
+    <Iterable<dynamic>?>[].runtimeType,
+    <Iterable<Object?>?>[].runtimeType,
   };
 
   static bool _isTrustedCleanList(final Object value) {
@@ -120,8 +133,8 @@ extension _$Encode on QS {
   }) {
     if (value is! Iterable) {
       if (value is DateTime) {
+        prepState?.invalidate();
         if (config.serializeDate != null) {
-          prepState?.invalidate();
           return config.serializeDate!(value);
         }
         return value.toIso8601String();
@@ -129,160 +142,169 @@ extension _$Encode on QS {
       return value;
     }
 
-    final bool ownsState = prepState == null;
-    final _CommaDatePrepState state = prepState ?? _CommaDatePrepState();
-    final bool hasDepthLimit = config.depth != double.infinity;
-
+    if (prepState != null) {
+      return _prepareJoined(value, config, level, prepState);
+    }
+    final _CommaDatePrepState state = _CommaDatePrepState();
     try {
-      if (state.cachingActive && !state.cacheDisabled) {
-        final int? cachedRoot = state.cleanMeta?[value];
-        if (cachedRoot != null) {
-          // Shared `prepState` is only reused across top-level siblings at the
-          // same `level`, so a cached root has already passed depth validation.
-          state.lastTopLevelInert = (cachedRoot & 1) != 0;
-          return value;
-        }
-      }
-
-      final bool rootTrusted;
-      if (state.cachingActive && !state.cacheDisabled) {
-        rootTrusted = _isTrustedCleanList(value);
-        if (!rootTrusted) {
-          state.invalidate();
-        }
-      } else {
-        rootTrusted = false;
-      }
-
-      final Set<Object> ancestors = HashSet<Object>.identity();
-      final List<_Joining> stack = <_Joining>[];
-
-      void enter(final Iterable<dynamic> source, final bool cacheable) {
-        ancestors.add(source);
-        final _Joining frame = _Joining(source, cacheable: cacheable);
-        stack.add(frame);
-        if (frame.items.isNotEmpty &&
-            hasDepthLimit &&
-            level + stack.length > config.depth) {
-          throw RangeError(
-            'Input depth exceeded depth option of ${config.depth}',
-          );
-        }
-      }
-
-      enter(value, rootTrusted);
-      while (true) {
-        final _Joining frame = stack.last;
-        if (frame.index < frame.items.length) {
-          final dynamic element = frame.items[frame.index];
-          if (element is! Iterable) {
-            frame.work++;
-            if (element is DateTime) {
-              if (config.serializeDate != null && !state.cacheDisabled) {
-                state.invalidate();
-              }
-              frame.cacheable = false;
-              frame.accept(
-                config.serializeDate?.call(element) ??
-                    element.toIso8601String(),
-              );
-            } else {
-              if (frame.inertForJoin && !_isInertCommaScalar(element)) {
-                frame.inertForJoin = false;
-              }
-              frame.accept(element);
-            }
-          } else if (ancestors.contains(element)) {
-            frame.work++;
-            frame.cacheable = false;
-            frame.accept('');
-          } else if (!state.cachingActive || state.cacheDisabled) {
-            enter(element, false);
-          } else {
-            final int? cachedChild = state.cleanMeta?[element];
-            if (cachedChild != null) {
-              final int cachedDepth = cachedChild >> 1;
-              if (cachedDepth > 0 &&
-                  hasDepthLimit &&
-                  level + stack.length + cachedDepth > config.depth) {
-                throw RangeError(
-                  'Input depth exceeded depth option of ${config.depth}',
-                );
-              }
-              final int childTotal = 1 + cachedDepth;
-              if (childTotal > frame.maxSubtreeDepth) {
-                frame.maxSubtreeDepth = childTotal;
-              }
-              if ((cachedChild & 1) == 0) {
-                frame.inertForJoin = false;
-              }
-              frame.work += _minCacheSubtreeWork;
-              frame.accept(element);
-            } else {
-              final bool childTrusted = _isTrustedCleanList(element);
-              if (!childTrusted) {
-                state.invalidate();
-                frame.cacheable = false;
-              }
-              enter(element, childTrusted);
-            }
-          }
-          continue;
-        }
-
-        stack.removeLast();
-        ancestors.remove(frame.source);
-        final bool changed = frame.copy != null;
-        final dynamic done = frame.copy ?? frame.source;
-        if (!changed &&
-            !state.cacheDisabled &&
-            frame.work >= _minCacheSubtreeWork) {
-          if (state.cachingActive) {
-            if (frame.cacheable) {
-              final Map<Object, int> meta =
-                  state.cleanMeta ??= HashMap<Object, int>.identity();
-              meta[frame.source] =
-                  (frame.maxSubtreeDepth << 1) | (frame.inertForJoin ? 1 : 0);
-            }
-          } else {
-            final Set<Object> seen = state.seen ??= HashSet<Object>.identity();
-            if (!seen.add(frame.source)) {
-              state.cachingActive = true;
-            }
-          }
-        }
-        if (stack.isEmpty) {
-          state.lastTopLevelInert = !changed && frame.inertForJoin;
-          return done;
-        }
-        final _Joining parent = stack.last;
-        parent.work += frame.work;
-        final int childTotal = 1 + frame.maxSubtreeDepth;
-        if (childTotal > parent.maxSubtreeDepth) {
-          parent.maxSubtreeDepth = childTotal;
-        }
-        if (!frame.inertForJoin) {
-          parent.inertForJoin = false;
-        }
-        if (changed || !frame.cacheable) {
-          parent.cacheable = false;
-        }
-        parent.accept(done);
-      }
+      return _prepareJoined(value, config, level, state);
     } finally {
-      if (ownsState) {
+      state.invalidate();
+    }
+  }
+
+  /// The walk behind [_serializeJoined] for an `Iterable` [value]. Kept out
+  /// of any `try` block so its locals stay in registers.
+  static dynamic _prepareJoined(
+    final Iterable<dynamic> value,
+    final EncodeConfig config,
+    final int level,
+    final _CommaDatePrepState state,
+  ) {
+    final bool hasDepthLimit = config.depth != double.infinity;
+    if (state.cachingActive && !state.cacheDisabled) {
+      final int? cachedRoot = state.cleanMeta?[value];
+      if (cachedRoot != null) {
+        // Shared `prepState` is only reused across top-level siblings at the
+        // same `level`, so a cached root has already passed depth validation.
+        state.lastTopLevelInert = (cachedRoot & 1) != 0;
+        state.lastTopLevelDepth = cachedRoot >> 1;
+        return value;
+      }
+    }
+
+    final bool rootTrusted;
+    if (state.cachingActive && !state.cacheDisabled) {
+      rootTrusted = _isTrustedCleanList(value);
+      if (!rootTrusted) {
         state.invalidate();
       }
+    } else {
+      rootTrusted = false;
+    }
+
+    final Set<Object> ancestors = HashSet<Object>.identity();
+    final List<_Joining> stack = <_Joining>[];
+
+    void enter(final Iterable<dynamic> source, final bool cacheable) {
+      ancestors.add(source);
+      final _Joining frame = _Joining(source, cacheable: cacheable);
+      stack.add(frame);
+      final bool nonEmpty = frame.items.isNotEmpty;
+      if (nonEmpty) frame.maxSubtreeDepth = 1;
+      if (nonEmpty && hasDepthLimit && level + stack.length > config.depth) {
+        throw RangeError(
+          'Input depth exceeded depth option of ${config.depth}',
+        );
+      }
+    }
+
+    enter(value, rootTrusted);
+    while (true) {
+      final _Joining frame = stack.last;
+      if (frame.index < frame.items.length) {
+        final dynamic element = frame.items[frame.index];
+        if (element is! Iterable) {
+          if (element is DateTime) {
+            state.sawDate = true;
+            if (!state.cacheDisabled) {
+              state.invalidate();
+            }
+            frame.cacheable = false;
+            frame.accept(
+              config.serializeDate?.call(element) ?? element.toIso8601String(),
+            );
+          } else {
+            if (frame.inertForJoin && !_isInertCommaScalar(element)) {
+              frame.inertForJoin = false;
+            }
+            frame.accept(element);
+          }
+        } else if (ancestors.contains(element)) {
+          frame.cacheable = false;
+          frame.accept('');
+        } else if (!state.cachingActive || state.cacheDisabled) {
+          enter(element, false);
+        } else {
+          final int? cachedChild = state.cleanMeta?[element];
+          if (cachedChild != null) {
+            final int cachedDepth = cachedChild >> 1;
+            if (cachedDepth > 0 &&
+                hasDepthLimit &&
+                level + stack.length + cachedDepth > config.depth) {
+              throw RangeError(
+                'Input depth exceeded depth option of ${config.depth}',
+              );
+            }
+            final int childTotal = 1 + cachedDepth;
+            if (childTotal > frame.maxSubtreeDepth) {
+              frame.maxSubtreeDepth = childTotal;
+            }
+            if ((cachedChild & 1) == 0) {
+              frame.inertForJoin = false;
+            }
+            frame.work += _minCacheSubtreeWork;
+            frame.accept(element);
+          } else {
+            final bool childTrusted = _isTrustedCleanList(element);
+            if (!childTrusted) {
+              state.invalidate();
+              frame.cacheable = false;
+            }
+            enter(element, childTrusted);
+          }
+        }
+        continue;
+      }
+
+      stack.removeLast();
+      ancestors.remove(frame.source);
+      // Every element read counts one unit on top of child subtree work.
+      frame.work += frame.index;
+      final bool changed = frame.copy != null;
+      final dynamic done = frame.copy ?? frame.source;
+      if (!changed &&
+          !state.cacheDisabled &&
+          frame.work >= _minCacheSubtreeWork) {
+        state.recordExit(frame, stack);
+      }
+      if (stack.isEmpty) {
+        state.lastTopLevelInert = !changed && frame.inertForJoin;
+        state.lastTopLevelDepth = frame.maxSubtreeDepth;
+        return done;
+      }
+      final _Joining parent = stack.last;
+      parent.work += frame.work;
+      if (frame.work >= _minCacheSubtreeWork) {
+        parent.heavyChild = true;
+      }
+      final int childTotal = 1 + frame.maxSubtreeDepth;
+      if (childTotal > parent.maxSubtreeDepth) {
+        parent.maxSubtreeDepth = childTotal;
+      }
+      if (!frame.inertForJoin) {
+        parent.inertForJoin = false;
+      }
+      if (changed || !frame.cacheable) {
+        parent.cacheable = false;
+      }
+      parent.accept(done);
     }
   }
 
   /// The text of a prepared comma-list element: a nested list is its elements
   /// joined by `,` the way JavaScript joins a nested array, a `Map` is its Dart
   /// text, and `null` inside a list is empty.
+  ///
+  /// With [lazyDepthBound] (the prepared item's depth plus one), no cycle set
+  /// is kept while the walk stays within that depth, which an item unchanged
+  /// since preparation never exceeds. Past it, the active path becomes the
+  /// cycle set; if the path already repeats a list, the walk resumes as if
+  /// that repeat had been skipped, which is what eager tracking does.
   static String _joinedText(
     final dynamic value,
     final EncodeConfig config, {
-    final bool trackCycles = true,
+    final int? lazyDepthBound,
   }) {
     String scalar(final dynamic v) => v is ByteBuffer
         ? _byteBufferToString(v, config.charset)
@@ -291,18 +313,21 @@ extension _$Encode on QS {
     if (value is! Iterable) return scalar(value);
 
     final StringBuffer out = StringBuffer();
-    final Set<Object>? active =
-        trackCycles ? (HashSet<Object>.identity()..add(value)) : null;
-    final List<Object>? sources = trackCycles ? <Object>[value] : null;
+    Set<Object>? active = lazyDepthBound == null
+        ? (HashSet<Object>.identity()..add(value))
+        : null;
+    final List<Object> sources = <Object>[value];
+    // Output length when each list on the path was entered (lazy mode only).
+    final List<int>? marks = lazyDepthBound == null ? null : <int>[0];
     final List<Iterator<dynamic>> stack = <Iterator<dynamic>>[value.iterator];
     bool first = true;
     while (stack.isNotEmpty) {
       final Iterator<dynamic> items = stack.last;
       if (!items.moveNext()) {
         stack.removeLast();
-        if (active != null) {
-          active.remove(sources!.removeLast());
-        }
+        final Object done = sources.removeLast();
+        active?.remove(done);
+        marks?.removeLast();
         // An empty list still occupied its place in the parent.
         first = false;
         continue;
@@ -312,9 +337,28 @@ extension _$Encode on QS {
       final dynamic item = items.current;
       if (item is Iterable) {
         if (active == null || active.add(item)) {
-          sources?.add(item);
+          sources.add(item);
+          marks?.add(out.length);
           stack.add(item.iterator);
           first = true;
+          if (active == null && stack.length > lazyDepthBound!) {
+            final Set<Object> path = HashSet<Object>.identity();
+            int repeat = 0;
+            while (repeat < sources.length && path.add(sources[repeat])) {
+              repeat++;
+            }
+            if (repeat < sources.length) {
+              final String kept = out.toString().substring(0, marks![repeat]);
+              out
+                ..clear()
+                ..write(kept);
+              sources.length = repeat;
+              marks.length = repeat;
+              stack.length = repeat;
+              first = false;
+            }
+            active = path;
+          }
         }
       } else if (item != null) {
         out.write(scalar(item));
@@ -540,19 +584,17 @@ extension _$Encode on QS {
               // Each item is encoded on its own and the separator is a literal
               // comma (Node qs 6.17.2), so a comma inside an item stays `%2C`.
               // Share one per-pass clean cache across top-level elements only
-              // when the outer list itself is trusted and has multiple items
               // without a custom encoder (which can run arbitrary mutations
-              // between elements); invalidate deterministically in `finally`.
-              final _CommaDatePrepState? prepState =
-                  !config.customEncoder && _isTrustedCleanList(filteredItems)
-                      ? _CommaDatePrepState()
-                      : null;
+              // between elements). The outer list's trust is checked only if
+              // caching activates; invalidate deterministically in `finally`.
+              final _CommaDatePrepState? prepState = !config.customEncoder
+                  ? _CommaDatePrepState(filteredItems)
+                  : null;
               final StringBuffer joined = StringBuffer();
               try {
-                final bool trackJoinCycles =
-                    config.serializeDate != null || config.customEncoder;
                 for (int i = 0; i < filteredItems.length; i++) {
                   if (i > 0) joined.write(',');
+                  prepState?.sawDate = false;
                   final dynamic item = _serializeJoined(
                     filteredItems[i],
                     config,
@@ -569,10 +611,20 @@ extension _$Encode on QS {
                       !itemInert) {
                     prepState.invalidate();
                   }
-                  final bool checkCycles = trackJoinCycles || !itemInert;
+                  // Preparation removed every cycle. Only user code that ran
+                  // since (a date serializer, or `toString` while rendering a
+                  // non-inert item) can add one before the item is rendered.
+                  final int? lazyDepthBound =
+                      prepState == null || prepState.sawDate || !itemInert
+                          ? null
+                          : prepState.lastTopLevelDepth + 1;
                   if (config.encoder == null) {
                     joined.write(
-                      _joinedText(item, config, trackCycles: checkCycles),
+                      _joinedText(
+                        item,
+                        config,
+                        lazyDepthBound: lazyDepthBound,
+                      ),
                     );
                     continue;
                   }
@@ -581,7 +633,11 @@ extension _$Encode on QS {
                   joined.write(
                     config.encoder!(
                       !config.customEncoder && (item is Iterable || item is Map)
-                          ? _joinedText(item, config, trackCycles: checkCycles)
+                          ? _joinedText(
+                              item,
+                              config,
+                              lazyDepthBound: lazyDepthBound,
+                            )
                           : item,
                     ),
                   );
@@ -902,11 +958,65 @@ extension _$Encode on QS {
 /// container identity so unshared trees incur zero `.runtimeType` or cache-map
 /// overhead. Each entry encodes `(maxSubtreeDepth << 1) | inertBit`.
 final class _CommaDatePrepState {
+  _CommaDatePrepState([this.outer]);
+
+  /// The comma list whose elements share this state, if any. Its element
+  /// access runs between preparation walks, so it must be trusted too.
+  final List<dynamic>? outer;
   Set<Object>? seen;
   Map<Object, int>? cleanMeta;
   bool cachingActive = false;
   bool cacheDisabled = false;
   bool lastTopLevelInert = true;
+
+  /// Maximum non-empty nesting depth of the last prepared top-level list.
+  int lastTopLevelDepth = 0;
+
+  /// Whether a `DateTime` was prepared (possibly running user code) since
+  /// the caller last reset it.
+  bool sawDate = false;
+
+  /// Records a finished, unchanged [frame] above the work threshold: as a
+  /// clean entry once caching is active, otherwise for duplicate detection.
+  /// Kept out of line so the walk loop stays small.
+  @pragma('vm:never-inline')
+  @pragma('dart2js:never-inline')
+  void recordExit(final _Joining frame, final List<_Joining> openFrames) {
+    if (cachingActive) {
+      if (frame.cacheable) {
+        (cleanMeta ??= HashMap<Object, int>.identity())[frame.source] =
+            (frame.maxSubtreeDepth << 1) | (frame.inertForJoin ? 1 : 0);
+      }
+    } else if (!frame.heavyChild) {
+      // Only the lowest frames above the work threshold are recorded: any
+      // repeated subgraph above the threshold repeats one of them, and
+      // unshared chains then cost one insertion, not one per frame.
+      if (!(seen ??= HashSet<Object>.identity()).add(frame.source)) {
+        // Frames still open were entered before caching, without a trust
+        // check. Their element access may run user code later in this walk,
+        // so caching starts only if every one is trusted.
+        activate(openFrames);
+      }
+    }
+  }
+
+  /// Starts caching after the first repeated subgraph, but only when no
+  /// open frame (nor [outer]) can run user code on element access;
+  /// otherwise caching stays off for the rest of this walk.
+  void activate(final List<_Joining> openFrames) {
+    final List<dynamic>? outer = this.outer;
+    if (outer != null && !_$Encode._isTrustedCleanList(outer)) {
+      invalidate();
+      return;
+    }
+    for (int i = 0; i < openFrames.length; i++) {
+      if (!_$Encode._isTrustedCleanList(openFrames[i].source)) {
+        invalidate();
+        return;
+      }
+    }
+    cachingActive = true;
+  }
 
   void invalidate() {
     cacheDisabled = true;
@@ -920,9 +1030,7 @@ final class _CommaDatePrepState {
 /// One list being walked by `_$Encode._serializeJoined`.
 final class _Joining {
   _Joining(this.source, {required this.cacheable})
-      : items = source is List ? source : source.toList(growable: false) {
-    maxSubtreeDepth = items.isEmpty ? 0 : 1;
-  }
+      : items = source is List ? source : source.toList(growable: false);
 
   final Iterable<dynamic> source;
   final List<dynamic> items;
@@ -931,7 +1039,12 @@ final class _Joining {
   bool cacheable;
   bool inertForJoin = true;
   int work = 1;
-  late int maxSubtreeDepth;
+
+  /// Whether a child frame reached the memoisation work threshold.
+  bool heavyChild = false;
+
+  /// Set to 1 by `enter` when [items] is non-empty.
+  int maxSubtreeDepth = 0;
 
   /// Records the prepared form of the current element.
   void accept(final dynamic prepared) {
