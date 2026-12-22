@@ -55,13 +55,10 @@ extension _$Encode on QS {
     final int level, [
     final _CommaCache? shared,
   ]) {
-    String serialize(final DateTime date) =>
-        config.serializeDate?.call(date) ?? date.toIso8601String();
-
     if (value is! Iterable) {
       // The caller turns this value into text next.
       if (!_CommaCache.isInert(value)) shared?.invalidate();
-      return value is DateTime ? serialize(value) : value;
+      return value is DateTime ? _dateText(value, config) : value;
     }
 
     final _CommaCache cache = shared ?? _CommaCache();
@@ -77,13 +74,6 @@ extension _$Encode on QS {
     // may have changed what they contain, so they are not recorded.
     int tainted = 0;
 
-    void checkDepth(final int depth) {
-      if (level + depth > config.depth) {
-        throw RangeError(
-            'Input depth exceeded depth option of ${config.depth}');
-      }
-    }
-
     Iterable<dynamic> source = value;
     ancestors.add(source);
     while (true) {
@@ -93,7 +83,7 @@ extension _$Encode on QS {
       List<dynamic> items = frame.items;
       if (items.isNotEmpty && hasDepthLimit) {
         frame.depth = 1;
-        checkDepth(stack.length);
+        _checkDepth(level + stack.length, config);
       }
 
       int index = 0;
@@ -112,7 +102,7 @@ extension _$Encode on QS {
               }
               ancestors.remove(element);
               if (hasDepthLimit) {
-                checkDepth(stack.length + depth);
+                _checkDepth(level + stack.length + depth, config);
                 frame.includeChild(depth);
               }
             } else {
@@ -121,7 +111,7 @@ extension _$Encode on QS {
           } else if (element is DateTime) {
             cache.invalidate();
             tainted = stack.length;
-            prepared = serialize(element);
+            prepared = _dateText(element, config);
           }
           if (!identical(prepared, items[index])) {
             frame.replace(index, prepared);
@@ -152,6 +142,15 @@ extension _$Encode on QS {
         if (!identical(done, items[index])) frame.replace(index, done);
         index++;
       }
+    }
+  }
+
+  static String _dateText(final DateTime date, final EncodeConfig config) =>
+      config.serializeDate?.call(date) ?? date.toIso8601String();
+
+  static void _checkDepth(final int depth, final EncodeConfig config) {
+    if (depth > config.depth) {
+      throw RangeError('Input depth exceeded depth option of ${config.depth}');
     }
   }
 
