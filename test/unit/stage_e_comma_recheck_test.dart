@@ -369,6 +369,82 @@ void main() {
     });
   });
 
+  group('Stage E3a recheck M3: switch from the plain to the memoised walk', () {
+    List<dynamic> shared() => List<dynamic>.filled(20, 's', growable: true);
+    final String text = List<String>.filled(20, 's').join(',');
+
+    String encode(final List<dynamic> a, {final int? depth}) => QS.encode(
+          {'a': a},
+          EncodeOptions(
+            listFormat: ListFormat.comma,
+            encode: false,
+            serializeDate: (final DateTime d) => 'D${d.year}',
+          ).copyWith(depth: depth),
+        );
+
+    test('changes made to an open list before the switch are kept', () {
+      final List<dynamic> s = shared();
+      final List<dynamic> open = <dynamic>['h'];
+      open.addAll(<dynamic>[open, s, s, open, s, 't']);
+      expect(
+        encode(<dynamic>[
+          <dynamic>[open, 'z']
+        ]),
+        equals('a=h,,$text,$text,,$text,t,z'),
+      );
+      expect(open[1], same(open));
+    });
+
+    test('a date after the switch is serialized on every visit', () {
+      final List<dynamic> s = shared();
+      final List<dynamic> dated = <dynamic>[s, DateTime.utc(2027)];
+      expect(
+        encode(<dynamic>[
+          <dynamic>[s, s, dated, dated],
+          dated,
+        ]),
+        equals('a=$text,$text,$text,D2027,$text,D2027,$text,D2027'),
+      );
+    });
+
+    test('depth limits hold for open, cached and new lists', () {
+      final List<dynamic> s = shared();
+      final List<dynamic> nested = <dynamic>[
+        s,
+        s,
+        <dynamic>[
+          s,
+          <dynamic>[s]
+        ]
+      ];
+      final List<dynamic> fresh = <dynamic>[
+        s,
+        s,
+        <dynamic>[
+          <dynamic>[
+            <dynamic>['n']
+          ]
+        ]
+      ];
+      for (final List<dynamic> list in <List<dynamic>>[nested, fresh]) {
+        expect(
+          () => encode(<dynamic>[list], depth: 4),
+          throwsA(isA<RangeError>()),
+        );
+        expect(
+          encode(<dynamic>[list], depth: 5),
+          equals(encode(<dynamic>[list])),
+        );
+      }
+    });
+
+    test('a repeated element shares its cache with later siblings', () {
+      final List<dynamic> s = shared();
+      expect(encode(<dynamic>[s, s, s, 'x', s]),
+          equals('a=$text,$text,$text,x,$text'));
+    });
+  });
+
   group('Stage E3a recheck L1: nullable generic built-in lists', () {
     test('nullable element-type DAGs keep exact output and identity', () {
       dynamic iterDag = <dynamic>['x'];
