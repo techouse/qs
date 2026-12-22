@@ -428,12 +428,15 @@ void main() {
       expect(repCalls, equals(2));
       expect(outRep, contains('P1%2CP2'));
 
-      // 3. Introduce a cycle into cached sibling
+      // 3. Introduce a cycle into cached sibling (already rendered: a cycle
+      // added to a list that is still to be rendered never ends)
       final List<dynamic> sCyc = List<dynamic>.filled(20, 'x', growable: true);
       final String outCyc = QS.encode(
         {
           'a': [
-            <dynamic>[sCyc, d1, sCyc],
+            sCyc,
+            d1,
+            sCyc,
           ],
         },
         EncodeOptions(

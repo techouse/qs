@@ -36,83 +36,6 @@ extension _$Encode on QS {
           ? utf8.decode(buffer.asUint8List(), allowMalformed: true)
           : latin1.decode(buffer.asUint8List());
 
-  /// Work (lists entered plus elements read) below which a clean subgraph is
-  /// walked again rather than cached, or remembered to find a repeat.
-  static const int _minCacheSubtreeWork = 16;
-
-  static final Type _dynGrowableListType = <dynamic>[].runtimeType;
-
-  /// Exact runtime types of built-in Dart `List` implementations across VM,
-  /// AOT, `dart2js`, and Dart 3.0.0. Custom `List` subclasses, views such as
-  /// `UnmodifiableListView`, `Set`s, and lazy `Iterable`s are excluded.
-  ///
-  /// This is a finite allowlist: built-in lists with any other element type
-  /// are walked on every visit as before (correct, but not memoised).
-  ///
-  /// SDK limitation: Dart has no non-overridable way to read an object's
-  /// class. A user class that implements `List` and overrides `runtimeType`
-  /// to return one of these exact types is indistinguishable from a built-in
-  /// list (on the VM built-in lists are themselves `ListBase`s), so such a
-  /// class can be memoised as if it were built-in.
-  static final Set<Type> _trustedListTypes = <Type>{
-    _dynGrowableListType,
-    List<dynamic>.filled(0, null).runtimeType,
-    List<dynamic>.unmodifiable(const <dynamic>[]).runtimeType,
-    const <dynamic>[].runtimeType,
-    <Object?>[].runtimeType,
-    List<Object?>.filled(0, null).runtimeType,
-    List<Object?>.unmodifiable(const <Object?>[]).runtimeType,
-    const <Object?>[].runtimeType,
-    <Object>[].runtimeType,
-    List<Object>.filled(0, 0).runtimeType,
-    List<Object>.unmodifiable(const <Object>[]).runtimeType,
-    const <Object>[].runtimeType,
-    <String>[].runtimeType,
-    List<String>.filled(0, '').runtimeType,
-    List<String>.unmodifiable(const <String>[]).runtimeType,
-    const <String>[].runtimeType,
-    <String?>[].runtimeType,
-    <int>[].runtimeType,
-    <int?>[].runtimeType,
-    <double>[].runtimeType,
-    <double?>[].runtimeType,
-    <num>[].runtimeType,
-    <num?>[].runtimeType,
-    <bool>[].runtimeType,
-    <bool?>[].runtimeType,
-    <DateTime>[].runtimeType,
-    <DateTime?>[].runtimeType,
-    <List<dynamic>>[].runtimeType,
-    List<List<dynamic>>.filled(0, const <dynamic>[]).runtimeType,
-    <List<Object?>>[].runtimeType,
-    <List<Object>>[].runtimeType,
-    <List<String>>[].runtimeType,
-    <List<String?>>[].runtimeType,
-    <Iterable<dynamic>>[].runtimeType,
-    <Iterable<Object?>>[].runtimeType,
-    <Iterable<Object>>[].runtimeType,
-    <List<dynamic>?>[].runtimeType,
-    <List<Object?>?>[].runtimeType,
-    <Iterable<dynamic>?>[].runtimeType,
-    <Iterable<Object?>?>[].runtimeType,
-  };
-
-  static bool _isTrustedCleanList(final Object value) {
-    if (value is! List || value is UnmodifiableListView || value is TypedData) {
-      return false;
-    }
-    final Type runtimeType = value.runtimeType;
-    return identical(runtimeType, _dynGrowableListType) ||
-        _trustedListTypes.contains(runtimeType);
-  }
-
-  static bool _isInertCommaScalar(final dynamic value) =>
-      value == null ||
-      value is String ||
-      value is num ||
-      value is bool ||
-      value is ByteBuffer;
-
   /// Prepares one element of a comma-format list, as Node `qs` does before it
   /// calls the encoder: a `DateTime` becomes its serialized text, also inside
   /// nested lists, and an `Iterable` that is already being joined becomes `''`,
@@ -123,82 +46,56 @@ extension _$Encode on QS {
   /// deeply nested input cannot overflow the call stack, and it stops at
   /// [EncodeConfig.depth] like the rest of the encoder.
   ///
-  /// Trusted built-in `List` subgraphs that complete acyclic, unchanged, and
-  /// without user callbacks are memoised by object identity for the lifetime of
-  /// this preparation pass together with their maximum non-empty subtree depth
-  /// (so reuse at a deeper level preserves [EncodeConfig.depth] identically).
+  /// A list that is reached often is walked only a few times, see
+  /// [_CommaCache]. [shared] is the cache of the comma list [value] is in, or
+  /// `null` if user code can run between its elements unseen.
   static dynamic _serializeJoined(
     final dynamic value,
     final EncodeConfig config,
-    final int level, {
-    final _CommaDatePrepState? prepState,
-  }) {
+    final int level, [
+    final _CommaCache? shared,
+  ]) {
+    String serialize(final DateTime date) =>
+        config.serializeDate?.call(date) ?? date.toIso8601String();
+
     if (value is! Iterable) {
-      if (value is DateTime) {
-        prepState?.invalidate();
-        if (config.serializeDate != null) {
-          return config.serializeDate!(value);
-        }
-        return value.toIso8601String();
-      }
-      return value;
+      // The caller turns this value into text next.
+      if (!_CommaCache.isInert(value)) shared?.invalidate();
+      return value is DateTime ? serialize(value) : value;
     }
 
-    if (prepState != null) {
-      return _prepareJoined(value, config, level, prepState);
-    }
-    final _CommaDatePrepState state = _CommaDatePrepState();
-    try {
-      return _prepareJoined(value, config, level, state);
-    } finally {
-      state.invalidate();
-    }
-  }
+    final _CommaCache cache = shared ?? _CommaCache();
+    bool known = cache.find(value) != null;
+    if (known && cache.check()) return value;
 
-  /// The walk behind [_serializeJoined] for an `Iterable` [value]. Kept out
-  /// of any `try` block so its locals stay in registers.
-  ///
-  /// This is the ordinary walk: it caches nothing and only looks for a list
-  /// it has already finished once. When it finds one, [_prepareMemoised] takes
-  /// over from the open lists.
-  static dynamic _prepareJoined(
-    final Iterable<dynamic> value,
-    final EncodeConfig config,
-    final int level,
-    final _CommaDatePrepState state,
-  ) {
     final Set<Object> ancestors = HashSet<Object>.identity();
     final List<_Joining> stack = <_Joining>[];
-    if (state.cachingActive) {
-      return _prepareMemoised(value, config, level, state, ancestors, stack);
-    }
-
-    // Without a custom encoder the state is shared by all elements of [outer].
-    // Only then can the root itself repeat, and only then is the result
-    // rendered by [_joinedText], which needs to know whether it is inert.
-    final bool isShared = state.outer != null;
     final bool hasDepthLimit = config.depth != double.infinity;
-    bool detecting = !state.cacheDisabled;
-    bool inert = isShared;
-    int deepest = 0;
-    // Lists entered plus elements read so far, and its value when the last
-    // list above the detection threshold was finished.
-    int visited = 0;
-    int heavyAt = -1;
+    // Lists entered plus elements read, without the part already recorded.
+    int work = 0;
+    // How many of the open lists were open when a date was serialized. That
+    // may have changed what they contain, so they are not recorded.
+    int tainted = 0;
+
+    void checkDepth(final int depth) {
+      if (level + depth > config.depth) {
+        throw RangeError(
+            'Input depth exceeded depth option of ${config.depth}');
+      }
+    }
 
     Iterable<dynamic> source = value;
     ancestors.add(source);
     while (true) {
-      _Joining frame = _Joining(source, visited++);
+      if (!known) cache.enter(source);
+      _Joining frame = _Joining(source, work++, known: known);
       stack.add(frame);
-      if (frame.items.isNotEmpty) {
-        if (stack.length > deepest) deepest = stack.length;
-        if (hasDepthLimit && level + stack.length > config.depth) {
-          throw _joinDepthError(config);
-        }
+      List<dynamic> items = frame.items;
+      if (items.isNotEmpty && hasDepthLimit) {
+        frame.depth = 1;
+        checkDepth(stack.length);
       }
 
-      List<dynamic> items = frame.items;
       int index = 0;
       while (true) {
         if (index < items.length) {
@@ -206,21 +103,25 @@ extension _$Encode on QS {
           dynamic prepared = element;
           if (element is Iterable) {
             if (ancestors.add(element)) {
-              frame.index = index;
-              source = element;
-              break;
+              final int? depth = cache.find(element);
+              if (depth == null || !cache.check()) {
+                known = frame.known || depth != null;
+                frame.index = index;
+                source = element;
+                break;
+              }
+              ancestors.remove(element);
+              if (hasDepthLimit) {
+                checkDepth(stack.length + depth);
+                frame.includeChild(depth);
+              }
+            } else {
+              prepared = '';
             }
-            prepared = '';
           } else if (element is DateTime) {
-            inert = false;
-            if (detecting) {
-              detecting = false;
-              state.invalidate();
-            }
-            prepared = config.serializeDate?.call(element) ??
-                element.toIso8601String();
-          } else if (inert && !_isInertCommaScalar(element)) {
-            inert = false;
+            cache.invalidate();
+            tainted = stack.length;
+            prepared = serialize(element);
           }
           if (!identical(prepared, items[index])) {
             frame.replace(index, prepared);
@@ -231,199 +132,53 @@ extension _$Encode on QS {
 
         stack.removeLast();
         ancestors.remove(frame.source);
-        visited += index;
-        if (detecting && visited - frame.start >= _minCacheSubtreeWork) {
-          // Only the lowest lists above the threshold are recorded: any
-          // repeated subgraph above it repeats one of them, and unshared
-          // chains then cost one insertion, not one per list.
-          if (heavyAt <= frame.start &&
-              frame.copy == null &&
-              (isShared || stack.isNotEmpty) &&
-              !state.recordFinished(frame.source, stack)) {
-            detecting = false;
-          }
-          heavyAt = visited;
+        work += index;
+        if (stack.length < tainted) {
+          tainted = stack.length;
+        } else if (work - frame.start >= _CommaCache.minWork &&
+            frame.copy == null &&
+            (shared != null || stack.isNotEmpty)) {
+          cache.record(frame, work - frame.start);
+          work = frame.start;
         }
+
         final dynamic done = frame.copy ?? frame.source;
-        if (stack.isEmpty) {
-          state.renderDepthBound =
-              inert && frame.copy == null ? deepest + 1 : null;
-          return done;
-        }
-        frame = stack.last..accept(done);
+        if (stack.isEmpty) return done;
+        final int depth = frame.depth;
+        frame = stack.last;
+        if (hasDepthLimit) frame.includeChild(depth);
         items = frame.items;
         index = frame.index;
-        if (state.cachingActive) {
-          return _prepareMemoised(
-            value,
-            config,
-            level,
-            state,
-            ancestors,
-            stack,
-            inert: inert,
-            deepest: deepest,
-          );
-        }
+        if (!identical(done, items[index])) frame.replace(index, done);
+        index++;
       }
     }
   }
-
-  /// Continues [_prepareJoined] with caching: finished clean lists are stored
-  /// in `state.cleanMeta` and not walked again. [open] holds the lists the
-  /// ordinary walk has entered but not finished, outermost first. What they
-  /// contain so far was not measured per list, so they are never cached
-  /// themselves; [inert] and [deepest] sum it up.
-  static dynamic _prepareMemoised(
-    final Iterable<dynamic> value,
-    final EncodeConfig config,
-    final int level,
-    final _CommaDatePrepState state,
-    final Set<Object> ancestors,
-    final List<_Joining> open, {
-    final bool inert = true,
-    final int deepest = 0,
-  }) {
-    final bool hasDepthLimit = config.depth != double.infinity;
-    final List<_MemoJoining> stack = <_MemoJoining>[
-      for (final _Joining frame in open)
-        _MemoJoining.resume(frame)..inertForJoin = inert,
-    ];
-
-    void enter(final Iterable<dynamic> source) {
-      final bool trusted = state.cachingActive && _isTrustedCleanList(source);
-      if (!trusted) {
-        if (state.cachingActive) state.invalidate();
-        if (stack.isNotEmpty) stack.last.cacheable = false;
-      }
-      ancestors.add(source);
-      final _MemoJoining frame = _MemoJoining(source, cacheable: trusted);
-      stack.add(frame);
-      if (frame.items.isNotEmpty) {
-        frame.maxSubtreeDepth = 1;
-        if (hasDepthLimit && level + stack.length > config.depth) {
-          throw _joinDepthError(config);
-        }
-      }
-    }
-
-    if (stack.isEmpty) {
-      final int? cachedRoot = state.cleanMeta?[value];
-      if (cachedRoot != null) {
-        // Shared `prepState` is only reused across top-level siblings at the
-        // same `level`, so a cached root has already passed depth validation.
-        state.renderDepthBound =
-            (cachedRoot & 1) != 0 ? (cachedRoot >> 1) + 1 : null;
-        return value;
-      }
-      enter(value);
-    } else {
-      stack.first.maxSubtreeDepth = deepest;
-    }
-
-    while (true) {
-      final _MemoJoining frame = stack.last;
-      if (frame.index < frame.items.length) {
-        final dynamic element = frame.items[frame.index];
-        if (element is! Iterable) {
-          if (element is DateTime) {
-            if (state.cachingActive) state.invalidate();
-            frame
-              ..cacheable = false
-              ..inertForJoin = false;
-            frame.accept(
-              config.serializeDate?.call(element) ?? element.toIso8601String(),
-            );
-          } else {
-            if (frame.inertForJoin && !_isInertCommaScalar(element)) {
-              frame.inertForJoin = false;
-            }
-            frame.accept(element);
-          }
-        } else if (ancestors.contains(element)) {
-          frame.cacheable = false;
-          frame.accept('');
-        } else {
-          final int? cachedChild = state.cleanMeta?[element];
-          if (cachedChild == null) {
-            enter(element);
-            continue;
-          }
-          final int cachedDepth = cachedChild >> 1;
-          if (cachedDepth > 0 &&
-              hasDepthLimit &&
-              level + stack.length + cachedDepth > config.depth) {
-            throw _joinDepthError(config);
-          }
-          frame
-            ..includeChild(cachedDepth, inert: (cachedChild & 1) != 0)
-            ..work += _minCacheSubtreeWork
-            ..accept(element);
-        }
-        continue;
-      }
-
-      stack.removeLast();
-      ancestors.remove(frame.source);
-      // Every element read counts one unit on top of child subtree work.
-      frame.work += frame.index;
-      final bool clean = frame.cacheable && frame.copy == null;
-      if (clean && state.cachingActive && frame.work >= _minCacheSubtreeWork) {
-        (state.cleanMeta ??= HashMap<Object, int>.identity())[frame.source] =
-            (frame.maxSubtreeDepth << 1) | (frame.inertForJoin ? 1 : 0);
-      }
-      final dynamic done = frame.copy ?? frame.source;
-      if (stack.isEmpty) {
-        state.renderDepthBound = frame.inertForJoin && frame.copy == null
-            ? frame.maxSubtreeDepth + 1
-            : null;
-        return done;
-      }
-      final _MemoJoining parent = stack.last;
-      if (!clean) parent.cacheable = false;
-      parent
-        ..includeChild(frame.maxSubtreeDepth, inert: frame.inertForJoin)
-        ..work += frame.work
-        ..accept(done);
-    }
-  }
-
-  static RangeError _joinDepthError(final EncodeConfig config) =>
-      RangeError('Input depth exceeded depth option of ${config.depth}');
 
   /// The text of a prepared comma-list element: a nested list is its elements
   /// joined by `,` the way JavaScript joins a nested array, a `Map` is its Dart
   /// text, and `null` inside a list is empty.
-  ///
-  /// With [lazyDepthBound] (the prepared item's depth plus one), no cycle set
-  /// is kept while the walk stays within that depth, which an item unchanged
-  /// since preparation never exceeds. Past it, the active path becomes the
-  /// cycle set; if the path already repeats a list, the walk resumes as if
-  /// that repeat had been skipped, which is what eager tracking does.
   static String _joinedText(
     final dynamic value,
-    final EncodeConfig config, {
-    final int? lazyDepthBound,
-  }) {
-    String scalar(final dynamic v) => v is ByteBuffer
-        ? _byteBufferToString(v, config.charset)
-        : Utils.toJsString(v);
+    final EncodeConfig config,
+    final _CommaCache? shared,
+  ) {
+    String scalar(final dynamic v) {
+      if (!_CommaCache.isInert(v)) shared?.invalidate();
+      return v is ByteBuffer
+          ? _byteBufferToString(v, config.charset)
+          : Utils.toJsString(v);
+    }
 
     if (value is! Iterable) return scalar(value);
 
     final StringBuffer out = StringBuffer();
-    Set<Object>? active = lazyDepthBound == null
-        ? (HashSet<Object>.identity()..add(value))
-        : null;
-    _Rendering? top = _Rendering(null, value, 0);
-    int depth = 1;
+    final List<Iterator<dynamic>> stack = <Iterator<dynamic>>[value.iterator];
     bool first = true;
-    while (top != null) {
-      final Iterator<dynamic> items = top.items;
+    while (stack.isNotEmpty) {
+      final Iterator<dynamic> items = stack.last;
       if (!items.moveNext()) {
-        active?.remove(top.source);
-        top = top.parent;
-        depth--;
+        stack.removeLast();
         // An empty list still occupied its place in the parent.
         first = false;
         continue;
@@ -432,46 +187,13 @@ extension _$Encode on QS {
       first = false;
       final dynamic item = items.current;
       if (item is Iterable) {
-        if (active == null || active.add(item)) {
-          top = _Rendering(top, item, out.length);
-          depth++;
-          first = true;
-          if (active == null && depth > lazyDepthBound!) {
-            active = HashSet<Object>.identity();
-            final _Rendering? repeat = _trackPath(top, active);
-            if (repeat != null) {
-              final String kept = out.toString().substring(0, repeat.mark);
-              out
-                ..clear()
-                ..write(kept);
-              top = repeat.parent;
-              depth = active.length;
-              first = false;
-            }
-          }
-        }
+        stack.add(item.iterator);
+        first = true;
       } else if (item != null) {
         out.write(scalar(item));
       }
     }
     return out.toString();
-  }
-
-  /// Adds the lists from the root down to [top] to [active] and returns the
-  /// first one that repeats an ancestor, if any; it and those below it are
-  /// not added.
-  static _Rendering? _trackPath(
-    final _Rendering top,
-    final Set<Object> active,
-  ) {
-    final List<_Rendering> path = <_Rendering>[];
-    for (_Rendering? level = top; level != null; level = level.parent) {
-      path.add(level);
-    }
-    for (final _Rendering level in path.reversed) {
-      if (!active.add(level.source)) return level;
-    }
-    return null;
   }
 
   /// Core encoder (iterative, stack-based).
@@ -690,60 +412,33 @@ extension _$Encode on QS {
             } else {
               // Each item is encoded on its own and the separator is a literal
               // comma (Node qs 6.17.2), so a comma inside an item stays `%2C`.
-              // Share one per-pass clean cache across top-level elements only
-              // without a custom encoder (which can run arbitrary mutations
-              // between elements). The outer list's trust is checked only if
-              // caching activates; invalidate deterministically in `finally`.
-              final _CommaDatePrepState? prepState = !config.customEncoder
-                  ? _CommaDatePrepState(filteredItems)
+              //
+              // A custom encoder, or a charset object with its own `==`, can
+              // run code after any item, so the cache is not shared then.
+              final _CommaCache? shared = !config.customEncoder &&
+                      (identical(config.charset, utf8) ||
+                          identical(config.charset, latin1))
+                  ? _CommaCache(filteredItems)
                   : null;
               final StringBuffer joined = StringBuffer();
-              try {
-                for (int i = 0; i < filteredItems.length; i++) {
-                  if (i > 0) joined.write(',');
-                  final dynamic item = _serializeJoined(
-                    filteredItems[i],
-                    config,
-                    stack.length,
-                    prepState: prepState,
-                  );
-                  if (item == null) continue;
-                  // Rendering a non-inert item runs its `toString`, which can
-                  // change lists that are already cached.
-                  if (prepState != null &&
-                      prepState.cachingActive &&
-                      (item is Iterable
-                          ? prepState.renderDepthBound == null
-                          : !_isInertCommaScalar(item))) {
-                    prepState.invalidate();
-                  }
-                  final int? lazyDepthBound = prepState?.renderDepthBound;
-                  if (config.encoder == null) {
-                    joined.write(
-                      _joinedText(
-                        item,
-                        config,
-                        lazyDepthBound: lazyDepthBound,
-                      ),
-                    );
-                    continue;
-                  }
-                  // A custom encoder gets containers as they are, like Node's;
-                  // the default one has no scalar form for them.
-                  joined.write(
-                    config.encoder!(
-                      !config.customEncoder && (item is Iterable || item is Map)
-                          ? _joinedText(
-                              item,
-                              config,
-                              lazyDepthBound: lazyDepthBound,
-                            )
-                          : item,
-                    ),
-                  );
+              for (int i = 0; i < filteredItems.length; i++) {
+                if (i > 0) joined.write(',');
+                final dynamic item = _serializeJoined(
+                    filteredItems[i], config, stack.length, shared);
+                if (item == null) continue;
+                if (config.encoder == null) {
+                  joined.write(_joinedText(item, config, shared));
+                  continue;
                 }
-              } finally {
-                prepState?.invalidate();
+                // A custom encoder gets containers as they are, like Node's;
+                // the default one has no scalar form for them.
+                joined.write(
+                  config.encoder!(
+                    !config.customEncoder && (item is Iterable || item is Map)
+                        ? _joinedText(item, config, shared)
+                        : item,
+                  ),
+                );
               }
               objKeys = [
                 ValueSentinel(joined.toString(), encoded: true),
@@ -1053,130 +748,178 @@ extension _$Encode on QS {
       };
 }
 
-/// Per-walk identity cache of clean trusted built-in `List` subgraphs during
-/// `_$Encode._serializeJoined`. Activates lazily on the first repeated
-/// container identity so unshared trees incur zero `.runtimeType` or cache-map
-/// overhead. Each entry encodes `(maxSubtreeDepth << 1) | inertBit`.
-final class _CommaDatePrepState {
-  _CommaDatePrepState([this.outer]);
+/// Remembers which lists `_$Encode._serializeJoined` found clean: no change
+/// needed anywhere inside. Such a list is reused instead of walked again, so
+/// lists that share sublists take linear time. A cache lives as long as one
+/// comma list is joined, or one of its elements is prepared.
+///
+/// Reuse is only right while no user code runs, because user code can change
+/// a list after it was found clean. It can run in two ways:
+/// - From a value that is serialized or turned into text. [invalidate] is
+///   called right before that.
+/// - From a list or iterable that is not built in, whenever it is read, also
+///   for rendering. Every list is kept in [_unchecked] when it is first
+///   walked, and [check] makes sure that all of them are built in before
+///   anything is reused. If one is not, nothing is. A list that was never
+///   walked can only be read if a value turned into text has just added it,
+///   and then the cache is empty.
+///
+/// Checking a list costs more than walking a small one, so checks are paid for
+/// by work that was repeated ([_credit]): input that shares nothing is never
+/// checked, and known lists are walked again until that work has reached
+/// [_checkCost] per list to check.
+final class _CommaCache {
+  _CommaCache([final List<dynamic>? outer])
+      : _unchecked = <Object>[if (outer != null) outer];
 
-  /// The comma list whose elements share this state, if any. Its element
-  /// access runs between preparation walks, so it must be trusted too.
-  final List<dynamic>? outer;
-  Set<Object>? seen;
-  Map<Object, int>? cleanMeta;
-  bool cachingActive = false;
-  bool cacheDisabled = false;
+  /// Lists entered plus elements read below which a list is not recorded.
+  static const int minWork = 32;
 
-  /// How deep rendering the last prepared list can go while that list stays
-  /// as prepared (its depth plus one). `null` if user code may have run since
-  /// its preparation, or runs while it is rendered: preparation removed every
-  /// cycle, but such code can add one.
-  int? renderDepthBound;
+  /// What checking one list costs, in the same unit.
+  static const int _checkCost = 16;
 
-  /// Remembers a finished, unchanged list and starts caching if it was
-  /// finished before. Returns `false` when caching is ruled out for this pass.
-  /// Kept out of line so the walk loop stays small.
-  @pragma('vm:never-inline')
-  @pragma('dart2js:never-inline')
-  bool recordFinished(final Object source, final List<_Joining> openFrames) {
-    if (!(seen ??= HashSet<Object>.identity()).add(source)) {
-      // Frames still open were entered before caching, without a trust
-      // check. Their element access may run user code later in this walk,
-      // so caching starts only if every one is trusted.
-      activate(openFrames);
-    }
-    return !cacheDisabled;
+  static final Type _growableDynamicList = <dynamic>[].runtimeType;
+
+  /// Exact runtime types of built-in Dart `List` implementations across VM,
+  /// AOT, `dart2js`, and Dart 3.0.0. Custom `List` subclasses, views such as
+  /// `UnmodifiableListView`, `Set`s, and lazy `Iterable`s are excluded.
+  ///
+  /// This is a finite allowlist: once a list with any other element type is
+  /// found, nothing is reused (correct, but not linear).
+  ///
+  /// SDK limitation: Dart has no non-overridable way to read an object's
+  /// class. A user class that implements `List` and overrides `runtimeType`
+  /// to return one of these exact types is indistinguishable from a built-in
+  /// list (on the VM built-in lists are themselves `ListBase`s), so such a
+  /// class can be reused as if it were built-in. The getter is read only once
+  /// lists repeat; if it has a side effect or throws, that shows then.
+  static final Set<Type> _builtInListTypes = <Type>{
+    _growableDynamicList,
+    List<dynamic>.filled(0, null).runtimeType,
+    List<dynamic>.unmodifiable(const <dynamic>[]).runtimeType,
+    const <dynamic>[].runtimeType,
+    <Object?>[].runtimeType,
+    List<Object?>.filled(0, null).runtimeType,
+    List<Object?>.unmodifiable(const <Object?>[]).runtimeType,
+    const <Object?>[].runtimeType,
+    <Object>[].runtimeType,
+    List<Object>.filled(0, 0).runtimeType,
+    List<Object>.unmodifiable(const <Object>[]).runtimeType,
+    const <Object>[].runtimeType,
+    <String>[].runtimeType,
+    List<String>.filled(0, '').runtimeType,
+    List<String>.unmodifiable(const <String>[]).runtimeType,
+    const <String>[].runtimeType,
+    <String?>[].runtimeType,
+    <int>[].runtimeType,
+    <int?>[].runtimeType,
+    <double>[].runtimeType,
+    <double?>[].runtimeType,
+    <num>[].runtimeType,
+    <num?>[].runtimeType,
+    <bool>[].runtimeType,
+    <bool?>[].runtimeType,
+    <DateTime>[].runtimeType,
+    <DateTime?>[].runtimeType,
+    <List<dynamic>>[].runtimeType,
+    List<List<dynamic>>.filled(0, const <dynamic>[]).runtimeType,
+    <List<Object?>>[].runtimeType,
+    <List<Object>>[].runtimeType,
+    <List<String>>[].runtimeType,
+    <List<String?>>[].runtimeType,
+    <Iterable<dynamic>>[].runtimeType,
+    <Iterable<Object?>>[].runtimeType,
+    <Iterable<Object>>[].runtimeType,
+    <List<dynamic>?>[].runtimeType,
+    <List<Object?>?>[].runtimeType,
+    <Iterable<dynamic>?>[].runtimeType,
+    <Iterable<Object?>?>[].runtimeType,
+  };
+
+  /// Clean lists with the number of non-empty lists on the longest path into
+  /// them (counted only if there is a depth limit).
+  Map<Object, int>? _clean;
+  final List<Object> _unchecked;
+
+  /// Whether a list was walked twice. Until then nothing is looked up.
+  bool _repeats = false;
+  bool _disabled = false;
+  int _credit = 0;
+
+  /// Whether turning [value] into text runs no user code.
+  static bool isInert(final dynamic value) =>
+      value is String || value is num || value is bool || value == null;
+
+  static bool _isBuiltInList(final Object value) {
+    if (value is! List || value is UnmodifiableListView) return false;
+    final Type type = value.runtimeType;
+    return identical(type, _growableDynamicList) ||
+        _builtInListTypes.contains(type);
   }
 
-  /// Starts caching after the first repeated subgraph, but only when no
-  /// open frame (nor [outer]) can run user code on element access;
-  /// otherwise caching stays off for the rest of this walk.
-  void activate(final List<_Joining> openFrames) {
-    final List<dynamic>? outer = this.outer;
-    if (outer != null && !_$Encode._isTrustedCleanList(outer)) {
-      invalidate();
-      return;
+  /// The depth recorded for [list], or `null` if it is not known to be clean.
+  int? find(final Object list) => !_repeats ? null : _clean?[list];
+
+  /// Whether known lists can be reused now. If not, they are walked again.
+  bool check() {
+    final int cost = _unchecked.length * _checkCost;
+    if (_credit < cost) return false;
+    if (!_unchecked.every(_isBuiltInList)) {
+      _repeats = false;
+      _disabled = true;
+      return false;
     }
-    for (int i = 0; i < openFrames.length; i++) {
-      if (!_$Encode._isTrustedCleanList(openFrames[i].source)) {
-        invalidate();
-        return;
-      }
-    }
-    cachingActive = true;
+    _credit -= cost;
+    _unchecked.clear();
+    return true;
   }
 
-  void invalidate() {
-    cacheDisabled = true;
-    cachingActive = false;
-    seen?.clear();
-    cleanMeta?.clear();
+  /// Notes that [list] is about to be walked and is not inside a known list.
+  void enter(final Object list) {
+    if (!_disabled) _unchecked.add(list);
   }
+
+  /// Notes that a list was walked and found clean. [work] is what this took,
+  /// without the lists inside it that were noted themselves.
+  void record(final _Joining frame, final int work) {
+    if (_disabled) return;
+    if (!frame.known) {
+      final Map<Object, int> clean = _clean ??= HashMap<Object, int>.identity();
+      final int length = clean.length;
+      clean[frame.source] = frame.depth;
+      if (clean.length > length) return;
+      _repeats = true;
+    }
+    _credit += work;
+  }
+
+  void invalidate() => _clean?.clear();
 }
 
-/// One list being walked by `_$Encode._prepareJoined`.
-base class _Joining {
-  _Joining(this.source, this.start)
+/// One list being walked by `_$Encode._serializeJoined`.
+final class _Joining {
+  _Joining(this.source, this.start, {required this.known})
       : items = source is List ? source : source.toList(growable: false);
-
-  _Joining.resume(final _Joining other)
-      : source = other.source,
-        items = other.items,
-        copy = other.copy,
-        index = other.index,
-        start = other.start;
 
   final Iterable<dynamic> source;
   final List<dynamic> items;
   List<dynamic>? copy;
   int index = 0;
 
-  /// The walk's work count when this list was entered.
+  /// The walk's work before this list.
   final int start;
 
-  /// Records the prepared form of the current element.
-  void accept(final dynamic prepared) {
-    if (!identical(prepared, items[index])) replace(index, prepared);
-    index++;
+  /// Whether this list, or one around it, was found clean before.
+  final bool known;
+
+  /// See [_CommaCache._clean].
+  int depth = 0;
+
+  void includeChild(final int child) {
+    if (child >= depth) depth = child + 1;
   }
 
+  /// Records the prepared form of the element at [at].
   void replace(final int at, final dynamic prepared) =>
       (copy ??= List<dynamic>.of(items))[at] = prepared;
-}
-
-/// One list being walked by `_$Encode._prepareMemoised`, with what its cache
-/// entry needs.
-final class _MemoJoining extends _Joining {
-  _MemoJoining(final Iterable<dynamic> source, {required this.cacheable})
-      : super(source, 0);
-
-  _MemoJoining.resume(super.other)
-      : cacheable = false,
-        super.resume();
-
-  bool cacheable;
-  bool inertForJoin = true;
-  int work = 1;
-
-  /// Set to 1 on entry when [items] is non-empty.
-  int maxSubtreeDepth = 0;
-
-  void includeChild(final int depth, {required final bool inert}) {
-    if (depth >= maxSubtreeDepth) maxSubtreeDepth = depth + 1;
-    if (!inert) inertForJoin = false;
-  }
-}
-
-/// One list being rendered by `_$Encode._joinedText`, linked to the list that
-/// contains it.
-final class _Rendering {
-  _Rendering(this.parent, this.source, this.mark) : items = source.iterator;
-
-  final _Rendering? parent;
-  final Iterable<dynamic> source;
-  final Iterator<dynamic> items;
-
-  /// Output length when this list was entered.
-  final int mark;
 }

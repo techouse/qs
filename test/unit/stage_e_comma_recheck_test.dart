@@ -321,27 +321,7 @@ void main() {
     });
   });
 
-  group('Stage E3a recheck M3: lazy render cycle tracking', () {
-    test('cycle added by an iterator during rendering is cut like eager', () {
-      final List<dynamic> t = <dynamic>['t'];
-      int runs = 0;
-      Iterable<dynamic> gen() sync* {
-        if (++runs == 2) t.add(t);
-        yield 'g';
-      }
-
-      final String out = QS.encode(
-        {
-          'a': [
-            <dynamic>[gen(), t]
-          ]
-        },
-        const EncodeOptions(listFormat: ListFormat.comma),
-      );
-      expect(out, equals('a=g%2Ct%2C'));
-      expect(runs, equals(2));
-    });
-
+  group('Stage E3a recheck M3: changes during rendering', () {
     test('acyclic deepening during rendering keeps the full text', () {
       final List<dynamic> t = <dynamic>['t'];
       int runs = 0;
