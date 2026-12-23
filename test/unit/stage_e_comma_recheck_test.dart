@@ -6,8 +6,16 @@ import 'dart:convert';
 import 'package:qs_dart/qs_dart.dart';
 import 'package:test/test.dart';
 
-/// A list whose element getter runs [_mutate] once, the first time index 3
-/// is read.
+/// Long enough for a list to be recorded (see `_CommaCache.minWork`).
+const int _long = 100;
+
+/// Visits enough for a recorded list to be reused: the first repeat starts the
+/// cache afresh, the list is recorded again, and one more walk pays for the
+/// check that reuse needs.
+const int _visits = 6;
+
+/// A list whose element getter runs [_mutate] once, the first time index
+/// [_visits] - 1 is read, after the items before it were reused.
 class _ReadHookList extends ListBase<dynamic> {
   _ReadHookList(this._inner, this._mutate);
 
@@ -23,7 +31,7 @@ class _ReadHookList extends ListBase<dynamic> {
 
   @override
   dynamic operator [](final int index) {
-    if (index == 3 && !_fired) {
+    if (index == _visits - 1 && !_fired) {
       _fired = true;
       _mutate();
     }
@@ -128,16 +136,20 @@ EncodeOptions _identityOptions(final Object item) => EncodeOptions(
 void main() {
   group('Stage E3a recheck H1: activation under an untrusted open ancestor',
       () {
-    List<dynamic> shared() => List<dynamic>.filled(20, 'x', growable: true);
+    List<dynamic> shared() => List<dynamic>.filled(_long, 'x', growable: true);
+    // [_visits] - 1 uses of [s], the item whose read runs the hook, then [s].
+    List<dynamic> around(final List<dynamic> s) =>
+        <dynamic>[...List<dynamic>.filled(_visits - 1, s), 0, s];
 
-    test('ancestor getter appending a date after a child was memoised', () {
+    test('ancestor getter appending a date after a child was reused', () {
       final List<dynamic> s = shared();
-      final _ReadHookList p = _ReadHookList(
-          <dynamic>[s, s, s, 0, s], () => s.add(DateTime.utc(2027)));
+      final _ReadHookList p =
+          _ReadHookList(around(s), () => s.add(DateTime.utc(2027)));
       int calls = 0;
       final String out = QS.encode(
         {
-          'a': [p]
+          // Typed, so that the value itself is a list that can be trusted.
+          'a': <dynamic>[p]
         },
         EncodeOptions(
           listFormat: ListFormat.comma,
@@ -152,8 +164,8 @@ void main() {
     test('custom encoder sees a prepared copy (direct ancestor)', () {
       final List<dynamic> s = shared();
       int calls = 0;
-      final _ReadHookList p = _ReadHookList(
-          <dynamic>[s, s, s, 0, s], () => s.add(DateTime.utc(2027)));
+      final _ReadHookList p =
+          _ReadHookList(around(s), () => s.add(DateTime.utc(2027)));
       final EncodeOptions base = _identityOptions(p);
       final String out = QS.encode(
         {
@@ -170,8 +182,8 @@ void main() {
       for (final bool view in <bool>[true, false]) {
         final List<dynamic> s = shared();
         int calls = 0;
-        final _ReadHookList p = _ReadHookList(
-            <dynamic>[s, s, s, 0, s], () => s.add(DateTime.utc(2027)));
+        final _ReadHookList p =
+            _ReadHookList(around(s), () => s.add(DateTime.utc(2027)));
         final List<Object?> outer;
         if (view) {
           outer = UnmodifiableListView<Object?>(<Object?>[p]);
@@ -189,10 +201,9 @@ void main() {
       }
     });
 
-    test('ancestor getter deepening a memoised child still hits depth limit',
-        () {
+    test('ancestor getter deepening a reused child still hits depth limit', () {
       final List<dynamic> s = shared();
-      final _ReadHookList p = _ReadHookList(<dynamic>[s, s, s, 0, s], () {
+      final _ReadHookList p = _ReadHookList(around(s), () {
         s.add(<dynamic>[
           <dynamic>[
             <dynamic>[1]
@@ -210,10 +221,9 @@ void main() {
       );
     });
 
-    test('ancestor getter introducing a cycle into a memoised child', () {
+    test('ancestor getter introducing a cycle into a reused child', () {
       final List<dynamic> s = shared();
-      final _ReadHookList p =
-          _ReadHookList(<dynamic>[s, s, s, 0, s], () => s.add(s));
+      final _ReadHookList p = _ReadHookList(around(s), () => s.add(s));
       final String out = QS.encode(
         {
           'a': [p]
@@ -244,8 +254,8 @@ void main() {
   group('Stage E3a recheck M1: user-defined lists are walked every visit', () {
     test('a ListBase reached after activation keeps every element read', () {
       final _ReadCountingList custom =
-          _ReadCountingList(List<dynamic>.filled(20, 's'));
-      final List<dynamic> f = List<dynamic>.filled(20, 'f');
+          _ReadCountingList(List<dynamic>.filled(_long, 's'));
+      final List<dynamic> f = List<dynamic>.filled(_long, 'f');
       final List<dynamic> y = <dynamic>[custom];
       final String out = QS.encode(
         {
@@ -262,8 +272,8 @@ void main() {
         ),
       );
       expect(out, equals('a=.'));
-      // 3 visits x 20 elements x 2 reads (walk + accept).
-      expect(custom.reads, equals(120));
+      // 3 visits x [_long] elements x 2 reads (walk + accept).
+      expect(custom.reads, equals(3 * _long * 2));
     });
   });
 
@@ -350,8 +360,9 @@ void main() {
   });
 
   group('Stage E3a recheck M3: switch from the plain to the memoised walk', () {
-    List<dynamic> shared() => List<dynamic>.filled(20, 's', growable: true);
-    final String text = List<String>.filled(20, 's').join(',');
+    List<dynamic> shared() => List<dynamic>.filled(_long, 's', growable: true);
+    final String text = List<String>.filled(_long, 's').join(',');
+    String times(final int n) => List<String>.filled(n, text).join(',');
 
     String encode(final List<dynamic> a, {final int? depth}) => QS.encode(
           {'a': a},
@@ -365,12 +376,12 @@ void main() {
     test('changes made to an open list before the switch are kept', () {
       final List<dynamic> s = shared();
       final List<dynamic> open = <dynamic>['h'];
-      open.addAll(<dynamic>[open, s, s, open, s, 't']);
+      open.addAll(<dynamic>[open, s, s, open, s, s, s, s, 't']);
       expect(
         encode(<dynamic>[
           <dynamic>[open, 'z']
         ]),
-        equals('a=h,,$text,$text,,$text,t,z'),
+        equals('a=h,,${times(2)},,${times(4)},t,z'),
       );
       expect(open[1], same(open));
     });
@@ -380,26 +391,26 @@ void main() {
       final List<dynamic> dated = <dynamic>[s, DateTime.utc(2027)];
       expect(
         encode(<dynamic>[
-          <dynamic>[s, s, dated, dated],
+          <dynamic>[...List<dynamic>.filled(_visits, s), dated, dated],
           dated,
         ]),
-        equals('a=$text,$text,$text,D2027,$text,D2027,$text,D2027'),
+        equals(
+          'a=${times(_visits)},$text,D2027,$text,D2027,$text,D2027',
+        ),
       );
     });
 
-    test('depth limits hold for open, cached and new lists', () {
+    test('depth limits hold for open, reused and new lists', () {
       final List<dynamic> s = shared();
       final List<dynamic> nested = <dynamic>[
-        s,
-        s,
+        ...List<dynamic>.filled(_visits, s),
         <dynamic>[
           s,
           <dynamic>[s]
         ]
       ];
       final List<dynamic> fresh = <dynamic>[
-        s,
-        s,
+        ...List<dynamic>.filled(_visits, s),
         <dynamic>[
           <dynamic>[
             <dynamic>['n']
@@ -420,8 +431,10 @@ void main() {
 
     test('a repeated element shares its cache with later siblings', () {
       final List<dynamic> s = shared();
-      expect(encode(<dynamic>[s, s, s, 'x', s]),
-          equals('a=$text,$text,$text,x,$text'));
+      expect(
+        encode(<dynamic>[...List<dynamic>.filled(_visits, s), 'x', s]),
+        equals('a=${times(_visits)},x,$text'),
+      );
     });
   });
 

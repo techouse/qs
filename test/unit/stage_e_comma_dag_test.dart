@@ -5,6 +5,14 @@ import 'dart:typed_data';
 import 'package:qs_dart/qs_dart.dart';
 import 'package:test/test.dart';
 
+/// Long enough for a list to be recorded (see `_CommaCache.minWork`).
+const int _long = 100;
+
+/// Visits enough for a recorded list to be reused: the first repeat starts the
+/// cache afresh, the list is recorded again, and one more walk pays for the
+/// check that reuse needs.
+const int _visits = 6;
+
 List<dynamic> _makeDag(final int depth, [final dynamic leaf = 'x']) {
   List<dynamic> node = <dynamic>[leaf];
   for (int i = 0; i < depth; i++) {
@@ -176,10 +184,10 @@ void main() {
     });
 
     test('depth limits are enforced identically on cached clean subgraphs', () {
-      // Shared list with >= 20 elements definitely enters cache on first visit.
-      final List<dynamic> bigLeaf = List<dynamic>.filled(20, 'k');
+      // The shallow uses come often enough for [bigLeaf] to be reused.
+      final List<dynamic> bigLeaf = List<dynamic>.filled(_long, 'k');
       final List<dynamic> shallowThenDeep = <dynamic>[
-        <dynamic>[bigLeaf],
+        for (int i = 0; i < _visits; i++) <dynamic>[bigLeaf],
         <dynamic>[
           <dynamic>[
             <dynamic>[bigLeaf],
@@ -192,7 +200,7 @@ void main() {
             <dynamic>[bigLeaf],
           ],
         ],
-        <dynamic>[bigLeaf],
+        for (int i = 0; i < _visits; i++) <dynamic>[bigLeaf],
       ];
 
       // Exact boundary: depth 5 throws, depth 6 succeeds for both orderings.
@@ -216,13 +224,13 @@ void main() {
       }
 
       // Empty lists do NOT contribute extra non-empty depth.
-      final List<dynamic> twentyEmpties =
-          List<dynamic>.generate(20, (_) => <dynamic>[]);
+      final List<dynamic> manyEmpties =
+          List<dynamic>.generate(_long, (_) => <dynamic>[]);
       final List<dynamic> emptyNested = <dynamic>[
-        <dynamic>[twentyEmpties],
+        for (int i = 0; i < _visits; i++) <dynamic>[manyEmpties],
         <dynamic>[
           <dynamic>[
-            <dynamic>[twentyEmpties],
+            <dynamic>[manyEmpties],
           ],
         ],
       ];
@@ -245,24 +253,20 @@ void main() {
         startsWith('a=%2C'),
       );
 
-      // Cached top-level shared element at depth boundary.
+      // Reused top-level shared element at depth boundary.
       final List<dynamic> bigChain = <dynamic>[
         <dynamic>[bigLeaf],
       ];
       expect(
         () => QS.encode(
-          {
-            'a': [bigChain, bigChain]
-          },
+          {'a': List<dynamic>.filled(_visits, bigChain)},
           const EncodeOptions(listFormat: ListFormat.comma, depth: 3),
         ),
         throwsRangeError,
       );
       expect(
         QS.encode(
-          {
-            'a': [bigChain, bigChain]
-          },
+          {'a': List<dynamic>.filled(_visits, bigChain)},
           const EncodeOptions(listFormat: ListFormat.comma, depth: 4),
         ),
         contains(','),
@@ -318,7 +322,7 @@ void main() {
     });
 
     test(
-        'Astra counterexample: mutating sibling invalidates cache (small & cached)',
+        'Astra counterexample: mutating sibling invalidates cache (small & reused)',
         () {
       final DateTime d1 = DateTime.utc(2026, 1, 1);
       final DateTime d2 = DateTime.utc(2027, 1, 1);
@@ -351,13 +355,14 @@ void main() {
         expect(out, equals('a=,T1,T2'));
       }
 
-      // 20-element s (>= threshold, definitely cached on visit #1!)
-      final List<dynamic> bigS = List<dynamic>.filled(20, 'k', growable: true);
+      // A long s, reused before the date is reached.
+      final List<dynamic> bigS =
+          List<dynamic>.filled(_long, 'k', growable: true);
       final List<int> bigYears = <int>[];
       final String bigOut = QS.encode(
         {
           'a': [
-            <dynamic>[bigS, d1, bigS],
+            <dynamic>[...List<dynamic>.filled(_visits, bigS), d1, bigS],
           ],
         },
         EncodeOptions(
@@ -372,7 +377,7 @@ void main() {
       );
       expect(bigYears, equals([2026, 2027]));
       expect(bigOut,
-          endsWith('C1%2C${List<String>.filled(20, 'k').join('%2C')}%2CC2'));
+          endsWith('C1%2C${List<String>.filled(_long, 'k').join('%2C')}%2CC2'));
     });
 
     test(
@@ -381,11 +386,12 @@ void main() {
       final DateTime d1 = DateTime.utc(2026, 1, 1);
       final DateTime d2 = DateTime.utc(2027, 1, 1);
 
-      // 1. Remove element from cached sibling
-      final List<dynamic> sRm = List<dynamic>.filled(20, 'a', growable: true);
+      // 1. Remove element from reused sibling
+      final List<dynamic> sRm =
+          List<dynamic>.filled(_long, 'a', growable: true);
       final String outRm = QS.encode(
         {
-          'a': [sRm, d1, sRm]
+          'a': [...List<dynamic>.filled(_visits, sRm), d1, sRm]
         },
         EncodeOptions(
           listFormat: ListFormat.comma,
@@ -399,20 +405,20 @@ void main() {
       expect(
         outRm,
         equals(
-          'a=${List<String>.filled(20, 'a').join('%2C')},R,${List<String>.filled(19, 'a').join('%2C')}',
+          'a=${List<String>.filled(_visits, List<String>.filled(_long, 'a').join('%2C')).join(',')},R,${List<String>.filled(_long - 1, 'a').join('%2C')}',
         ),
       );
 
       // 2. Replace nested container with date-holding list
       final List<dynamic> sRep = List<dynamic>.generate(
-        20,
+        _long,
         (final int i) => i == 0 ? <dynamic>['clean'] : 'k',
       );
       int repCalls = 0;
       final String outRep = QS.encode(
         {
           'a': [
-            <dynamic>[sRep, d1, sRep],
+            <dynamic>[...List<dynamic>.filled(_visits, sRep), d1, sRep],
           ],
         },
         EncodeOptions(
@@ -428,16 +434,13 @@ void main() {
       expect(repCalls, equals(2));
       expect(outRep, contains('P1%2CP2'));
 
-      // 3. Introduce a cycle into cached sibling (already rendered: a cycle
+      // 3. Introduce a cycle into reused sibling (already rendered: a cycle
       // added to a list that is still to be rendered never ends)
-      final List<dynamic> sCyc = List<dynamic>.filled(20, 'x', growable: true);
+      final List<dynamic> sCyc =
+          List<dynamic>.filled(_long, 'x', growable: true);
       final String outCyc = QS.encode(
         {
-          'a': [
-            sCyc,
-            d1,
-            sCyc,
-          ],
+          'a': [...List<dynamic>.filled(_visits, sCyc), d1, sCyc],
         },
         EncodeOptions(
           listFormat: ListFormat.comma,
@@ -450,13 +453,14 @@ void main() {
       );
       expect(outCyc, endsWith('x%2C'));
 
-      // 4. Deepen previously cached sibling past depth limit
-      final List<dynamic> sDeep = List<dynamic>.filled(20, 'x', growable: true);
+      // 4. Deepen previously reused sibling past depth limit
+      final List<dynamic> sDeep =
+          List<dynamic>.filled(_long, 'x', growable: true);
       expect(
         () => QS.encode(
           {
             'a': [
-              <dynamic>[sDeep, d1, sDeep],
+              <dynamic>[...List<dynamic>.filled(_visits, sDeep), d1, sDeep],
             ],
           },
           EncodeOptions(
@@ -540,8 +544,10 @@ void main() {
       expect(outerOut, equals('a=OUTER'));
       expect(innerOut, equals('b=N'));
 
-      // 8. Custom encoder mutating cached sibling in Dart's interleaved outer loop
-      final List<dynamic> sEnc = List<dynamic>.filled(20, 'k', growable: true);
+      // 8. Custom encoder mutating a sibling in Dart's interleaved outer loop,
+      // where the elements share no cache
+      final List<dynamic> sEnc =
+          List<dynamic>.filled(_long, 'k', growable: true);
       int encDateCalls = 0;
       bool encMutated = false;
       final List<dynamic> encSeen = <dynamic>[];
@@ -567,8 +573,10 @@ void main() {
       expect(encDateCalls, equals(1));
       expect((encSeen[2] as List<dynamic>).last, equals('ED1'));
 
-      // 9. Custom toString() mutating cached sibling in default _joinedText outer loop
-      final List<dynamic> sStr = List<dynamic>.filled(20, 'k', growable: true);
+      // 9. Custom toString() mutating reused sibling in default _joinedText outer
+      // loop
+      final List<dynamic> sStr =
+          List<dynamic>.filled(_long, 'k', growable: true);
       int strDateCalls = 0;
       bool strMutated = false;
       final _MutatingToString mutObj = _MutatingToString(() {
@@ -579,7 +587,7 @@ void main() {
       });
       final String outStr = QS.encode(
         {
-          'a': [sStr, mutObj, sStr]
+          'a': [...List<dynamic>.filled(_visits, sStr), mutObj, sStr]
         },
         EncodeOptions(
           listFormat: ListFormat.comma,
@@ -596,12 +604,10 @@ void main() {
         () {
       // Custom ListBase is never cached and taints parent.
       final _CountingList<dynamic> cl =
-          _CountingList<dynamic>(List<dynamic>.filled(20, 'x'));
+          _CountingList<dynamic>(List<dynamic>.filled(_long, 'x'));
       final List<dynamic> parent = <dynamic>[cl];
       QS.encode(
-        {
-          'a': [parent, parent]
-        },
+        {'a': List<dynamic>.filled(_visits, parent)},
         EncodeOptions(
           listFormat: ListFormat.comma,
           encodeValuesOnly: true,
@@ -610,17 +616,15 @@ void main() {
               '.',
         ),
       );
-      expect(cl.reads, greaterThanOrEqualTo(40));
+      expect(cl.reads, greaterThanOrEqualTo(_visits * _long));
 
       // UnmodifiableListView wrapping custom list is never cached.
       final _CountingList<dynamic> wrapped =
-          _CountingList<dynamic>(List<dynamic>.filled(20, 'x'));
+          _CountingList<dynamic>(List<dynamic>.filled(_long, 'x'));
       final UnmodifiableListView<dynamic> view =
           UnmodifiableListView<dynamic>(wrapped);
       QS.encode(
-        {
-          'a': [view, view]
-        },
+        {'a': List<dynamic>.filled(_visits, view)},
         EncodeOptions(
           listFormat: ListFormat.comma,
           encodeValuesOnly: true,
@@ -629,18 +633,20 @@ void main() {
               '.',
         ),
       );
-      expect(wrapped.reads, greaterThanOrEqualTo(40));
+      expect(wrapped.reads, greaterThanOrEqualTo(_visits * _long));
 
-      // Mutating custom List invalidates previously cached sibling without serializeDate.
+      // Mutating custom List invalidates previously reused sibling without
+      // serializeDate.
       final DateTime d2 = DateTime.utc(2027, 1, 1);
-      final List<dynamic> sib = List<dynamic>.filled(20, 'k', growable: true);
+      final List<dynamic> sib =
+          List<dynamic>.filled(_long, 'k', growable: true);
       final _MutatingList<dynamic> mutList =
           _MutatingList<dynamic>(<dynamic>['m'], () => sib.add(d2));
       int mutCalls = 0;
       final String outMut = QS.encode(
         {
           'a': [
-            <dynamic>[sib, mutList, sib],
+            <dynamic>[...List<dynamic>.filled(_visits, sib), mutList, sib],
           ],
         },
         EncodeOptions(
@@ -676,10 +682,10 @@ void main() {
       );
       expect(yields, equals(4));
 
-      // Set and ByteBuffer work cleanly alongside cached lists.
+      // Set and ByteBuffer work cleanly alongside recorded lists.
       final Set<dynamic> s = <dynamic>{'x', 'y'};
       final ByteBuffer buf = Uint8List.fromList(utf8.encode('hi')).buffer;
-      final List<dynamic> bufList = List<dynamic>.filled(20, buf);
+      final List<dynamic> bufList = List<dynamic>.filled(_long, buf);
       expect(
         QS.encode(
           {
@@ -731,7 +737,7 @@ void main() {
 
       // UnmodifiableListView overriding runtimeType must be rejected BEFORE runtimeType is read!
       final List<dynamic> sibSpoof =
-          List<dynamic>.filled(20, 'k', growable: true);
+          List<dynamic>.filled(_long, 'k', growable: true);
       final DateTime dSpoof = DateTime.utc(2027, 1, 1);
       final _SpoofingUnmodifiableListView<dynamic> spoofer =
           _SpoofingUnmodifiableListView<dynamic>(
@@ -740,7 +746,11 @@ void main() {
       );
       final String outSpoof = QS.encode(
         {
-          'a': [sibSpoof, sibSpoof, spoofer, sibSpoof]
+          'a': [
+            ...List<dynamic>.filled(_visits, sibSpoof),
+            spoofer,
+            sibSpoof,
+          ]
         },
         const EncodeOptions(
           listFormat: ListFormat.comma,
@@ -754,7 +764,7 @@ void main() {
       // while observing mutations performed by the custom encoder between elements!
       final List<dynamic> dagA = _makeDag(18);
       final List<dynamic> sibEnc =
-          List<dynamic>.filled(20, 's', growable: true);
+          List<dynamic>.filled(_long, 's', growable: true);
       int encSteps = 0;
       final List<dynamic> seenEnc = <dynamic>[];
       final String outMultiEnc = QS.encode(
@@ -782,13 +792,11 @@ void main() {
       expect(identical(seenEnc[2], sibEnc), isFalse);
       expect((seenEnc[2] as List<dynamic>).last, equals('E_DATE'));
 
-      // Guaranteed active-cache hits after lazy activation (3+ visits):
-      // 1) Cached child depth-boundary enforcement
-      final List<dynamic> cachedLeaf = List<dynamic>.filled(20, 'k');
+      // Reuse after the cache has started:
+      // 1) Reused child depth-boundary enforcement
+      final List<dynamic> cachedLeaf = List<dynamic>.filled(_long, 'k');
       final List<dynamic> cachedShallowThenDeep = <dynamic>[
-        <dynamic>[cachedLeaf],
-        <dynamic>[cachedLeaf],
-        <dynamic>[cachedLeaf],
+        for (int i = 0; i < _visits; i++) <dynamic>[cachedLeaf],
         <dynamic>[
           <dynamic>[
             <dynamic>[cachedLeaf],
@@ -805,10 +813,11 @@ void main() {
         throwsRangeError,
       );
 
-      // 2) Cached child with non-inert element propagates inertForJoin=false to parent
+      // 2) Reused child with an element that runs code when rendered: it runs at
+      // every use
       int nonInertStrCalls = 0;
       final List<dynamic> nonInertLeaf = List<dynamic>.filled(
-        20,
+        _long,
         'x',
         growable: true,
       )..add(_MutatingToString(() => nonInertStrCalls++));
@@ -816,9 +825,7 @@ void main() {
         {
           'a': [
             <dynamic>[
-              nonInertLeaf,
-              nonInertLeaf,
-              nonInertLeaf,
+              ...List<dynamic>.filled(_visits, nonInertLeaf),
               <dynamic>[nonInertLeaf],
             ],
           ],
@@ -829,11 +836,11 @@ void main() {
         ),
       );
       expect(outNonInert, contains('tok'));
-      expect(nonInertStrCalls, equals(4));
+      expect(nonInertStrCalls, equals(_visits + 1));
 
-      // 3) Nested untrusted custom list encountered while cachingActive==true invalidates cache
+      // 3) Nested untrusted custom list met after reuse invalidates the cache
       final List<dynamic> cachedBeforeMut =
-          List<dynamic>.filled(20, 'k', growable: true);
+          List<dynamic>.filled(_long, 'k', growable: true);
       final _MutatingList<dynamic> nestedMut = _MutatingList<dynamic>(
         <dynamic>['m'],
         () => cachedBeforeMut.add(dSpoof),
@@ -842,9 +849,7 @@ void main() {
         {
           'a': [
             <dynamic>[
-              cachedBeforeMut,
-              cachedBeforeMut,
-              cachedBeforeMut,
+              ...List<dynamic>.filled(_visits, cachedBeforeMut),
               nestedMut,
               cachedBeforeMut,
             ],
