@@ -52,7 +52,7 @@ class _HookView extends UnmodifiableListView<dynamic> {
 
 /// Counts how often its elements and its type are read, and fails when that gets out of
 /// hand, so that a test ends quickly if lists are not reused. It passes for a built-in list (the
-/// limit described at `_CommaCache._builtInTypes`), so it can be reused.
+/// limit described at `_CommaCache._builtInListTypes`), so it can be reused.
 class _CountingList extends ListBase<dynamic> {
   _CountingList(this._inner);
 
@@ -82,6 +82,44 @@ class _CountingList extends ListBase<dynamic> {
   @override
   void operator []=(final int index, final dynamic value) =>
       _inner[index] = value;
+}
+
+/// A set that passes for a built-in one and runs [_hook] when it is read for
+/// the [_at]th time.
+class _HookSet extends SetBase<dynamic> {
+  _HookSet(this._inner, this._at, this._hook);
+
+  final Set<dynamic> _inner;
+  final int _at;
+  final void Function() _hook;
+  int _readings = 0;
+
+  @override
+  Type get runtimeType => <dynamic>{}.runtimeType;
+
+  @override
+  Iterator<dynamic> get iterator {
+    if (++_readings == _at) _hook();
+    return _inner.iterator;
+  }
+
+  @override
+  int get length => _inner.length;
+
+  @override
+  bool add(final dynamic value) => _inner.add(value);
+
+  @override
+  bool contains(final Object? element) => _inner.contains(element);
+
+  @override
+  dynamic lookup(final Object? element) => _inner.lookup(element);
+
+  @override
+  bool remove(final Object? value) => _inner.remove(value);
+
+  @override
+  Set<dynamic> toSet() => _inner.toSet();
 }
 
 /// Runs [_hook] each time it is turned into text.
@@ -267,6 +305,22 @@ void main() {
     });
 
     for (final bool encode in <bool>[false, true]) {
+      test('by a set that passes for a built-in one, encode: $encode', () {
+        for (final int at in <int>[3, 5, 8]) {
+          s = shared();
+          dates = 0;
+          final _HookSet set = _HookSet(
+            <dynamic>{for (int i = 0; i < 40; i++) 'v$i'},
+            at,
+            () => s.add(date),
+          );
+          expectDateSeen(<dynamic>[
+            ...List<dynamic>.filled(4, shared()),
+            <dynamic>[...List<dynamic>.filled(10, set), s],
+          ], encode);
+        }
+      });
+
       test('by the text of an element, encode: $encode', () {
         expectDateSeen(
           <dynamic>[s, s, s, s, _HookText(() => s.add(date)), s],
@@ -464,13 +518,11 @@ void main() {
       expect(readsOf(dag(200)), lessThan(80000));
     });
 
-    test('stays linear next to sets, byte lists and typed lists', () {
+    test('stays linear next to byte lists and typed lists', () {
       final dynamic shared = dag(16);
       expect(
         readsOf(<dynamic>[
           shared,
-          <dynamic>{1},
-          <String>{'a'},
           Uint8List.fromList(<int>[1]),
           <List<int>>[
             <int>[1]
@@ -573,6 +625,18 @@ void main() {
         later,
       ]);
       expect(readings, equals(3));
+
+      // Read as the very list at which duplicates are removed. The item,
+      // `small`, its elements and `later` are noted before it, so `small` has
+      // to be three shorter than `_CommaCache._limit`. The lengths next to that
+      // one are tried too.
+      for (final int below in <int>[2, 3, 4]) {
+        readings = 0;
+        final List<dynamic> small =
+            List<dynamic>.filled((1 << 20) - below, const <dynamic>[]);
+        prepare(<dynamic>[s, s, small, later, repeats, later, repeats, later]);
+        expect(readings, equals(3), reason: '$below below the limit');
+      }
     });
   });
 

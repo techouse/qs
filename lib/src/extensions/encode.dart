@@ -762,18 +762,20 @@ extension _$Encode on QS {
 ///   called right before that.
 /// - From a list or iterable that is not built in, whenever it is read, also
 ///   for rendering. Lists are kept in [_noted] when they are walked, and
-///   [check] makes sure that all of them are built in before anything is
-///   reused. If one is not, nothing is reused in the rest of the comma list.
+///   [check] makes sure that all of them are built-in lists before anything
+///   is reused. If one is not, nothing is reused in the rest of the comma
+///   list.
 ///
 /// A custom encoder or charset could run code unseen between two elements, so
 /// the elements do not share a cache then.
 ///
 /// Most input shares no lists, so none are noted until one of at least
 /// [minWork] is walked for the second time. What was found clean before that
-/// is forgotten. The lists open at that moment are noted then. Those that are
-/// finished are only read again if they are walked again, which notes them,
-/// or if the current element is rendered, after which [startElement] forgets
-/// what was found clean once more.
+/// is forgotten. The lists open at that moment are noted then, and so is the
+/// comma list itself if its elements share the cache. Those that are finished
+/// are only read again if they are walked again, which notes them, or if the
+/// current element is rendered, after which [startElement] forgets what was
+/// found clean once more.
 ///
 /// Checking a list costs more than walking a small one, so checks are paid for
 /// by work that was repeated ([_credit]): known lists are walked again until
@@ -789,12 +791,12 @@ final class _CommaCache {
 
   static final Type _growableDynamicList = <dynamic>[].runtimeType;
 
-  /// Exact runtime types of common built-in lists, sets and byte lists on the
-  /// VM, `dart2js` and Dart 3.0.0. User classes, views such as
+  /// Exact runtime types of common built-in lists, byte lists included, on the
+  /// VM, `dart2js` and Dart 3.0.0. User classes, sets, views such as
   /// `UnmodifiableListView` and lazy iterables are not in it.
   ///
-  /// Types cannot be listed for every element type. One list of another type
-  /// turns reuse off for the whole comma list (or element, with a custom
+  /// Types cannot be listed for every element type. One iterable of another
+  /// type turns reuse off for the whole comma list (or element, with a custom
   /// encoder), which then takes as long as walking every list each time.
   ///
   /// SDK limitation: Dart has no non-overridable way to read an object's
@@ -803,7 +805,7 @@ final class _CommaCache {
   /// list (on the VM built-in lists are themselves `ListBase`s), so such a
   /// class can be reused as if it were built-in. The getter is read only once
   /// lists repeat; if it has a side effect or throws, that shows then.
-  static final Set<Type> _builtInTypes = <Type>{
+  static final Set<Type> _builtInListTypes = <Type>{
     _growableDynamicList,
     List<dynamic>.filled(0, null).runtimeType,
     List<dynamic>.unmodifiable(const <dynamic>[]).runtimeType,
@@ -855,11 +857,6 @@ final class _CommaCache {
     <List<List<double>>>[].runtimeType,
     <Map<String, dynamic>>[].runtimeType,
     <Map<String, Object?>>[].runtimeType,
-    <dynamic>{}.runtimeType,
-    <Object?>{}.runtimeType,
-    <Object>{}.runtimeType,
-    <String>{}.runtimeType,
-    <int>{}.runtimeType,
     Uint8List(0).runtimeType,
   };
 
@@ -886,13 +883,13 @@ final class _CommaCache {
   static bool isInert(final dynamic value) =>
       value is String || value is num || value is bool || value == null;
 
-  static bool _isBuiltIn(final Object value) {
-    if (value is! List && value is! Set || value is UnmodifiableListView) {
+  static bool _isBuiltInList(final Object value) {
+    if (value is! List || value is UnmodifiableListView) {
       return false;
     }
     final Type type = value.runtimeType;
     return identical(type, _growableDynamicList) ||
-        _builtInTypes.contains(type);
+        _builtInListTypes.contains(type);
   }
 
   void startElement() {
@@ -909,7 +906,7 @@ final class _CommaCache {
     final List<Object> noted = _noted!;
     final int cost = noted.length * _checkCost;
     if (_credit < cost) return false;
-    if (!noted.every(_isBuiltIn)) {
+    if (!noted.every(_isBuiltInList)) {
       _disabled = true;
       _noted = null;
       return false;
