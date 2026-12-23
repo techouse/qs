@@ -117,7 +117,11 @@ extension _$Encode on QS {
             tainted = stack.length;
             prepared = _dateText(element, config);
           }
-          frame.keep(index, prepared);
+          if (frame.copy != null ||
+              index >= items.length ||
+              !identical(prepared, items[index])) {
+            frame.keep(index, prepared);
+          }
           index++;
           continue;
         }
@@ -136,6 +140,7 @@ extension _$Encode on QS {
           work = frame.start;
         }
 
+        frame.copy?.length = index;
         final dynamic done = frame.copy ?? frame.source;
         if (stack.isEmpty) return done;
         final int depth = frame.depth;
@@ -143,7 +148,11 @@ extension _$Encode on QS {
         if (hasDepthLimit) frame.includeChild(depth);
         items = frame.items;
         index = frame.index;
-        frame.keep(index, done);
+        if (frame.copy != null ||
+            index >= items.length ||
+            !identical(done, items[index])) {
+          frame.keep(index, done);
+        }
         index++;
       }
     }
@@ -990,20 +999,22 @@ final class _Joining {
     if (child >= depth) depth = child + 1;
   }
 
-  /// Takes the prepared form of the element at [at] into [copy].
+  /// Puts the prepared form of the element at [at] into [copy]. It is called
+  /// for the first element that needs a change and for every element after it.
   ///
-  /// There is no copy until an element needs a change. It starts with the
-  /// elements before that one, as they are then, and every later element is
-  /// added to it. So, as in Node `qs`, what `serializeDate` changes further on
-  /// is read from the list, also if the list became longer or shorter.
+  /// The first call copies the list as it is then, and later calls replace what
+  /// was copied. So, as in Node `qs`, what `serializeDate` changes further on is
+  /// read from the list, also if the list became longer or shorter. The walk
+  /// cuts [copy] to the number of elements it read.
   void keep(final int at, final dynamic prepared) {
-    List<dynamic>? kept = copy;
-    if (kept == null) {
-      if (at < items.length && identical(prepared, items[at])) return;
-      copy = kept = <dynamic>[
-        for (int i = 0; i < at; i++) i < items.length ? items[i] : null,
-      ];
+    final List<dynamic> kept = copy ??= List<dynamic>.of(items);
+    if (at < kept.length) {
+      kept[at] = prepared;
+    } else {
+      // Places the list no longer has stay `null`.
+      kept
+        ..length = at
+        ..add(prepared);
     }
-    kept.add(prepared);
   }
 }
