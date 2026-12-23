@@ -563,11 +563,9 @@ void main() {
       );
     });
 
-    test('a top-level map with a null key is still not encoded', () {
-      // Unchanged from base 3.x: such a map is not a Map<String, dynamic>, so
-      // the encoder writes nothing for it.
-      expect(QS.encode({null: 'x'}), '');
-      expect(QS.encode({null: 'x', 'a': 'b'}), '');
+    test('a top-level map writes its null key too', () {
+      expect(QS.encode({null: 'x'}), 'null=x');
+      expect(QS.encode({null: 'x', 'a': 'b'}), 'null=x&a=b');
     });
   });
 
