@@ -169,7 +169,8 @@ extension _$Encode on QS {
 
   /// The text of a prepared comma-list element: a nested list is its elements
   /// joined by `,` the way JavaScript joins a nested array, a `Map` is its Dart
-  /// text, and `null` inside a list is empty.
+  /// text, and `null` inside a list is empty. So is a list inside itself, which
+  /// user code can bring about after the element was prepared.
   static String _joinedText(
     final dynamic value,
     final EncodeConfig config,
@@ -186,11 +187,16 @@ extension _$Encode on QS {
 
     final StringBuffer out = StringBuffer();
     final List<Iterator<dynamic>> stack = <Iterator<dynamic>>[value.iterator];
+    // The lists inside [value] that are being written, and those with [value]
+    // by identity. Neither is needed until lists nest.
+    List<Object>? nested;
+    Set<Object>? open;
     bool first = true;
     while (stack.isNotEmpty) {
       final Iterator<dynamic> items = stack.last;
       if (!items.moveNext()) {
         stack.removeLast();
+        if (stack.isNotEmpty) open!.remove(nested!.removeLast());
         // An empty list still occupied its place in the parent.
         first = false;
         continue;
@@ -199,6 +205,9 @@ extension _$Encode on QS {
       first = false;
       final dynamic item = items.current;
       if (item is Iterable) {
+        open ??= HashSet<Object>.identity()..add(value);
+        if (!open.add(item)) continue;
+        (nested ??= <Object>[]).add(item);
         stack.add(item.iterator);
         first = true;
       } else if (item != null) {
