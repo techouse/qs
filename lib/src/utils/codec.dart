@@ -397,7 +397,8 @@ int _hexVal(final int cu) {
 /// Decodes a percent-encoded token back to a scalar string.
 ///
 /// - Treats `'+'` as space before decoding (URL form semantics).
-/// - UTF‑8 path uses `Uri.decodeComponent`; on parse errors the original
+/// - UTF‑8 path decodes as JavaScript's `decodeURIComponent` does, keeping
+///   literal non-ASCII characters; if an escape is malformed, the original
 ///   string (with `'+'` → space) is returned.
 /// - latin1 path replaces `%XX` sequences via [unescape]; failures fall back
 ///   to returning the input unchanged (after `'+'` handling).
@@ -426,9 +427,40 @@ String? decode(final String? str, {final Encoding? charset = utf8}) {
   try {
     return Uri.decodeComponent(strWithoutPlus);
   } catch (_) {
-    return strWithoutPlus;
+    return _decodeAroundNonAscii(strWithoutPlus) ?? strWithoutPlus;
   }
 }
+
+/// `Uri.decodeComponent` rejects literal non-ASCII characters, so this decodes
+/// the ASCII runs between them. An escaped UTF-8 sequence cannot continue
+/// across such a character. Returns `null` if [s] is all ASCII or one of its
+/// escapes is malformed.
+///
+/// No `RegExp` here: compiled ahead of time, it is interpreted and much slower.
+String? _decodeAroundNonAscii(final String s) {
+  final StringBuffer buffer = StringBuffer();
+  int start = 0; // of the ASCII run being read
+  try {
+    for (int i = 0; i < s.length; i++) {
+      final int unit = s.codeUnitAt(i);
+      if (unit < 0x80) continue;
+      if (i > start) buffer.write(_decodeAsciiRun(s.substring(start, i)));
+      buffer.writeCharCode(unit);
+      start = i + 1;
+    }
+    // Nothing but ASCII, so `Uri.decodeComponent` failed on a malformed escape.
+    if (start == 0) return null;
+    if (start < s.length) buffer.write(_decodeAsciiRun(s.substring(start)));
+  } catch (_) {
+    return null;
+  }
+  return buffer.toString();
+}
+
+/// The "_" keeps an escaped U+FEFF at the start of [run], which would otherwise
+/// be dropped as a byte order mark.
+String _decodeAsciiRun(final String run) =>
+    Uri.decodeComponent('_$run').substring(1);
 
 /// Returns `true` if `val` is a scalar we should encode as-is.
 ///
