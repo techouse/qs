@@ -58,6 +58,9 @@ final class MergeBudget {
 
   set input(final Map<String, dynamic> value) => _input = value;
 
+  /// Whether the decoder returned a container, so that a copy may be counted.
+  bool get hasReturned => _returned != null;
+
   /// Adds a top-level key read from a query string to the input size.
   void addKey(final String key) => _size += key.length;
 

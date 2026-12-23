@@ -396,7 +396,7 @@ extension _$Decode on QS {
               budget.returned(item as Object);
             }
           }
-        } else if (val is Iterable || val is Map) {
+        } else if (val is! String && (val is Iterable || val is Map)) {
           budget.returned(val as Object);
         }
       }
@@ -532,6 +532,8 @@ extension _$Decode on QS {
   /// Counts the copy that combining makes of the elements of [value], a list,
   /// set or overflow map. Any other value is added as it is.
   static void _countCopy(final MergeBudget budget, final dynamic value) {
+    // Spares ordinary input the type tests.
+    if (!budget.hasReturned) return;
     if (value is Iterable) {
       budget.copied(value, value.length);
     } else if (Utils.isOverflow(value)) {
