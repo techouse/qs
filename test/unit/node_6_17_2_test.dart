@@ -253,6 +253,36 @@ void main() {
       );
     });
 
+    test('a nested Set with a date is prepared as a List copy', () {
+      final DateTime may = DateTime.utc(2027, 5);
+      final DateTime june = DateTime.utc(2027, 6);
+      final Set<Object> dated = <Object>{may, june};
+      final Set<Object> around = <Object>{
+        <Object>[may],
+      };
+      final Set<Object> plain = <Object>{'x'};
+      final List<Object?> given = <Object?>[];
+
+      final String out = comma(
+        <Object>[dated, around, plain],
+        EncodeOptions(
+          serializeDate: (final DateTime d) => '${d.year}',
+          encoder: (final dynamic value, {charset, format}) {
+            given.add(value);
+            return '$value';
+          },
+        ),
+      );
+
+      // A Set would have merged the two equal texts.
+      expect(out, endsWith('=[2027, 2027],[[2027]],{x}'));
+      final List<Object?> containers = given.sublist(0, 3);
+      expect(containers[0], isA<List<dynamic>>());
+      expect(containers[1], isA<List<dynamic>>());
+      expect(containers[2], same(plain));
+      expect(dated, <Object>{may, june});
+    });
+
     test('a list that contains itself renders the inner occurrence as empty',
         () {
       final List<Object?> cyclic = <Object?>['x'];

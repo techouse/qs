@@ -1124,6 +1124,12 @@ expect(
 A function filter runs before date serialization: dates returned unchanged or produced by the filter still use
 [EncodeOptions.serializeDate] (or the default ISO 8601 representation), including dates inside comma-format lists.
 
+With [ListFormat.comma], dates are replaced by their serialized text before a list is joined. A nested [Set] (or other
+[Iterable]) that holds a date, at any depth, is therefore prepared as a [List] copy: a set would merge two dates with the
+same text, for example two days of one year under a `serializeDate` that writes only the year, and lose an item. A nested
+[Set] without dates stays a [Set]. A custom `encoder`, which is given nested containers, sees this difference. The input
+is not modified.
+
 ### Handling of `null` values
 
 By default, `null` values are treated like empty strings:

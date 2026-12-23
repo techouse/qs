@@ -39,8 +39,9 @@ extension _$Encode on QS {
   /// Prepares one element of a comma-format list, as Node `qs` does before it
   /// calls the encoder: a `DateTime` becomes its serialized text, also inside
   /// nested lists, and an `Iterable` that is already being joined becomes `''`,
-  /// which ends a cycle. Containers keep their type; one that needed a change
-  /// is returned as a copy.
+  /// which ends a cycle. A container that needs no change is returned as it is.
+  /// One that does is returned as a `List` copy, also if it was a `Set`, which
+  /// would merge dates that serialize to the same text.
   ///
   /// [level] is the nesting depth of [value]. Traversal uses its own stack, so
   /// deeply nested input cannot overflow the call stack, and it stops at
