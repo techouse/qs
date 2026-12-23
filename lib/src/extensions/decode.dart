@@ -436,14 +436,22 @@ extension _$Decode on QS {
       }
       log?.add((mapKey, val));
 
-      final dynamic promoted = _promoteCommaListIfNeeded(val, options, budget);
-      if (!identical(promoted, val) && promoted is Object) {
-        copiedContainers.add(promoted);
+      final bool existing = obj.containsKey(mapKey);
+      // Only a value that is stored by itself has to be made a map past
+      // `listLimit`: combining spreads the list, and `first` drops it. The call
+      // is still made where it throws.
+      if (!existing ||
+          (options.duplicates == Duplicates.last && !isEmptyBracketKey) ||
+          options.throwOnLimitExceeded) {
+        final dynamic promoted =
+            _promoteCommaListIfNeeded(val, options, budget);
+        if (!identical(promoted, val) && promoted is Object) {
+          copiedContainers.add(promoted);
+        }
+        val = promoted;
       }
-      val = promoted;
 
       // Duplicate key policy: combine/first/last (default: combine).
-      final bool existing = obj.containsKey(mapKey);
       if (log != null && !existing && !hasPair) {
         if (mapKey.endsWith('[]')) {
           hasBracketKey = true;
@@ -475,8 +483,8 @@ extension _$Decode on QS {
               log[logIdx] = (mapKey, incoming);
             }
           }
-          _countCopy(budget, current);
-          _countCopy(budget, incoming);
+          final bool countedCurrent = _countCopy(budget, current);
+          final bool countedIncoming = _countCopy(budget, incoming);
           final dynamic combined = _combineDuplicate(
             current,
             incoming,
@@ -487,6 +495,7 @@ extension _$Decode on QS {
           obj[mapKey] = combined;
           if (combined is Object) {
             combinedByKey[mapKey] = combined;
+            if (countedCurrent || countedIncoming) budget.markCounted(combined);
           }
           break;
         case (false, _):
@@ -525,20 +534,25 @@ extension _$Decode on QS {
     final MergeBudget budget,
   ) {
     final List<dynamic> list = _materializeLazyIterable(value);
-    budget.materialized(value, list.length);
+    budget.materialized(value, list);
     return list;
   }
 
   /// Counts the copy that combining makes of the elements of [value], a list,
-  /// set or overflow map. Any other value is added as it is.
-  static void _countCopy(final MergeBudget budget, final dynamic value) {
+  /// set or overflow map. A map is added as it is, which is one entry. Returns
+  /// whether the entries of [value] are counted, now or as it was built.
+  static bool _countCopy(final MergeBudget budget, final dynamic value) {
     // Spares ordinary input the type tests.
-    if (!budget.hasReturned) return;
-    if (value is Iterable) {
-      budget.copied(value, value.length);
-    } else if (Utils.isOverflow(value)) {
-      budget.copied(value as Object, (value as Map<dynamic, dynamic>).length);
-    }
+    if (!budget.hasReturned) return false;
+    final bool now = switch (value) {
+      Iterable<dynamic>() => budget.copied(value, value.length),
+      Map<dynamic, dynamic>() => budget.copied(
+          value,
+          Utils.isOverflow(value) ? value.length : 1,
+        ),
+      _ => false,
+    };
+    return now || budget.isCounted(value);
   }
 
   static List<dynamic> _materializeLazyIterable(
@@ -698,8 +712,8 @@ extension _$Decode on QS {
         final dynamic right = _isLazyIterable(vals[v])
             ? _materializeReturned(vals[v] as Iterable<dynamic>, budget)
             : vals[v];
-        _countCopy(budget, left);
-        _countCopy(budget, right);
+        final bool countedLeft = _countCopy(budget, left);
+        final bool countedRight = _countCopy(budget, right);
         // `vals[0]` can belong to a custom decoder, so only append in place after `v == 1`.
         folded = _combineDuplicate(
           left,
@@ -708,6 +722,9 @@ extension _$Decode on QS {
           options: options,
           copiedContainers: copiedContainers,
         );
+        if (countedLeft || countedRight) {
+          budget.markCounted(folded as Object);
+        }
       }
       final String otherKey = survivor == group ? '$group[]' : group;
       obj.remove(otherKey);
@@ -853,8 +870,9 @@ extension _$Decode on QS {
           // The elements of a list, set or other iterable are copied.
           if (budget != null && leaf is Iterable) {
             final Object copy = obj as Object;
-            budget.read(
+            budget.readCopy(
               leaf,
+              copy,
               copy is Map ? copy.length : (copy as List<dynamic>).length,
             );
           }

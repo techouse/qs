@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:convert' show latin1, utf8;
+import 'dart:typed_data' show Uint8List;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:qs_dart/src/models/merge_budget.dart';
@@ -494,7 +495,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'U': <String>['u'],
         }),
-    11,
+    8,
   ),
   (
     'a list once, when folding it turns the result into a map',
@@ -948,13 +949,91 @@ void main() {
       test(name, () => expectVisited(() => query, options, visited));
     }
 
-    test('nothing for a map that is added as it is', () {
+    test('a map that joins a list as one entry', () {
+      expectVisited(
+        () => 'a=S&a=S&a=S',
+        () => _returning({'k': 'v', 'l': 'w'}),
+        6,
+      );
+    });
+
+    test('a combined list once, when a [] segment copies it', () {
+      expectVisited(
+        () => 'b=S&a[]y=S&a[]y=S',
+        () => _returning(['x']),
+        6,
+      );
+    });
+
+    test('a list once, however many [] segments copy it', () {
+      expectVisited(
+        () => 'b=S&a[][]y=S',
+        () => _returning(['x']),
+        4,
+      );
+    });
+
+    /// Decodes `S` to a list, lazy if [lazy], and renames the key `K` to `a[]`.
+    DecodeOptions copying({final bool lazy = false, final bool comma = false}) {
+      final Object list = lazy ? ['x'].map((final e) => e) : <String>['x'];
+      return DecodeOptions(
+        comma: comma,
+        decoder: (value, {charset, kind}) => switch (value) {
+          'K' => 'a[]',
+          'S' => list,
+          _ => value,
+        },
+      );
+    }
+
+    for (final (String name, String query, bool lazy, bool comma) in [
+      ('a value and then a list', 'b=S&a[]y=y&a[]y=S', false, false),
+      ('a list and then a value', 'b=S&a[]y=S&a[]y=y', false, false),
+      ('a lazy list and then a value', 'b=S&a[]y=S&a[]y=y', true, false),
+      ('a lazy list read as a comma group', 'b=S&a[]y=S', true, true),
+      ('a list that a [] spelling folds', 'b=S&K=S&a=y', false, false),
+    ]) {
+      test('once for a [] segment, after $name', () {
+        expectVisited(
+          () => query,
+          () => copying(lazy: lazy, comma: comma),
+          4,
+        );
+      });
+    }
+
+    test('a dropped list against listLimit all the same', () {
+      expect(
+        () => QS.decode(
+          'a=y&a=S',
+          DecodeOptions(
+            comma: true,
+            listLimit: 1,
+            duplicates: Duplicates.first,
+            throwOnLimitExceeded: true,
+            decoder: (value, {charset, kind}) =>
+                value == 'S' ? ['x', 'y'] : value,
+          ),
+        ),
+        throwsRangeError,
+      );
+    });
+
+    test('nothing for a comma group that is dropped', () {
       MergeBudget.floor = 0;
       MergeBudget.factor = 0;
 
       expect(
-        QS.decode('a=S&a=S&a=S', _returning({'k': 'v'}))['a'],
-        hasLength(3),
+        QS.decode(
+          'b=y&a=S&a=S&a=S',
+          _returning(
+            ['x', 'y'],
+            comma: true,
+            listLimit: 1,
+            duplicates: Duplicates.first,
+          ),
+        )['a'],
+        {'0': 'x', '1': 'y'},
       );
     });
   });
@@ -1061,6 +1140,105 @@ void main() {
       expect(
         QS.decode(repeated(200, (i) => 'a=S'), options)['a'],
         hasLength(200000),
+      );
+    });
+  });
+
+  group('decode merge limit allows', () {
+    final List<String> list = List<String>.filled(1000, 'v');
+    final Map<String, String> map = {
+      for (int i = 0; i < 1000; i++) 'k$i': 'v',
+    };
+    String pairs(final int uses, final String Function(int) pair) =>
+        List<String>.generate(uses, pair).join('&');
+
+    for (final (String name, String query) in [
+      ('a=M', pairs(150, (_) => 'a=S')),
+      ('a[]=M', pairs(150, (_) => 'a[]=S')),
+      ('a=1, then a=M', 'a=1&${pairs(150, (_) => 'a=S')}'),
+      ('a=1, then a[]=M', 'a=1&${pairs(150, (_) => 'a[]=S')}'),
+      ('a[]=1, then a=M', 'a[]=1&${pairs(150, (_) => 'a=S')}'),
+      ('a[]=1, then a[]=M', 'a[]=1&${pairs(150, (_) => 'a[]=S')}'),
+      ('a=M and a[]=M folded', pairs(75, (_) => 'a=S&a[]=S')),
+    ]) {
+      test('one map of 1,000 entries 150 times under one key: $name', () {
+        for (final int listLimit in [20, 1 << 30]) {
+          expect(
+            () => QS.decode(query, _returning(map, listLimit: listLimit)),
+            returnsNormally,
+          );
+        }
+      });
+    }
+
+    test('different long byte lists while a list repeats elsewhere', () {
+      final Map<String, Object> values = {
+        'Y': ['y'],
+        for (int i = 0; i < 12; i++) 'B$i': Uint8List(10000),
+      };
+      final DecodeOptions options = DecodeOptions(
+        decoder: (value, {charset, kind}) => values[value] ?? value,
+      );
+
+      expect(
+        () => QS.decode('x=Y&y=Y&${pairs(12, (i) => 'file=B$i')}', options),
+        returnsNormally,
+      );
+    });
+
+    for (final String key in ['a[]y', 'a[][]y']) {
+      test('a list 50 times under $key, and refuses it 101 times', () {
+        final DecodeOptions options = _returning(list, listLimit: 1 << 30);
+
+        expect(
+          () => QS.decode(pairs(50, (_) => '$key=S'), options),
+          returnsNormally,
+        );
+        expect(
+          () => QS.decode(pairs(101, (_) => '$key=S'), options),
+          _throwsMergeLimit,
+        );
+      });
+    }
+
+    test('a list 50 times under a key that the decoder renames to a[]', () {
+      final DecodeOptions options = DecodeOptions(
+        listLimit: 1 << 30,
+        decoder: (value, {charset, kind}) => switch (value) {
+          'K' => 'a[]',
+          'S' => list,
+          _ => value,
+        },
+      );
+
+      expect(
+        () => QS.decode(pairs(50, (_) => 'K=S'), options),
+        returnsNormally,
+      );
+    });
+
+    test('a list 95 times under one key with comma, and refuses 102', () {
+      final DecodeOptions options = _returning(list, comma: true);
+
+      expect(
+        () => QS.decode(pairs(95, (_) => 'a=S'), options),
+        returnsNormally,
+      );
+      expect(
+        () => QS.decode(pairs(102, (_) => 'a=S'), options),
+        _throwsMergeLimit,
+      );
+    });
+
+    test('101 long keys that hold = inside brackets', () {
+      final String pad = 'k' * 200;
+
+      expect(
+        () => QS.decode(
+          pairs(101, (i) => 'p$i[=$pad]=S&p$i[=$pad]=x'),
+          _returning(list),
+        ),
+        returnsNormally,
       );
     });
   });

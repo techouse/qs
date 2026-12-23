@@ -39,6 +39,9 @@ final class MergeBudget {
   /// each with the number of its copies that are still to be counted.
   Map<Object, int>? _returned;
 
+  /// Lists and maps whose entries decode counted as it built them.
+  Set<Object>? _counted;
+
   int _visited = 0;
 
   /// The limit as last worked out, when the count passed [floor].
@@ -84,19 +87,41 @@ final class MergeBudget {
 
   /// Counts a copy of the [entries] entries of [container], made while a query
   /// string is read: once for each time the decoder returned it. What decode
-  /// built itself was counted as it was copied there.
-  void copied(final Object container, final int entries) {
+  /// built itself was counted as it was copied there. Returns whether this was
+  /// such a copy.
+  bool copied(final Object container, final int entries) {
     final int copies = _returned?[container] ?? 0;
-    if (copies == 0) return;
+    if (copies == 0) return false;
     _returned![container] = copies - 1;
     spend(entries);
+    return true;
   }
 
-  /// [copied] for a lazy [iterable] that was read into a list of [length]
-  /// items, which is also when its share of the input size is known.
-  void materialized(final Object iterable, final int length) {
-    _sizeIterable(iterable, length);
-    copied(iterable, length);
+  /// [copied] for a lazy [iterable] that was read into [list], which is also
+  /// when its share of the input size is known.
+  void materialized(final Object iterable, final List<dynamic> list) {
+    _sizeIterable(iterable, list.length);
+    if (copied(iterable, list.length)) markCounted(list);
+  }
+
+  /// Whether decode counted the entries of [value] as it built it.
+  bool isCounted(final Object? value) => _counted?.contains(value) ?? false;
+
+  /// Notes that the entries of [value], which decode built, are counted.
+  void markCounted(final Object value) =>
+      (_counted ??= Set<Object>.identity()).add(value);
+
+  /// [read] for a `[]` key that copies [source] into [copy]. Entries that were
+  /// counted as decode built [source] are not counted again.
+  void readCopy(
+    final Object source,
+    final Object copy,
+    final int entries,
+  ) {
+    note(source, entries);
+    if (!shared) return;
+    if (!isCounted(source)) spend(entries);
+    markCounted(copy);
   }
 
   /// Notes that a step reads [container], which holds [entries] entries.
