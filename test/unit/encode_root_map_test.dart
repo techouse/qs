@@ -1,6 +1,6 @@
 // A root map that is not a `Map<String, dynamic>` is encoded like a nested map.
 
-import 'dart:collection' show HashSet, LinkedHashMap, SplayTreeMap;
+import 'dart:collection' show HashSet, LinkedHashMap, MapBase, SplayTreeMap;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:qs_dart/src/models/undefined.dart';
@@ -311,7 +311,44 @@ void main() {
       );
       expect(read, isEmpty);
     });
+
+    test('passes on an error from reading a map that filter returns', () {
+      String encode(final Map<String, dynamic> Function(Map) replace) =>
+          QS.encode(
+            <String, dynamic>{'a': 'x', 'n': 1},
+            EncodeOptions(
+              encode: false,
+              filter: (final String prefix, final dynamic value) =>
+                  prefix.isEmpty ? replace(value as Map) : value,
+            ),
+          );
+
+      // 'n' holds an int, which this view cannot read as a String.
+      expect(
+        () => encode((final Map map) => map.cast<String, String>()),
+        throwsA(isA<TypeError>()),
+      );
+      expect(() => encode((_) => _Unreadable()), throwsStateError);
+    });
   });
+}
+
+/// Has a key, but throws when it is looked up.
+class _Unreadable extends MapBase<String, dynamic> {
+  @override
+  Iterable<String> get keys => ['a'];
+
+  @override
+  dynamic operator [](final Object? key) => throw StateError('unreadable');
+
+  @override
+  void operator []=(final String key, final dynamic value) {}
+
+  @override
+  void clear() {}
+
+  @override
+  dynamic remove(final Object? key) => null;
 }
 
 /// Equal to another with the same text.

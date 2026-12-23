@@ -298,6 +298,9 @@ final class QS {
         value = obj[key];
         undefined = !obj.containsKey(key);
       } catch (_) {
+        // A `Map<String, dynamic>` is asked only for its own kind of key, so
+        // its error is not about the key. Pass it on.
+        if (stringKeys) rethrow;
         // As below the root: a key the map cannot look up is not there.
         value = null;
         undefined = true;
