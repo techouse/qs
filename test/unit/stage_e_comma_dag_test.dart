@@ -89,10 +89,10 @@ class _SpoofingUnmodifiableListView<E> extends UnmodifiableListView<E> {
 
 void main() {
   group('Stage E DART-M13: COMMA shared-sublist preprocessing', () {
-    test('clean shared DAG stays linear at depth 40 and preserves identity',
-        () {
-      // Depth 40 would require 2^41 - 1 (~2.2 trillion) visits without caching.
-      final List<dynamic> dag = _makeDag(40);
+    test('clean shared DAG preserves identity', () {
+      // stage_e_comma_sharing_test.dart counts the reads. Deeper lists here
+      // would never finish if nothing was reused.
+      final List<dynamic> dag = _makeDag(18);
       dynamic received;
       final String out = QS.encode(
         {
@@ -111,9 +111,9 @@ void main() {
       expect(out, equals('a=.'));
       expect(identical(received, dag), isTrue);
 
-      // Typed List<Object> and fixed-length List.filled DAGs also stay linear.
+      // Typed List<Object> and fixed-length List.filled DAGs do too.
       List<Object> objDag = List<Object>.filled(1, 'x');
-      for (int i = 0; i < 40; i++) {
+      for (int i = 0; i < 18; i++) {
         objDag = List<Object>.filled(2, objDag);
       }
       received = null;
@@ -509,7 +509,7 @@ void main() {
       );
 
       // 7. Re-entrant QS.encode inside serializeDate has isolated cache
-      final List<dynamic> innerDag = _makeDag(25);
+      final List<dynamic> innerDag = _makeDag(18);
       String? innerOut;
       final String outerOut = QS.encode(
         {
@@ -752,7 +752,7 @@ void main() {
 
       // Multiple DAG elements under custom encoder still memoize each DAG internally
       // while observing mutations performed by the custom encoder between elements!
-      final List<dynamic> dagA = _makeDag(25);
+      final List<dynamic> dagA = _makeDag(18);
       final List<dynamic> sibEnc =
           List<dynamic>.filled(20, 's', growable: true);
       int encSteps = 0;

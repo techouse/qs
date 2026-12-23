@@ -61,7 +61,7 @@ extension _$Encode on QS {
       return value is DateTime ? _dateText(value, config) : value;
     }
 
-    final _CommaCache cache = shared ?? _CommaCache();
+    final _CommaCache cache = (shared ?? _CommaCache())..startElement();
     bool known = cache.find(value) != null;
     if (known && cache.check()) return value;
 
@@ -70,8 +70,10 @@ extension _$Encode on QS {
     final bool hasDepthLimit = config.depth != double.infinity;
     // Lists entered plus elements read, without the part already recorded.
     int work = 0;
-    // How many of the open lists were open when a date was serialized. That
-    // may have changed what they contain, so they are not recorded.
+    // How many of the open lists are not recorded when they are finished:
+    // those that were open when a date was serialized, which may have changed
+    // what they contain, or when the cache began to note lists, because then
+    // some lists inside them are not noted.
     int tainted = 0;
 
     Iterable<dynamic> source = value;
@@ -128,7 +130,9 @@ extension _$Encode on QS {
         } else if (work - frame.start >= _CommaCache.minWork &&
             frame.copy == null &&
             (shared != null || stack.isNotEmpty)) {
-          cache.record(frame, work - frame.start);
+          if (cache.record(frame, work - frame.start, stack)) {
+            tainted = stack.length;
+          }
           work = frame.start;
         }
 
@@ -753,23 +757,29 @@ extension _$Encode on QS {
 /// comma list is joined, or one of its elements is prepared.
 ///
 /// Reuse is only right while no user code runs, because user code can change
-/// a list after it was found clean. It can run in two ways:
+/// a list after it was found clean. While the cache is in use, it can run:
 /// - From a value that is serialized or turned into text. [invalidate] is
 ///   called right before that.
 /// - From a list or iterable that is not built in, whenever it is read, also
-///   for rendering. Every list is kept in [_unchecked] when it is first
-///   walked, and [check] makes sure that all of them are built in before
-///   anything is reused. If one is not, nothing is. A list that was never
-///   walked can only be read if a value turned into text has just added it,
-///   and then the cache is empty.
+///   for rendering. Lists are kept in [_noted] when they are walked, and
+///   [check] makes sure that all of them are built in before anything is
+///   reused. If one is not, nothing is reused in the rest of the comma list.
+///
+/// A custom encoder or charset could run code unseen between two elements, so
+/// the elements do not share a cache then.
+///
+/// Most input shares no lists, so none are noted until one of at least
+/// [minWork] is walked for the second time. What was found clean before that
+/// is forgotten. The lists open at that moment are noted then. Those that are
+/// finished are only read again if they are walked again, which notes them,
+/// or if the current element is rendered, after which [startElement] forgets
+/// what was found clean once more.
 ///
 /// Checking a list costs more than walking a small one, so checks are paid for
-/// by work that was repeated ([_credit]): input that shares nothing is never
-/// checked, and known lists are walked again until that work has reached
-/// [_checkCost] per list to check.
+/// by work that was repeated ([_credit]): known lists are walked again until
+/// that work has reached [_checkCost] per list to check.
 final class _CommaCache {
-  _CommaCache([final List<dynamic>? outer])
-      : _unchecked = <Object>[if (outer != null) outer];
+  _CommaCache([this._outer]);
 
   /// Lists entered plus elements read below which a list is not recorded.
   static const int minWork = 32;
@@ -779,12 +789,13 @@ final class _CommaCache {
 
   static final Type _growableDynamicList = <dynamic>[].runtimeType;
 
-  /// Exact runtime types of built-in Dart `List` implementations across VM,
-  /// AOT, `dart2js`, and Dart 3.0.0. Custom `List` subclasses, views such as
-  /// `UnmodifiableListView`, `Set`s, and lazy `Iterable`s are excluded.
+  /// Exact runtime types of common built-in lists, sets and byte lists on the
+  /// VM, `dart2js` and Dart 3.0.0. User classes, views such as
+  /// `UnmodifiableListView` and lazy iterables are not in it.
   ///
-  /// This is a finite allowlist: once a list with any other element type is
-  /// found, nothing is reused (correct, but not linear).
+  /// Types cannot be listed for every element type. One list of another type
+  /// turns reuse off for the whole comma list (or element, with a custom
+  /// encoder), which then takes as long as walking every list each time.
   ///
   /// SDK limitation: Dart has no non-overridable way to read an object's
   /// class. A user class that implements `List` and overrides `runtimeType`
@@ -792,7 +803,7 @@ final class _CommaCache {
   /// list (on the VM built-in lists are themselves `ListBase`s), so such a
   /// class can be reused as if it were built-in. The getter is read only once
   /// lists repeat; if it has a side effect or throws, that shows then.
-  static final Set<Type> _builtInListTypes = <Type>{
+  static final Set<Type> _builtInTypes = <Type>{
     _growableDynamicList,
     List<dynamic>.filled(0, null).runtimeType,
     List<dynamic>.unmodifiable(const <dynamic>[]).runtimeType,
@@ -833,15 +844,41 @@ final class _CommaCache {
     <List<Object?>?>[].runtimeType,
     <Iterable<dynamic>?>[].runtimeType,
     <Iterable<Object?>?>[].runtimeType,
+    <List<int>>[].runtimeType,
+    <List<double>>[].runtimeType,
+    <List<num>>[].runtimeType,
+    <List<bool>>[].runtimeType,
+    <List<List<dynamic>>>[].runtimeType,
+    <List<List<Object?>>>[].runtimeType,
+    <List<List<String>>>[].runtimeType,
+    <List<List<int>>>[].runtimeType,
+    <List<List<double>>>[].runtimeType,
+    <Map<String, dynamic>>[].runtimeType,
+    <Map<String, Object?>>[].runtimeType,
+    <dynamic>{}.runtimeType,
+    <Object?>{}.runtimeType,
+    <Object>{}.runtimeType,
+    <String>{}.runtimeType,
+    <int>{}.runtimeType,
+    Uint8List(0).runtimeType,
   };
+
+  /// The comma list whose elements share this cache, if they do.
+  final List<dynamic>? _outer;
 
   /// Clean lists with the number of non-empty lists on the longest path into
   /// them (counted only if there is a depth limit).
   Map<Object, int>? _clean;
-  final List<Object> _unchecked;
 
-  /// Whether a list was walked twice. Until then nothing is looked up.
-  bool _repeats = false;
+  /// The lists to check before the next reuse. `null` while looking for a list
+  /// that is recorded twice; until then [_clean] only serves to find one.
+  List<Object>? _noted;
+
+  /// The length at which duplicates are removed from [_noted].
+  int _limit = 1 << 20;
+
+  /// Whether the current element has lists in it that were not noted.
+  bool _incomplete = false;
   bool _disabled = false;
   int _credit = 0;
 
@@ -849,47 +886,85 @@ final class _CommaCache {
   static bool isInert(final dynamic value) =>
       value is String || value is num || value is bool || value == null;
 
-  static bool _isBuiltInList(final Object value) {
-    if (value is! List || value is UnmodifiableListView) return false;
+  static bool _isBuiltIn(final Object value) {
+    if (value is! List && value is! Set || value is UnmodifiableListView) {
+      return false;
+    }
     final Type type = value.runtimeType;
     return identical(type, _growableDynamicList) ||
-        _builtInListTypes.contains(type);
+        _builtInTypes.contains(type);
   }
 
-  /// The depth recorded for [list], or `null` if it is not known to be clean.
-  int? find(final Object list) => !_repeats ? null : _clean?[list];
+  void startElement() {
+    if (!_incomplete) return;
+    _incomplete = false;
+    invalidate();
+  }
+
+  /// The depth recorded for [list], or `null` if it cannot be reused.
+  int? find(final Object list) => _noted == null ? null : _clean?[list];
 
   /// Whether known lists can be reused now. If not, they are walked again.
   bool check() {
-    final int cost = _unchecked.length * _checkCost;
+    final List<Object> noted = _noted!;
+    final int cost = noted.length * _checkCost;
     if (_credit < cost) return false;
-    if (!_unchecked.every(_isBuiltInList)) {
-      _repeats = false;
+    if (!noted.every(_isBuiltIn)) {
       _disabled = true;
+      _noted = null;
       return false;
     }
     _credit -= cost;
-    _unchecked.clear();
+    noted.clear();
     return true;
   }
 
-  /// Notes that [list] is about to be walked and is not inside a known list.
+  /// Called when [list] is about to be walked and is not inside a known list.
+  ///
+  /// Small lists are noted every time they are walked. Removing duplicates now
+  /// and then keeps the memory for that in proportion to the number of lists.
   void enter(final Object list) {
-    if (!_disabled) _unchecked.add(list);
+    final List<Object>? noted = _noted;
+    if (noted == null) return;
+    if (noted.length < _limit) {
+      noted.add(list);
+      return;
+    }
+    final Set<Object> once = HashSet<Object>.identity()
+      ..addAll(noted)
+      ..add(list);
+    _noted = once.toList();
+    _limit = max(_limit, once.length * 4);
   }
 
-  /// Notes that a list was walked and found clean. [work] is what this took,
-  /// without the lists inside it that were noted themselves.
-  void record(final _Joining frame, final int work) {
-    if (_disabled) return;
+  /// Records a list that was walked and found clean. [work] is what this took,
+  /// without the lists inside it that were recorded themselves. Returns
+  /// whether this is the first repeat, so that lists are noted from now on,
+  /// beginning with the [open] ones.
+  bool record(
+    final _Joining frame,
+    final int work,
+    final List<_Joining> open,
+  ) {
+    if (_disabled) return false;
     if (!frame.known) {
       final Map<Object, int> clean = _clean ??= HashMap<Object, int>.identity();
       final int length = clean.length;
       clean[frame.source] = frame.depth;
-      if (clean.length > length) return;
-      _repeats = true;
+      if (clean.length > length) return false;
+      if (_noted == null) {
+        final List<dynamic>? outer = _outer;
+        _noted = <Object>[
+          if (outer != null) outer,
+          for (final _Joining list in open) list.source,
+        ];
+        _incomplete = true;
+        invalidate();
+        return true;
+      }
     }
     _credit += work;
+    return false;
   }
 
   void invalidate() => _clean?.clear();

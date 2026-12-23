@@ -223,9 +223,9 @@ void main() {
       expect(out, equals('a=copy'));
     });
 
-    test('trusted ancestors keep the linear depth-40 path', () {
+    test('trusted ancestors of a shared DAG are returned as they are', () {
       List<dynamic> node = <dynamic>['x'];
-      for (int i = 0; i < 40; i++) {
+      for (int i = 0; i < 18; i++) {
         node = <dynamic>[node, node];
       }
       final List<dynamic> outer = <dynamic>[node];
@@ -429,7 +429,7 @@ void main() {
     test('nullable element-type DAGs keep exact output and identity', () {
       dynamic iterDag = <dynamic>['x'];
       dynamic listDag = <dynamic>['x'];
-      for (int i = 0; i < 40; i++) {
+      for (int i = 0; i < 18; i++) {
         iterDag = <Iterable<Object?>?>[iterDag, iterDag];
         listDag = <List<dynamic>?>[listDag, listDag];
       }

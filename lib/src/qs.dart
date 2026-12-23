@@ -1,6 +1,7 @@
 import 'dart:collection' show HashMap, HashSet, UnmodifiableListView;
 import 'dart:convert' show latin1, utf8, Encoding;
-import 'dart:typed_data' show ByteBuffer;
+import 'dart:math' show max;
+import 'dart:typed_data' show ByteBuffer, Uint8List;
 
 import 'package:qs_dart/src/enums/duplicates.dart';
 import 'package:qs_dart/src/enums/encode_phase.dart';

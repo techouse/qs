@@ -3,6 +3,7 @@
 // Expected values were recorded on the Stage D baseline (9c1104ca).
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:typed_data' show Uint8List;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:test/test.dart';
@@ -47,6 +48,40 @@ class _HookView extends UnmodifiableListView<dynamic> {
     typeReads++;
     return super.runtimeType;
   }
+}
+
+/// Counts how often its elements and its type are read, and fails when that gets out of
+/// hand, so that a test ends quickly if lists are not reused. It passes for a built-in list (the
+/// limit described at `_CommaCache._builtInTypes`), so it can be reused.
+class _CountingList extends ListBase<dynamic> {
+  _CountingList(this._inner);
+
+  static int reads = 0;
+  static int typeReads = 0;
+
+  final List<dynamic> _inner;
+
+  @override
+  Type get runtimeType {
+    typeReads++;
+    return _inner.runtimeType;
+  }
+
+  @override
+  int get length => _inner.length;
+
+  @override
+  set length(final int value) => _inner.length = value;
+
+  @override
+  dynamic operator [](final int index) {
+    if (++reads > 200000) throw StateError('too many reads');
+    return _inner[index];
+  }
+
+  @override
+  void operator []=(final int index, final dynamic value) =>
+      _inner[index] = value;
 }
 
 /// Runs [_hook] each time it is turned into text.
@@ -221,6 +256,16 @@ void main() {
       ]);
     });
 
+    test('by a list next to it', () {
+      expectDateSeen(<dynamic>[
+        <dynamic>[
+          ...List<dynamic>.filled(9, s),
+          _HookList(<dynamic>[0], 0, () => s.add(date)),
+          s,
+        ],
+      ]);
+    });
+
     for (final bool encode in <bool>[false, true]) {
       test('by the text of an element, encode: $encode', () {
         expectDateSeen(
@@ -247,6 +292,18 @@ void main() {
             s,
             s,
             s,
+            <dynamic>[_HookText(() => s.add(date))]
+          ],
+          s,
+        ], encode);
+      });
+
+      test('by the text of a nested element after a repeat, encode: $encode',
+          () {
+        expectDateSeen(<dynamic>[
+          List<dynamic>.filled(9, s),
+          <dynamic>[
+            ...List<dynamic>.filled(9, s),
             <dynamic>[_HookText(() => s.add(date))]
           ],
           s,
@@ -369,13 +426,163 @@ void main() {
     }
   });
 
+  group('number of reads', () {
+    /// Prepares [item] alone, without turning it into text.
+    void prepare(final dynamic item) {
+      QS.encode(
+        {
+          'a': <dynamic>[item]
+        },
+        options.copyWith(
+          encode: true,
+          encodeValuesOnly: true,
+          encoder: (final dynamic value,
+                  {final Encoding? charset, final Format? format}) =>
+              '.',
+        ),
+      );
+    }
+
+    int readsOf(final dynamic item) {
+      _CountingList.reads = 0;
+      prepare(item);
+      return _CountingList.reads;
+    }
+
+    /// Every level holds the one below it twice.
+    dynamic dag(final int depth) {
+      dynamic node = 'x';
+      for (int i = 0; i < depth; i++) {
+        node = _CountingList(<dynamic>[node, node]);
+      }
+      return node;
+    }
+
+    // Without any reuse, a depth of 16 takes 131,070 reads.
+    test('stays linear for lists that share sublists', () {
+      expect(readsOf(dag(16)), lessThan(5000));
+      expect(readsOf(dag(200)), lessThan(80000));
+    });
+
+    test('stays linear next to sets, byte lists and typed lists', () {
+      final dynamic shared = dag(16);
+      expect(
+        readsOf(<dynamic>[
+          shared,
+          <dynamic>{1},
+          <String>{'a'},
+          Uint8List.fromList(<int>[1]),
+          <List<int>>[
+            <int>[1]
+          ],
+          <Map<String, dynamic>>[],
+          List<Object>.filled(1, 'x'),
+          <Iterable<Object?>?>[null],
+          <List<dynamic>?>[null],
+          shared,
+        ]),
+        lessThan(5000),
+      );
+    });
+
+    test('is one per use for the elements of the comma list', () {
+      _CountingList.reads = 0;
+      QS.encode(
+          {'a': List<dynamic>.filled(200, _CountingList(shared()))}, options);
+      // 20,000 of them turn the elements into text.
+      expect(_CountingList.reads, inInclusiveRange(20000, 22000));
+    });
+
+    test('stays linear after a million small lists', () {
+      final _CountingList s = _CountingList(shared());
+      expect(
+        readsOf(<dynamic>[
+          s,
+          s,
+          List<dynamic>.filled(1 << 20, const <dynamic>[]),
+          ...List<dynamic>.filled(100, s),
+        ]),
+        lessThan(1000),
+      );
+    });
+
+    test('types are only checked when repeated work has paid for it', () {
+      int typeReadsOf(final dynamic item) {
+        _CountingList.typeReads = 0;
+        prepare(item);
+        return _CountingList.typeReads;
+      }
+
+      final List<dynamic> s = shared();
+      final List<dynamic> small =
+          List<dynamic>.filled(2000, _CountingList(<dynamic>['a']));
+      expect(typeReadsOf(<dynamic>[s, s, s, ...small, s]), equals(0));
+      // The repeats pay for the first 2000 types, but not for the next ones.
+      expect(
+        typeReadsOf(<dynamic>[
+          s,
+          s,
+          ...small,
+          ...List<dynamic>.filled(400, s),
+          ...small,
+          s,
+        ]),
+        equals(2000),
+      );
+
+      // One type that is not built in is enough to stop for good.
+      final List<dynamic> repeats = List<dynamic>.filled(9, s);
+      final _CountingList custom =
+          _CountingList(_HookList(<dynamic>['a'], 0, () {}));
+      expect(
+        typeReadsOf(<dynamic>[
+          for (int i = 0; i < 5; i++) ...<dynamic>[...repeats, custom],
+        ]),
+        equals(1),
+      );
+    });
+
+    test('includes every use of an iterable that is not built in', () {
+      int readings = 0;
+      final List<dynamic> s = shared();
+      final Iterable<dynamic> lazy =
+          Iterable<dynamic>.generate(1, (_) => ++readings);
+      final List<dynamic> repeats = List<dynamic>.filled(50, s);
+
+      // Read before the first list is repeated, inside an open list.
+      final List<dynamic> open = <dynamic>[lazy, s, s, ...shared()];
+      prepare(<dynamic>[open, repeats, open, repeats, open, open]);
+      expect(readings, equals(4));
+
+      // The same inside a list that is finished by then.
+      readings = 0;
+      final List<dynamic> before = <dynamic>[lazy, ...shared()];
+      prepare(<dynamic>[before, repeats, before, repeats, before]);
+      expect(readings, equals(3));
+
+      // Read after that, and followed by a million small lists.
+      readings = 0;
+      final List<dynamic> later = <dynamic>[lazy, ...shared()];
+      prepare(<dynamic>[
+        repeats,
+        later,
+        List<dynamic>.filled(1 << 20, const <dynamic>[]),
+        repeats,
+        later,
+        repeats,
+        later,
+      ]);
+      expect(readings, equals(3));
+    });
+  });
+
   test('an unmodifiable view is not asked for its type', () {
     final List<dynamic> s = shared();
     final _HookView view = _HookView(<dynamic>['v']);
     final String out = QS.encode({
-      'a': <dynamic>[view, s, s, s, s]
+      'a': <dynamic>[...List<dynamic>.filled(9, s), view, s, s, s, s]
     }, options);
-    expect(out, startsWith('a=v,x'));
+    expect(out, contains('x,v,x'));
     expect(view.typeReads, equals(0));
   });
 
