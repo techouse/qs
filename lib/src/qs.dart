@@ -45,10 +45,11 @@ final class QS {
   /// - When `input` is `null` or the empty string, `{}` is returned.
   /// - Throws [ArgumentError] if `input` is neither a `String` nor a
   ///   `Map<String, dynamic>`.
-  /// - Throws [RangeError] when merging repeated references to one container
-  ///   (held by a `Map` input, or returned by a custom decoder) visits too many
-  ///   entries: more than 100,000 and more than ten times the size of the input.
-  ///   This does not depend on [DecodeOptions.throwOnLimitExceeded].
+  /// - Throws [RangeError] when merging or copying repeated references to one
+  ///   container (held by a `Map` input, or returned by a custom decoder) visits
+  ///   too many entries: more than 100,000 and more than ten times the size of
+  ///   the input. This does not depend on
+  ///   [DecodeOptions.throwOnLimitExceeded].
   ///
   /// See [DecodeOptions] for delimiter, nesting depth, numeric-entity handling,
   /// duplicates policy, and other knobs.
@@ -96,7 +97,7 @@ final class QS {
             budget,
           )
         : null;
-    budget.input = tempObj ?? input as Map<String, dynamic>;
+    if (!decodeFromString) budget.input = input as Map<String, dynamic>;
     final List<MapEntry<String, dynamic>>? structuredEntries = decodeFromString
         ? null
         : Utils.copyTopLevelInputEntries(

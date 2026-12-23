@@ -48,6 +48,9 @@ final class MergeFrame {
   bool copySourceElements = false;
   BigInt? targetConflictIndex;
 
+  /// The entries this step has counted towards the merge limit.
+  int counted = 0;
+
   Object? activePairTarget;
   Object? activePairSource;
 }

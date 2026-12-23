@@ -88,14 +88,16 @@ extension _$Decode on QS {
   /// after `[]` suffix wrapping, matching Node `qs` ordering.
   static dynamic _promoteCommaListIfNeeded(
     final dynamic val,
-    final DecodeOptions options,
-  ) {
+    final DecodeOptions options, [
+    final MergeBudget? budget,
+  ]) {
     if (!options.comma || val is! Iterable || val.length <= options.listLimit) {
       return val;
     }
     if (options.throwOnLimitExceeded) {
       Utils.throwListLimitExceeded(options.listLimit);
     }
+    budget?.copied(val, val.length);
     return Utils.combine(
       [],
       val,
@@ -225,9 +227,9 @@ extension _$Decode on QS {
   static Map<String, dynamic> _parseQueryStringValues(
     final String str,
     final DecodeOptions options,
-    final Set<Object> copiedContainers, [
-    final MergeBudget? budget,
-  ]) {
+    final Set<Object> copiedContainers,
+    final MergeBudget budget,
+  ) {
     // 1) Normalize the incoming string (drop `?`, normalize %5B/%5D to brackets).
     //    The raw string is kept: only a literal `]=` may end a key after the
     //    first `=` (see the split-point rule in step 5).
@@ -365,7 +367,7 @@ extension _$Decode on QS {
         dynamic existingValue = obj[mapKey];
         if (combiningDuplicates && _isLazyIterable(existingValue)) {
           existingValue =
-              _materializeLazyIterable(existingValue as Iterable<dynamic>);
+              _materializeReturned(existingValue as Iterable<dynamic>, budget);
           obj[mapKey] = existingValue;
           final int? firstIdx = lazyFirstLogIndex?.remove(mapKey);
           if (firstIdx != null && log != null) {
@@ -389,6 +391,13 @@ extension _$Decode on QS {
         );
         if (parsedListValue is List && val is Object) {
           copiedContainers.add(val);
+          for (final dynamic item in val as List<dynamic>) {
+            if (item is Iterable || item is Map) {
+              budget.returned(item as Object);
+            }
+          }
+        } else if (val is Iterable || val is Map) {
+          budget.returned(val as Object);
         }
       }
 
@@ -399,6 +408,7 @@ extension _$Decode on QS {
           options.interpretNumericEntities &&
           charset == latin1) {
         if (val is Iterable) {
+          final Object original = val;
           val = <dynamic>[
             for (final dynamic item in val)
               _isFalsyEntityValue(item)
@@ -406,6 +416,7 @@ extension _$Decode on QS {
                   : Utils.interpretNumericEntities(item.toString()),
           ];
           copiedContainers.add(val as Object);
+          budget.converted(original, val);
         } else {
           val = Utils.interpretNumericEntities(val.toString());
         }
@@ -421,11 +432,11 @@ extension _$Decode on QS {
       // grow that overflow map in place.
       final int logIdx = log?.length ?? -1;
       if (options.comma && _isLazyIterable(val)) {
-        val = _materializeLazyIterable(val as Iterable<dynamic>);
+        val = _materializeReturned(val as Iterable<dynamic>, budget);
       }
       log?.add((mapKey, val));
 
-      final dynamic promoted = _promoteCommaListIfNeeded(val, options);
+      final dynamic promoted = _promoteCommaListIfNeeded(val, options, budget);
       if (!identical(promoted, val) && promoted is Object) {
         copiedContainers.add(promoted);
       }
@@ -449,7 +460,8 @@ extension _$Decode on QS {
           final bool own =
               current is Object && identical(current, combinedByKey[mapKey]);
           if (!own && _isLazyIterable(current)) {
-            current = _materializeLazyIterable(current as Iterable<dynamic>);
+            current =
+                _materializeReturned(current as Iterable<dynamic>, budget);
             final int? firstIdx = lazyFirstLogIndex?.remove(mapKey);
             if (firstIdx != null && log != null) {
               log[firstIdx] = (mapKey, current);
@@ -457,11 +469,14 @@ extension _$Decode on QS {
           }
           dynamic incoming = val;
           if (_isLazyIterable(incoming)) {
-            incoming = _materializeLazyIterable(incoming as Iterable<dynamic>);
+            incoming =
+                _materializeReturned(incoming as Iterable<dynamic>, budget);
             if (log != null) {
               log[logIdx] = (mapKey, incoming);
             }
           }
+          _countCopy(budget, current);
+          _countCopy(budget, incoming);
           final dynamic combined = _combineDuplicate(
             current,
             incoming,
@@ -477,6 +492,7 @@ extension _$Decode on QS {
         case (false, _):
         case (true, Duplicates.last):
           // New key, or `last` policy: store the current value.
+          if (!existing) budget.addKey(mapKey);
           obj[mapKey] = val;
           combinedByKey.remove(mapKey);
           if (log != null) {
@@ -502,6 +518,26 @@ extension _$Decode on QS {
 
   static bool _isLazyIterable(final dynamic value) =>
       value is Iterable && value is! List && value is! Set;
+
+  /// [_materializeLazyIterable] while a query string is read.
+  static List<dynamic> _materializeReturned(
+    final Iterable<dynamic> value,
+    final MergeBudget budget,
+  ) {
+    final List<dynamic> list = _materializeLazyIterable(value);
+    budget.materialized(value, list.length);
+    return list;
+  }
+
+  /// Counts the copy that combining makes of the elements of [value], a list,
+  /// set or overflow map. Any other value is added as it is.
+  static void _countCopy(final MergeBudget budget, final dynamic value) {
+    if (value is Iterable) {
+      budget.copied(value, value.length);
+    } else if (Utils.isOverflow(value)) {
+      budget.copied(value as Object, (value as Map<dynamic, dynamic>).length);
+    }
+  }
 
   static List<dynamic> _materializeLazyIterable(
     final Iterable<dynamic> value,
@@ -570,7 +606,7 @@ extension _$Decode on QS {
     final List<(String, dynamic)> log,
     final DecodeOptions options,
     final Set<Object> copiedContainers,
-    final MergeBudget? budget,
+    final MergeBudget budget,
   ) {
     final List<String> keys = obj.keys.toList(growable: false);
     final List<String> bases = <String>[];
@@ -649,18 +685,19 @@ extension _$Decode on QS {
       }
     }
 
-    budget?.input = obj;
     firstByGroup.forEach((final String group, final String survivor) {
       final List<dynamic> vals = valsByGroup[group]!;
       dynamic folded = vals[0];
       for (int v = 1; v < vals.length; v++) {
         // Materialised here, so that the count below does not iterate again.
         final dynamic left = v == 1 && _isLazyIterable(folded)
-            ? _materializeLazyIterable(folded as Iterable<dynamic>)
+            ? _materializeReturned(folded as Iterable<dynamic>, budget)
             : folded;
         final dynamic right = _isLazyIterable(vals[v])
-            ? _materializeLazyIterable(vals[v] as Iterable<dynamic>)
+            ? _materializeReturned(vals[v] as Iterable<dynamic>, budget)
             : vals[v];
+        _countCopy(budget, left);
+        _countCopy(budget, right);
         // `vals[0]` can belong to a custom decoder, so only append in place after `v == 1`.
         folded = _combineDuplicate(
           left,
@@ -669,40 +706,11 @@ extension _$Decode on QS {
           options: options,
           copiedContainers: copiedContainers,
         );
-        if (budget != null) {
-          _countFold(budget, vals[v], right);
-          if (v == 1) {
-            _countFold(budget, vals[0], left);
-          } else if (!identical(folded, left)) {
-            budget.spend(_entryCount(left));
-          }
-          // A list past `listLimit` is copied once more, into a map.
-          if (folded is Map && left is! Map) budget.spend(folded.length);
-        }
       }
       final String otherKey = survivor == group ? '$group[]' : group;
       obj.remove(otherKey);
       obj[survivor] = folded;
     });
-  }
-
-  /// How many entries combining copies out of [value].
-  static int _entryCount(final dynamic value) => switch (value) {
-        Iterable<dynamic>() => value.length,
-        Map<dynamic, dynamic>() when Utils.isOverflow(value) => value.length,
-        _ => 0,
-      };
-
-  /// Counts a read of [value], whose entries [held] holds: [value] itself, or
-  /// the list a lazy iterable was materialised into.
-  static void _countFold(
-    final MergeBudget budget,
-    final dynamic value,
-    final dynamic held,
-  ) {
-    if (held is Iterable || Utils.isOverflow(held)) {
-      budget.read(value as Object, _entryCount(held));
-    }
   }
 
   /// Reduces a list of key segments (e.g. `["a", "[b]", "[0]"]`) and a
@@ -840,16 +848,13 @@ extension _$Decode on QS {
                   listLimit: options.listLimit,
                   throwOnLimitExceeded: options.throwOnLimitExceeded,
                 );
-          // The elements of a list, set or other iterable are copied, twice
-          // when they are then turned into a map.
+          // The elements of a list, set or other iterable are copied.
           if (budget != null && leaf is Iterable) {
             final Object copy = obj as Object;
-            if (copy is Map) {
-              budget.read(leaf, copy.length);
-              budget.spend(copy.length);
-            } else {
-              budget.read(leaf, (copy as List<dynamic>).length);
-            }
+            budget.read(
+              leaf,
+              copy is Map ? copy.length : (copy as List<dynamic>).length,
+            );
           }
         }
       } else {

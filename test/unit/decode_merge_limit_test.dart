@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:convert' show latin1, utf8;
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:qs_dart/src/models/merge_budget.dart';
@@ -19,10 +20,15 @@ DecodeOptions _returning(
   final Object? container, {
   final bool comma = false,
   final int listLimit = 20,
+  final Duplicates duplicates = Duplicates.combine,
+  final bool entities = false,
 }) =>
     DecodeOptions(
       comma: comma,
       listLimit: listLimit,
+      duplicates: duplicates,
+      charset: entities ? latin1 : utf8,
+      interpretNumericEntities: entities,
       decoder: (value, {charset, kind}) => value == 'S' ? container : value,
     );
 
@@ -104,11 +110,11 @@ DecodeOptions _decoding(
   );
 }
 
-/// Reads the list `T` at two keys, so that counting is on from the second one.
-/// It counts 10.
+/// Has the decoder return the list `T` twice, so that counting is on before the
+/// first merge. It counts 22.
 const String _merges = 'p.t=T&[p][t]=z&q.t=T&[q][t]=z';
 
-/// The same for keys sent both plain and with `[]`. It counts 2.
+/// The same for keys sent both plain and with `[]`. It counts 4.
 const String _pairs = 'p=T&p[]=1&q=T&q[]=1';
 
 const Object _hole = Undefined();
@@ -130,7 +136,7 @@ final List<_Case> _cases = [
       });
     },
     _options,
-    12,
+    10,
   ),
   (
     'a list merged into a list',
@@ -152,7 +158,7 @@ final List<_Case> _cases = [
           'a[p]': 'y',
         }),
     () => _options(listLimit: 1),
-    12,
+    10,
   ),
   (
     'a list scanned before a value is added',
@@ -185,7 +191,17 @@ final List<_Case> _cases = [
           'a[p]': 'y',
         }),
     () => _options(parseLists: false),
-    18,
+    11,
+  ),
+  (
+    'a list once, when it is searched for holes and copied in one step',
+    () => _counting({
+          'a': ['x'],
+          'a[]': ['y'],
+          '[a]': ['z'],
+        }),
+    () => _options(parseLists: false),
+    19,
   ),
   (
     'a list that is copied before a value is added',
@@ -213,7 +229,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     _options,
-    15,
+    12,
   ),
   (
     'a list turned into a map by a list past listLimit',
@@ -224,7 +240,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     () => _options(listLimit: 1),
-    16,
+    12,
   ),
   (
     'a list searched for holes after a list, without parseLists',
@@ -235,7 +251,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     () => _options(parseLists: false),
-    13,
+    12,
   ),
   (
     'a list with holes turned into a map after a list, without parseLists',
@@ -246,7 +262,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     () => _options(parseLists: false),
-    18,
+    13,
   ),
   (
     'a list made sparse',
@@ -286,13 +302,13 @@ final List<_Case> _cases = [
           'a[]': <dynamic>[],
         }),
     () => _options(listLimit: -1),
-    11,
+    10,
   ),
   (
     'a sparse list after a value',
     () => _counting({'a': 'x', 'a[3]': 'y'}),
     () => _options(listLimit: 4),
-    11,
+    10,
   ),
   (
     'a list after a value, turned into a map past listLimit',
@@ -301,7 +317,7 @@ final List<_Case> _cases = [
           'a[]': ['y', 'z'],
         }),
     () => _options(listLimit: 2),
-    20,
+    14,
   ),
   (
     'a map merged into a list',
@@ -416,7 +432,7 @@ final List<_Case> _cases = [
           'a[]': ['x', 'y'],
         }),
     () => _options(listLimit: 1),
-    10,
+    7,
   ),
   (
     'a decoder map that a list is merged into',
@@ -424,7 +440,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'M': <String, dynamic>{'z': '1'},
         }),
-    12,
+    24,
   ),
   (
     'a decoder map that a map is merged into',
@@ -432,7 +448,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'M': <String, dynamic>{'z': '1'},
         }),
-    12,
+    24,
   ),
   (
     'a decoder overflow map that a value is added to',
@@ -443,7 +459,7 @@ final List<_Case> _cases = [
             const DecodeOptions(comma: true, listLimit: 1),
           )['a'] as Object,
         }),
-    12,
+    24,
   ),
   (
     'a decoder map marked as a conflict that a value is added to',
@@ -451,7 +467,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'M': QS.decode('a=x&a[y]=1&a[z]=2')['a'] as Object,
         }),
-    12,
+    24,
   ),
   (
     'a decoder map that a value is added to without strictMerge',
@@ -462,7 +478,7 @@ final List<_Case> _cases = [
           },
           strictMerge: false,
         ),
-    10,
+    22,
   ),
   (
     'a decoder list under a key that is also sent with []',
@@ -470,7 +486,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'U': <String>['u'],
         }),
-    4,
+    6,
   ),
   (
     'a decoder list under a key sent with [] first',
@@ -478,10 +494,10 @@ final List<_Case> _cases = [
     () => _decoding({
           'U': <String>['u'],
         }),
-    9,
+    11,
   ),
   (
-    'a list turned into a map by a key sent plain and with []',
+    'a list once, when folding it turns the result into a map',
     () => '$_pairs&k=U&k[]=x',
     () => _decoding(
           {
@@ -489,10 +505,10 @@ final List<_Case> _cases = [
           },
           listLimit: 1,
         ),
-    10,
+    6,
   ),
   (
-    'a list copied again by a third value of a key sent plain and with []',
+    'a list once, when a third value is folded onto the result',
     () => '$_pairs&k=U&k[]=x&k[]=y',
     () => _decoding(
           {
@@ -500,21 +516,20 @@ final List<_Case> _cases = [
           },
           listLimit: 2,
         ),
-    11,
+    6,
   ),
 ];
 
 /// The limit a budget works out for [input], with a factor of one.
 int _limitFor(
   final Map<String, dynamic> input, {
-  final Set<Object>? owned,
   final bool splitCommas = false,
   final void Function(MergeBudget budget)? noting,
 }) {
   MergeBudget.floor = 0;
   MergeBudget.factor = 1;
   final MergeBudget budget = MergeBudget(
-    owned ?? Set<Object>.identity(),
+    Set<Object>.identity(),
     splitCommas: splitCommas,
   )
     ..input = input
@@ -687,6 +702,15 @@ void main() {
         returnsNormally,
       );
     });
+
+    test('at a list that two keys of a decoded map refer to', () {
+      final List<String> list = ['x'];
+      final DecodeOptions options = _decoding({
+        'M': {'p': list, 'q': list},
+      });
+
+      expect(() => QS.decode('a=M&a.p=y&a.q=y', options), _throwsMergeLimit);
+    });
   });
 
   group('decode merge limit input size', () {
@@ -719,15 +743,6 @@ void main() {
       expect(_limitFor({'a': SparseList()..put(100, 'x')}), 2);
     });
 
-    test('has nothing for a list the decoder made, but what it holds', () {
-      final List<dynamic> made = [
-        {'k': 'v'},
-        'x',
-      ];
-
-      expect(_limitFor({'a': made}, owned: Set.identity()..add(made)), 2);
-    });
-
     test('has the further items of a string that is split', () {
       expect(_limitFor({'a': 'x,y,z'}, splitCommas: true), 3);
       expect(_limitFor({'a': 'x,y,z'}), 1);
@@ -746,6 +761,24 @@ void main() {
             ..note(list, 3),
         ),
         8,
+      );
+    });
+
+    test('is measured once, however often the limit is worked out', () {
+      MergeBudget.floor = 0;
+      MergeBudget.factor = 1;
+      final List<String> list = List<String>.filled(1000, 'v');
+
+      expect(
+        () => QS.decode({for (int i = 0; i < 10; i++) 'k$i[]': list}),
+        throwsA(
+          isA<RangeError>().having(
+            (final RangeError error) => error.message,
+            'message',
+            // 10 keys of 4 characters, and the list once.
+            contains('more than 1040 entries'),
+          ),
+        ),
       );
     });
 
@@ -805,6 +838,230 @@ void main() {
       final dynamic result = QS.decode(input, const DecodeOptions(depth: 10));
 
       expect(result['a']['b']['c']['d']['e']['f'], hasLength(12000));
+    });
+  });
+
+  group('decode merge limit counts, while a query is read,', () {
+    Iterable<String> lazy() => ['x'].map((final String e) => e);
+    final Object overflow = QS.decode(
+      'a=1,2,3',
+      const DecodeOptions(comma: true, listLimit: 1),
+    )['a'] as Object;
+
+    for (final (
+          String name,
+          String query,
+          DecodeOptions Function() options,
+          int visited,
+        ) in <(String, String, DecodeOptions Function(), int)>[
+      (
+        'each list of a repeated key',
+        'a=S&a=S',
+        () => _returning(['x']),
+        4,
+      ),
+      (
+        'a list appended in place as its own entries',
+        'a=S&a=S&a=S',
+        () => _returning(['x']),
+        6,
+      ),
+      (
+        'a list added to a value',
+        'b=S&a=y&a=S',
+        () => _returning(['x']),
+        2,
+      ),
+      (
+        'a list that a value is added to',
+        'b=S&a=S&a=y',
+        () => _returning(['x']),
+        2,
+      ),
+      (
+        'a set of a repeated key',
+        'a=S&a=S',
+        () => _returning({'x'}),
+        4,
+      ),
+      (
+        'an overflow map of a repeated key',
+        'a=S&a=S',
+        () => _returning(overflow),
+        8,
+      ),
+      (
+        'a list turned into a map as a comma group',
+        'b=S&a=S',
+        () => _returning(['x', 'y'], comma: true, listLimit: 1),
+        3,
+      ),
+      (
+        'a lazy list read as a comma group',
+        'b=S&a=S',
+        () => _returning(lazy(), comma: true),
+        2,
+      ),
+      (
+        'a lazy list read when its key comes again',
+        'b=S&a=S&a=y',
+        () => _returning(lazy()),
+        2,
+      ),
+      (
+        'a lazy list read when its key comes again with no value',
+        'b=S&a=S&a',
+        () => _returning(lazy()),
+        2,
+      ),
+      (
+        'a lazy list that is a further value of its key',
+        'b=S&a=y&a=S',
+        () => _returning(lazy()),
+        2,
+      ),
+      (
+        'a list folded with its [] spelling',
+        'b=S&a=S&a[]=y',
+        () => _returning(['x']),
+        2,
+      ),
+      (
+        'a lazy list folded with its [] spelling',
+        'b=S&a=S&a[]=y',
+        () => _returning(lazy()),
+        2,
+      ),
+      (
+        'a list whose items were turned into text',
+        'b=S&a=S&a=y',
+        () => _returning(['x'], entities: true),
+        2,
+      ),
+      (
+        'a list once a comma group has had it returned twice',
+        'b=S,S&a=S&a=y',
+        () => _returning(['x'], comma: true),
+        2,
+      ),
+    ]) {
+      test(name, () => expectVisited(() => query, options, visited));
+    }
+
+    test('nothing for a map that is added as it is', () {
+      MergeBudget.floor = 0;
+      MergeBudget.factor = 0;
+
+      expect(
+        QS.decode('a=S&a=S&a=S', _returning({'k': 'v'}))['a'],
+        hasLength(3),
+      );
+    });
+  });
+
+  group('decode merge limit input size of a query', () {
+    /// The limit that [query] is refused at, with a factor of one.
+    int limitOf(final String query, final DecodeOptions options) {
+      MergeBudget.floor = 0;
+      MergeBudget.factor = 1;
+      try {
+        QS.decode(query, options);
+      } on RangeError catch (error) {
+        return int.parse(
+          RegExp(r'more than (\d+)').firstMatch('${error.message}')!.group(1)!,
+        );
+      }
+      throw StateError('nothing was thrown');
+    }
+
+    test('has its keys and each returned container once', () {
+      // 5 and 1 for the keys, 1 for the list however often it is returned.
+      expect(
+        limitOf('abc=S&de=S&q=vwxyz&de=S&de=S&de=S', _returning(['x'])),
+        7,
+      );
+    });
+
+    test('has what a returned container holds', () {
+      final List<Object> nested = [
+        ['x', 'y'],
+      ];
+
+      expect(limitOf('a=S&a=S&a=S&a=S&a=S&a=S&a=S', _returning(nested)), 4);
+    });
+
+    test('has a lazy list once it is read', () {
+      final Iterable<String> lazy = ['x', 'y', 'z'].map((final e) => e);
+
+      expect(limitOf('a=S&a=S&a=S&a=S', _returning(lazy)), 4);
+    });
+
+    test('has a key once however often it is overwritten', () {
+      expect(
+        limitOf(
+          'de=S&de=S&de=S&de=S',
+          _returning(
+            ['x', 'y', 'z'],
+            comma: true,
+            listLimit: 0,
+            duplicates: Duplicates.last,
+          ),
+        ),
+        5,
+      );
+    });
+  });
+
+  group('decode merge limit and one list of 1,000 items', () {
+    final List<String> list = List<String>.filled(1000, 'v');
+    String repeated(final int uses, final String Function(int) pair) =>
+        List<String>.generate(uses, pair).join('&');
+
+    for (final (String name, Object Function(int) input, bool comma) in [
+      ('as a repeated key', (int n) => repeated(n, (i) => 'a=S'), false),
+      ('as a comma group', (int n) => repeated(n, (i) => 'p$i=S'), true),
+      (
+        'as keys sent twice',
+        (int n) => repeated(n, (i) => 'p$i=S&p$i=x'),
+        false
+      ),
+      (
+        'as a key also sent with []',
+        (int n) => '${repeated(n, (i) => 'a=S')}&a[]=x',
+        false,
+      ),
+      (
+        'under [] keys of a map',
+        (int n) => <String, dynamic>{for (int i = 0; i < n; i++) 'k$i[]': list},
+        false,
+      ),
+      (
+        'turned into a map at keys of a map',
+        (int n) => <String, dynamic>{
+              'a': <String, dynamic>{for (int i = 0; i < n; i++) 'k$i': list},
+              for (int i = 0; i < n; i++) 'a[k$i][z]': '1',
+            },
+        false,
+      ),
+    ]) {
+      test('$name is allowed 50 times and refused 101 times', () {
+        final DecodeOptions options = _returning(list, comma: comma);
+
+        expect(() => QS.decode(input(50), options), returnsNormally);
+        expect(() => QS.decode(input(101), options), _throwsMergeLimit);
+      });
+    }
+
+    test('is never counted when each use has its own', () {
+      final DecodeOptions options = DecodeOptions(
+        decoder: (value, {charset, kind}) =>
+            value == 'S' ? List<String>.of(list) : value,
+      );
+
+      expect(
+        QS.decode(repeated(200, (i) => 'a=S'), options)['a'],
+        hasLength(200000),
+      );
     });
   });
 

@@ -101,9 +101,7 @@ extension _MergeStart on _MergeSession {
       if (!canReuseList) {
         assert(_countWork(targetList.length));
         budget?.read(currentTarget, targetList.length);
-      }
-      if (identical(targetList, currentSource)) {
-        budget?.spend(sourceList.length);
+        frame.counted = targetList.length;
       }
       if (!canReuseList && currentTarget is! Set && copiedContainers != null) {
         // A copy made here is ours, so later merges can extend it in place.
@@ -126,6 +124,7 @@ extension _MergeStart on _MergeSession {
         frame.sourceListLength = frame.sourceListIndices!.length;
       }
       budget?.read(currentSource, frame.sourceListLength);
+      frame.counted += frame.sourceListLength;
       frame.listIndex = 0;
       frame.phase = MergePhase.listIter;
       return;
@@ -137,13 +136,12 @@ extension _MergeStart on _MergeSession {
           frame.options != null && nextIndex >= frame.options!.listLimit;
       // One list, however many steps below read it.
       budget?.note(currentTarget, nextIndex);
-      if (mayBeFull) budget?.spend(_definedCount(currentTarget));
+      if (mayBeFull) _pass(frame, _definedCount(currentTarget));
       if (mayBeFull &&
           _countDefinedElements(currentTarget) >= frame.options!.listLimit) {
         if (frame.options!.throwOnLimitExceeded) {
           _throwListLimitExceeded(frame.options!.listLimit);
         }
-        budget?.spend(_definedCount(currentTarget));
         final Map<String, dynamic> overflow =
             _createDefinedIndexMap(currentTarget);
         overflow[nextIndex.toString()] = currentSource;
@@ -152,15 +150,13 @@ extension _MergeStart on _MergeSession {
         return;
       }
       if (frame.options?.parseLists == false) {
-        budget?.spend(_definedCount(currentTarget));
+        _pass(frame, _definedCount(currentTarget));
       }
       final bool willPromoteSparse = frame.options?.parseLists == false &&
           _hasUndefinedHoles(currentTarget);
       if (willPromoteSparse) {
-        budget?.spend(currentTarget.length);
         final List<dynamic> merged = List<dynamic>.of(currentTarget)
           ..add(currentSource);
-        budget?.spend(_definedCount(merged));
         stack.removeLast();
         frame.onResult(_createDefinedIndexMap(merged));
         return;
@@ -172,7 +168,7 @@ extension _MergeStart on _MergeSession {
           : (List<dynamic>.of(currentTarget)..add(currentSource));
       if (!canReuseList) {
         assert(_countWork(merged.length));
-        budget?.spend(currentTarget.length);
+        _pass(frame, currentTarget.length);
         copiedContainers?.add(merged);
       }
       if (!canReuseList && _isConflict(currentTarget)) {
@@ -410,7 +406,12 @@ extension _MergeStart on _MergeSession {
         }
         copiedContainers?.add(shifted);
         stack.removeLast();
-        frame.onResult(_enforceListLimit(shifted, frame.options, budget));
+        frame.onResult(_enforceListLimit(
+          shifted,
+          frame.options,
+          budget,
+          counted: currentSource.definedCount,
+        ));
         return;
       }
       final List<dynamic> merged = currentSource is List
@@ -426,7 +427,12 @@ extension _MergeStart on _MergeSession {
             ];
       budget?.read(currentSource, merged.length - 1);
       stack.removeLast();
-      frame.onResult(_enforceListLimit(merged, frame.options, budget));
+      frame.onResult(_enforceListLimit(
+        merged,
+        frame.options,
+        budget,
+        counted: merged.length - 1,
+      ));
       return;
     }
 

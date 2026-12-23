@@ -220,7 +220,6 @@ extension _MergeIter on _MergeSession {
       if (frame.targetIsSet) {
         stack.removeLast();
         final Set<dynamic> out = <dynamic>{};
-        budget?.spend(_definedCount(targetList));
         for (final int i in _definedIndices(targetList)) {
           final dynamic el = targetList[i];
           if (el is! Undefined) {
@@ -237,13 +236,12 @@ extension _MergeIter on _MergeSession {
       }
       final bool mayBeFull =
           frame.options != null && targetList.length > frame.options!.listLimit;
-      if (mayBeFull) budget?.spend(_definedCount(targetList));
+      if (mayBeFull) _pass(frame, _definedCount(targetList));
       if (mayBeFull &&
           _countDefinedElements(targetList) > frame.options!.listLimit) {
         if (frame.options!.throwOnLimitExceeded) {
           _throwListLimitExceeded(frame.options!.listLimit);
         }
-        budget?.spend(_definedCount(targetList));
         final Map<String, dynamic> overflow = _markOverflow(
           _createDefinedIndexMap(targetList),
           targetList.length - 1,
@@ -253,11 +251,10 @@ extension _MergeIter on _MergeSession {
         return;
       }
       if (frame.options?.parseLists == false) {
-        budget?.spend(_definedCount(targetList));
+        _pass(frame, _definedCount(targetList));
       }
       if (frame.options?.parseLists == false &&
           _hasUndefinedHoles(targetList)) {
-        budget?.spend(_definedCount(targetList));
         stack.removeLast();
         frame.onResult(_createDefinedIndexMap(targetList));
         return;
@@ -316,6 +313,7 @@ extension _MergeIter on _MergeSession {
         (idx - targetList.length > _maxPaddedGap ||
             (idx > targetList.length && targetList.length >= _maxPaddedGap))) {
       final List<dynamic> oldList = targetList;
+      // A copy of the target, which the step may have extended in place.
       budget?.spend(oldList.length);
       final bool mayBeAliased = _copiedInputList[oldList] == true;
       final SparseList sparse = SparseList.from(

@@ -56,17 +56,20 @@ dynamic _limitedPair(
 dynamic _enforceListLimit(
   final List<dynamic> result,
   final DecodeOptions? options,
-  final MergeBudget? budget,
-) {
+  final MergeBudget? budget, {
+  final int counted = 0,
+}) {
   // Parsed lists keep `Undefined` holes until `compact`, and `a[n]` alone
   // leaves `n` of them: only the elements that exist count toward the limit.
   if (options == null || result.length <= options.listLimit) return result;
-  budget?.spend(_definedCount(result));
+  // One count for the scan and the conversion, less what the step has counted
+  // of what `result` was built from.
+  final int defined = _definedCount(result);
+  if (defined > counted) budget?.spend(defined - counted);
   if (_countDefinedElements(result) <= options.listLimit) return result;
   if (options.throwOnLimitExceeded) {
     _throwListLimitExceeded(options.listLimit);
   }
-  budget?.spend(_definedCount(result));
   return _markOverflow(_createDefinedIndexMap(result), result.length - 1);
 }
 
@@ -237,6 +240,15 @@ final class _MergeSession {
 
   /// Counts the entries each step reads, copies or scans.
   final MergeBudget? budget;
+
+  /// Counts a pass over [entries] entries by the step of [frame], less what the
+  /// step has already counted: it counts what goes into it once.
+  void _pass(final MergeFrame frame, final int entries) {
+    if (entries > frame.counted) {
+      budget?.spend(entries - frame.counted);
+      frame.counted = entries;
+    }
+  }
 
   final List<MergeFrame> stack;
   late dynamic result;
