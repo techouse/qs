@@ -4105,43 +4105,160 @@ void main() {
       );
     });
 
-    test('allowDots keeps literal dot when segment start is not identifier',
-        () {
-      expect(
-        QS.decode('a.@foo=1', const DecodeOptions(allowDots: true)),
-        equals({'a.@foo': '1'}),
-      );
+    // Expected values in this block are from Node qs 6.17.2.
+    test('allowDots splits before any character except "." and "["', () {
+      const DecodeOptions options = DecodeOptions(allowDots: true);
+      final Map<String, Map<String, dynamic>> cases = {
+        'a.@foo=1': {
+          'a': {'@foo': '1'}
+        },
+        'a.b.@c=1': {
+          'a': {
+            'b': {'@c': '1'}
+          }
+        },
+        'a.b.@c.d=1': {
+          'a': {
+            'b': {
+              '@c': {'d': '1'}
+            }
+          }
+        },
+        'a[b].@c=1': {
+          'a': {
+            'b': {'@c': '1'}
+          }
+        },
+        'a. b=1': {
+          'a': {' b': '1'}
+        },
+        'a.é=1': {
+          'a': {'é': '1'}
+        },
+        'a.b.é=1': {
+          'a': {
+            'b': {'é': '1'}
+          }
+        },
+        'a.😀=1': {
+          'a': {'😀': '1'}
+        },
+        'a.%F0%9F%98%80x.y=1': {
+          'a': {
+            '😀x': {'y': '1'}
+          }
+        },
+        'a.%252fx=1': {
+          'a': {'%2fx': '1'}
+        },
+        'a.%40foo=1': {
+          'a': {'@foo': '1'}
+        },
+        'a.%252Ex=1': {
+          'a': {'%2Ex': '1'}
+        },
+        'a.b.@c=1&a.b.d=2': {
+          'a': {
+            'b': {'@c': '1', 'd': '2'}
+          }
+        },
+        '.@a=1': {'@a': '1'},
+        '[b].@c=1': {
+          'b': {'@c': '1'}
+        },
+        'a.*=1': {
+          'a': {'*': '1'}
+        },
+        'a.]b=1': {
+          'a': ['1']
+        },
+        // A trailing dot and the first of two dots stay literal.
+        'a.=1': {'a.': '1'},
+        'a.@foo.=1': {
+          'a': {'@foo': '1'}
+        },
+        'a...@b=1': {
+          'a..': {'@b': '1'}
+        },
+      };
+
+      cases.forEach((final String input, final Map<String, dynamic> expected) {
+        expect(QS.decode(input, options), equals(expected), reason: input);
+      });
     });
 
-    // The README lists these under intentional divergences from Node qs.
-    test('allowDots applies that rule after decoding, to any non-identifier',
-        () {
-      const DecodeOptions options = DecodeOptions(allowDots: true);
-
-      expect(QS.decode('a.%252fx=1', options), equals({'a.%2fx': '1'}));
-      expect(QS.decode('a.%40foo=1', options), equals({'a.@foo': '1'}));
-      expect(QS.decode('a.é=1', options), equals({'a.é': '1'}));
-      expect(QS.decode('a. b=1', options), equals({'a. b': '1'}));
+    test('decodeDotInKeys reads "%2E" in a segment that starts with "%"', () {
       expect(
-        QS.decode('a.@foo.b=1', options),
+        QS.decode('a.%252Ex=1', const DecodeOptions(decodeDotInKeys: true)),
         equals({
-          'a.@foo': {'b': '1'}
+          'a': {'.x': '1'}
         }),
       );
     });
 
-    test('allowDots ignores such text after a segment, as trailing text', () {
+    test('allowDots counts such a segment towards depth', () {
+      expect(
+        QS.decode(
+          'a.@b.@c.@d=1',
+          const DecodeOptions(allowDots: true, depth: 1),
+        ),
+        equals({
+          'a': {
+            '@b': {'[@c][@d]': '1'}
+          }
+        }),
+      );
+      expect(
+        QS.decode('a.@b.@c=1', const DecodeOptions(allowDots: true, depth: 0)),
+        equals({'a[@b][@c]': '1'}),
+      );
+      expect(
+        () => QS.decode(
+          'a.@b.@c=1',
+          const DecodeOptions(allowDots: true, depth: 1, strictDepth: true),
+        ),
+        throwsA(isA<RangeError>()),
+      );
+    });
+
+    test('allowDots reads lists from dot segments', () {
       const DecodeOptions options = DecodeOptions(allowDots: true);
 
-      for (final String input in ['a.b.@c=1', 'a[b].@c=1']) {
-        expect(
-          QS.decode(input, options),
-          equals({
-            'a': {'b': '1'}
-          }),
-          reason: input,
-        );
-      }
+      expect(
+        QS.decode('a.0=x&a.1=y', options),
+        equals({
+          'a': ['x', 'y']
+        }),
+      );
+      expect(
+        QS.decode('a.@0=1', options),
+        equals({
+          'a': {'@0': '1'}
+        }),
+      );
+      expect(
+        QS.decode('a.0.@b=x&a.0.c=y', options),
+        equals({
+          'a': [
+            {'@b': 'x', 'c': 'y'}
+          ]
+        }),
+      );
+    });
+
+    test('allowDots splits the keys of a map input the same way', () {
+      expect(
+        QS.decode(
+          {'a.@foo': '1', 'a.b.é': '2', 'a.b.d': '3'},
+          const DecodeOptions(allowDots: true),
+        ),
+        equals({
+          'a': {
+            '@foo': '1',
+            'b': {'é': '2', 'd': '3'}
+          }
+        }),
+      );
     });
   });
 
