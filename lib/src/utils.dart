@@ -5,6 +5,7 @@ import 'package:meta/meta.dart' show internal, visibleForTesting;
 import 'package:qs_dart/src/enums/format.dart';
 import 'package:qs_dart/src/enums/merge_phase.dart';
 import 'package:qs_dart/src/models/decode_options.dart';
+import 'package:qs_dart/src/models/merge_budget.dart';
 import 'package:qs_dart/src/models/merge_frame.dart';
 import 'package:qs_dart/src/models/sparse_list.dart';
 import 'package:qs_dart/src/models/undefined.dart';
@@ -152,9 +153,10 @@ final class Utils {
   static List<MapEntry<String, dynamic>> copyTopLevelInputEntries(
     final Map<String, dynamic> input,
     final Map<Object, Object> memo,
-    final Set<Object> copiedContainers,
-  ) =>
-      _copyTopLevelInputEntries(input, memo, copiedContainers);
+    final Set<Object> copiedContainers, [
+    final MergeBudget? budget,
+  ]) =>
+      _copyTopLevelInputEntries(input, memo, copiedContainers, budget);
 
   /// Resolves [value] to its latest promoted/widened container representative.
   @internal
@@ -173,8 +175,9 @@ final class Utils {
     final dynamic value,
     final Map<Object, Object> memo, [
     final Set<Object>? copiedContainers,
+    final MergeBudget? budget,
   ]) =>
-      _copyInputValue(value, memo, copiedContainers);
+      _copyInputValue(value, memo, copiedContainers, budget);
 
   /// A shallow copy of [map] with its key equality and overflow metadata.
   @internal
@@ -222,9 +225,10 @@ final class Utils {
     final bool trackCycles = false,
     final Set<Object>? copiedContainers,
     final Map<Object, Object>? widenedReplacements,
+    final MergeBudget? budget,
   ]) =>
       _merge(target, source, options, copyMemo, trackCycles, copiedContainers,
-          widenedReplacements);
+          widenedReplacements, budget);
 
   /// Forwards to [codec.escape].
   @internal

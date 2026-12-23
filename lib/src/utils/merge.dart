@@ -188,6 +188,7 @@ dynamic _merge(
   final bool trackCycles = false,
   final Set<Object>? copiedContainers,
   final Map<Object, Object>? widenedReplacements,
+  final MergeBudget? budget,
 ]) =>
     _MergeSession(
       target: target,
@@ -197,6 +198,7 @@ dynamic _merge(
       trackCycles: trackCycles,
       copiedContainers: copiedContainers,
       widenedReplacements: widenedReplacements,
+      budget: budget,
     ).run();
 
 /// Encapsulates per-merge execution state for a single iterative [_merge] call.
@@ -213,6 +215,7 @@ final class _MergeSession {
     required this.trackCycles,
     required this.copiedContainers,
     required this.widenedReplacements,
+    required this.budget,
   }) : stack = <MergeFrame>[] {
     stack.add(
       MergeFrame(
@@ -229,6 +232,9 @@ final class _MergeSession {
   final bool trackCycles;
   final Set<Object>? copiedContainers;
   final Map<Object, Object>? widenedReplacements;
+
+  /// Counted each time a merge starts on two containers.
+  final MergeBudget? budget;
 
   final List<MergeFrame> stack;
   late dynamic result;

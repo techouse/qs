@@ -269,7 +269,7 @@ extension _MergeIter on _MergeSession {
       return;
     }
     final dynamic item = frame.copySourceElements
-        ? _copyInputValue(rawItem, copyMemo!, copiedContainers)
+        ? _copyInputValue(rawItem, copyMemo!, copiedContainers, budget)
         : rawItem;
 
     if (idx < targetList.length && targetList[idx] is! Undefined) {

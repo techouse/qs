@@ -706,6 +706,7 @@ extension _$Decode on QS {
     final Map<Object, Object>? copyMemo,
     final Set<Object>? copiedContainers,
     final Map<Object, Object>? widenedReplacements,
+    final MergeBudget? budget,
   }) {
     final dynamic resolvedVal =
         Utils.resolveReplacement(val, widenedReplacements);
@@ -791,6 +792,7 @@ extension _$Decode on QS {
                             item,
                             copyMemo,
                             copiedContainers,
+                            budget,
                           ),
                           widenedReplacements,
                         ),
@@ -869,6 +871,7 @@ extension _$Decode on QS {
     final Map<Object, Object>? copyMemo,
     final Set<Object>? copiedContainers,
     final Map<Object, Object>? widenedReplacements,
+    final MergeBudget? budget,
   ]) {
     if (givenKey == null || givenKey.isEmpty) return null;
 
@@ -887,6 +890,7 @@ extension _$Decode on QS {
       copyMemo: copyMemo,
       copiedContainers: copiedContainers,
       widenedReplacements: widenedReplacements,
+      budget: budget,
     );
   }
 

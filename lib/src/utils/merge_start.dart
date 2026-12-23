@@ -84,7 +84,7 @@ extension _MergeStart on _MergeSession {
                           el is Object &&
                           copiedContainers.contains(el)
                       ? el
-                      : _copyInputValue(el, copyMemo, copiedContainers),
+                      : _copyInputValue(el, copyMemo, copiedContainers, budget),
                   widenedReplacements,
                 ),
             ]
@@ -119,6 +119,7 @@ extension _MergeStart on _MergeSession {
             sourceList.definedIndices.toList(growable: false);
         frame.sourceListLength = frame.sourceListIndices!.length;
       }
+      budget?.spend(currentSource, frame.sourceListLength);
       frame.listIndex = 0;
       frame.phase = MergePhase.listIter;
       return;
@@ -174,7 +175,7 @@ extension _MergeStart on _MergeSession {
                     copiedContainers.contains(el)
                 ? el
                 : copyMemo != null
-                    ? _copyInputValue(el, copyMemo, copiedContainers)
+                    ? _copyInputValue(el, copyMemo, copiedContainers, budget)
                     : el,
             widenedReplacements,
           ),
@@ -233,6 +234,7 @@ extension _MergeStart on _MergeSession {
             definedKeys.add(i.toString());
           }
         }
+        budget?.spend(currentSource, definedIndices.length);
         final bool destIsPureIdentity = targetMode == _MapKeyMode.pureIdentity;
         frame.sourceIsPureIdentity = false;
         if (destIsPureIdentity && definedKeys.isNotEmpty) {
@@ -261,9 +263,13 @@ extension _MergeStart on _MergeSession {
         for (final (int i, dynamic item) in currentSource.indexed)
           if (item is! Undefined)
             i.toString(): copySourceElements
-                ? _copyInputValue(item, copyMemo, copiedContainers)
+                ? _copyInputValue(item, copyMemo, copiedContainers, budget)
                 : item,
       };
+      // The merge of `sourceMap`, which is new each time, does the counting;
+      // the iterable it stands for is noted here.
+      budget?.note(currentSource, sourceMap.length);
+      copiedContainers?.add(sourceMap);
       frame.source = sourceMap;
       frame.phase = MergePhase.start;
       return;
@@ -390,7 +396,8 @@ extension _MergeStart on _MergeSession {
               for (final dynamic item in currentSource)
                 if (item is! Undefined)
                   copySourceElements
-                      ? _copyInputValue(item, copyMemo, copiedContainers)
+                      ? _copyInputValue(
+                          item, copyMemo, copiedContainers, budget)
                       : item,
             ];
       stack.removeLast();
@@ -435,7 +442,7 @@ extension _MergeStart on _MergeSession {
       for (final (int i, dynamic item) in targetElements) {
         if (item is! Undefined) {
           mergeTarget[i.toString()] = copyTargetElements
-              ? _copyInputValue(item, copyMemo, copiedContainers)
+              ? _copyInputValue(item, copyMemo, copiedContainers, budget)
               : item;
         }
       }
@@ -452,6 +459,7 @@ extension _MergeStart on _MergeSession {
       }
       final List<dynamic> snapshotKeys =
           currentSource.keys.toList(growable: false);
+      budget?.spend(currentSource, snapshotKeys.length);
       frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
       frame.mergeTarget = mergeTarget;
       frame.sourceMap = currentSource;
@@ -689,6 +697,7 @@ extension _MergeStart on _MergeSession {
         !_isConflict(currentTarget);
     final List<dynamic> snapshotKeys =
         currentSource.keys.toList(growable: false);
+    budget?.spend(currentSource, snapshotKeys.length);
     frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
     if (destIsPureIdentity && !frame.sourceIsPureIdentity) {
       frame.preExistingUniqueStringKeys =

@@ -18,12 +18,13 @@ List<MapEntry<String, dynamic>> _copyTopLevelInputEntries(
   final Map<String, dynamic> input,
   final Map<Object, Object> memo,
   final Set<Object> copiedContainers,
+  final MergeBudget? budget,
 ) =>
     <MapEntry<String, dynamic>>[
       for (final MapEntry<String, dynamic> entry in input.entries)
         MapEntry<String, dynamic>(
           entry.key,
-          _copyInputValue(entry.value, memo, copiedContainers),
+          _copyInputValue(entry.value, memo, copiedContainers, budget),
         ),
     ];
 
@@ -50,6 +51,7 @@ dynamic _copyInputValue(
   final dynamic value,
   final Map<Object, Object> memo, [
   final Set<Object>? copiedContainers,
+  final MergeBudget? budget,
 ]) {
   if (value is! Map && value is! List) {
     return value;
@@ -58,9 +60,11 @@ dynamic _copyInputValue(
   final Object obj = value as Object;
   final Object? existing = memo[obj];
   if (existing != null) {
+    budget?.shared = true;
     return existing;
   }
 
+  budget?.size += _entryCount(obj);
   final Object rootCopy = _allocateShallowCopy(obj);
   if (rootCopy is List) _copiedInputList[rootCopy] = true;
   memo[obj] = rootCopy;
@@ -78,12 +82,13 @@ dynamic _copyInputValue(
           memo,
           worklist,
           copiedContainers,
+          budget,
         );
       }
       _copyMapMetadata(src, dst);
     } else if (src is List && dst is List) {
       for (int i = 0; i < src.length; i++) {
-        dst.add(_enqueueCopy(src[i], memo, worklist, copiedContainers));
+        dst.add(_enqueueCopy(src[i], memo, worklist, copiedContainers, budget));
       }
       if (_isConflict(src)) {
         _markConflict(dst, _getConflictIndex(src));
@@ -99,6 +104,7 @@ dynamic _enqueueCopy(
   final Map<Object, Object> memo,
   final List<(Object, Object)> worklist, [
   final Set<Object>? copiedContainers,
+  final MergeBudget? budget,
 ]) {
   if (rawVal is! Map && rawVal is! List) {
     return rawVal;
@@ -106,8 +112,10 @@ dynamic _enqueueCopy(
   final Object childObj = rawVal as Object;
   final Object? existing = memo[childObj];
   if (existing != null) {
+    budget?.shared = true;
     return existing;
   }
+  budget?.size += _entryCount(childObj);
   final Object childCopy = _allocateShallowCopy(childObj);
   if (childCopy is List) _copiedInputList[childCopy] = true;
   memo[childObj] = childCopy;
@@ -115,6 +123,9 @@ dynamic _enqueueCopy(
   worklist.add((childObj, childCopy));
   return childCopy;
 }
+
+int _entryCount(final Object obj) =>
+    obj is List ? obj.length : (obj as Map<dynamic, dynamic>).length;
 
 Object _allocateShallowCopy(final Object obj) {
   if (obj is List) {

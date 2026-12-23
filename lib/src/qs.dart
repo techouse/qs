@@ -13,6 +13,7 @@ import 'package:qs_dart/src/models/encode_config.dart';
 import 'package:qs_dart/src/models/encode_frame.dart';
 import 'package:qs_dart/src/models/encode_options.dart';
 import 'package:qs_dart/src/models/key_path_node.dart';
+import 'package:qs_dart/src/models/merge_budget.dart';
 import 'package:qs_dart/src/models/sparse_list.dart';
 import 'package:qs_dart/src/models/structured_key_scan.dart';
 import 'package:qs_dart/src/models/undefined.dart';
@@ -44,6 +45,10 @@ final class QS {
   /// - When `input` is `null` or the empty string, `{}` is returned.
   /// - Throws [ArgumentError] if `input` is neither a `String` nor a
   ///   `Map<String, dynamic>`.
+  /// - Throws [RangeError] when merging repeated references to one container
+  ///   (held by a `Map` input, or returned by a custom decoder) visits too many
+  ///   entries: more than 100,000 and more than ten times the size of the input.
+  ///   This does not depend on [DecodeOptions.throwOnLimitExceeded].
   ///
   /// See [DecodeOptions] for delimiter, nesting depth, numeric-entity handling,
   /// duplicates policy, and other knobs.
@@ -78,6 +83,7 @@ final class QS {
     final Set<Object> copiedContainers = Set<Object>.identity();
     final Map<Object, Object>? widenedReplacements =
         decodeFromString ? null : Map<Object, Object>.identity();
+    final MergeBudget budget = MergeBudget(copiedContainers);
 
     final Map<String, dynamic>? tempObj = decodeFromString
         ? _$Decode._parseQueryStringValues(input, options, copiedContainers)
@@ -88,6 +94,7 @@ final class QS {
             input as Map<String, dynamic>,
             copyMemo!,
             copiedContainers,
+            budget,
           );
 
     final StructuredKeyScan structuredKeyScan =
@@ -102,6 +109,11 @@ final class QS {
 
     Map<String, dynamic> obj = {};
     copiedContainers.add(obj);
+
+    for (final String key
+        in tempObj?.keys ?? structuredEntries!.map((e) => e.key)) {
+      budget.size += key.length;
+    }
 
     // Merge each parsed key into the accumulator using the same rules as Node `qs`.
     final DecodeOptions effectiveOptions = options;
@@ -122,6 +134,7 @@ final class QS {
         copyMemo,
         copiedContainers,
         widenedReplacements,
+        budget,
       );
 
       // Adopt the first parsed map, unless it is a value a custom decoder
@@ -141,6 +154,7 @@ final class QS {
           !decodeFromString,
           copiedContainers,
           widenedReplacements,
+          budget,
         ) as Map<String, dynamic>;
       }
     }
