@@ -269,6 +269,8 @@ expect(
 );
 ```
 
+Not every dot splits a key; see [intentional divergences](#node-qs-v6172-parity--intentional-divergences).
+
 Decode percent-encoded dots in keys with [DecodeOptions.decodeDotInKeys].
 
 **Note:** it implies [DecodeOptions.allowDots], so [decode] will error if you set [DecodeOptions.decodeDotInKeys] 
@@ -1373,6 +1375,12 @@ expect(
 - **Custom decoder container ownership**: `QS.decode` never mutates caller-owned `Map`/`List` containers returned by custom decoders during merging or compaction (including read-only, `const`, and fixed-length containers): borrowed containers that need merging or compaction are copied on write while preserving aliases, cycles, and parser-managed overflow/conflict metadata, whereas clean borrowed containers that need no compaction or merging retain their caller identity (this is copy-on-write non-mutation, not a deep snapshot). Standalone unmerged caller `Set`s remain outside plain `Map`/`List` compaction.
 - **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true` (Node accepts an explicit `allowDots: false` and keeps the encoded dot).
 - **JavaScript-only behaviours**: Node drops keys that collide with `Object.prototype` members (`toString`, `hasOwnProperty`, `__proto__`, `constructor[prototype]`) and writes a `Map`/object inside a comma list as `[object Object]`; Dart maps have no prototype, so those keys are kept as ordinary keys and a `Map` inside a comma list is written as its Dart text (for example `{b: 1}`). With `listLimit: -1` the `RangeError` carries no `limit` value.
+- **`allowDots` segment starts**: a dot starts a new segment only before an ASCII letter or digit, `_`, `-` or an
+  encoded dot (`%2E`), while Node splits before any character other than `.` and `[`. So `a.@foo=1` decodes to
+  `{'a.@foo': '1'}` (Node: `{'a': {'@foo': '1'}}`) and `a.%252fx=1` to `{'a.%2fx': '1'}`; a dot before a space or a
+  non-ASCII letter (`a.é=1`) stays literal too. After a bracket, or after a dot that did split, such text is trailing
+  text and is ignored, as `tail` is in `a[b]tail=1`: `a.b.@c=1` and `a[b].@c=1` decode to `{'a': {'b': '1'}}`,
+  where Node keeps the `@c` key.
 - **`skipNulls` and `['']`**: with `ListFormat.comma` and `skipNulls: true`, a list holding only `''` writes nothing, where Node writes `a=`.
 - **Custom map key equality**. Copies retain value equality for standard maps and key identity for
   verified `Map.identity()` and `HashMap.identity()` types. For other map types, distinct keys

@@ -4112,6 +4112,37 @@ void main() {
         equals({'a.@foo': '1'}),
       );
     });
+
+    // The README lists these under intentional divergences from Node qs.
+    test('allowDots applies that rule after decoding, to any non-identifier',
+        () {
+      const DecodeOptions options = DecodeOptions(allowDots: true);
+
+      expect(QS.decode('a.%252fx=1', options), equals({'a.%2fx': '1'}));
+      expect(QS.decode('a.%40foo=1', options), equals({'a.@foo': '1'}));
+      expect(QS.decode('a.é=1', options), equals({'a.é': '1'}));
+      expect(QS.decode('a. b=1', options), equals({'a. b': '1'}));
+      expect(
+        QS.decode('a.@foo.b=1', options),
+        equals({
+          'a.@foo': {'b': '1'}
+        }),
+      );
+    });
+
+    test('allowDots ignores such text after a segment, as trailing text', () {
+      const DecodeOptions options = DecodeOptions(allowDots: true);
+
+      for (final String input in ['a.b.@c=1', 'a[b].@c=1']) {
+        expect(
+          QS.decode(input, options),
+          equals({
+            'a': {'b': '1'}
+          }),
+          reason: input,
+        );
+      }
+    });
   });
 
   group('decode depth remainder wrapping (coverage)', () {
