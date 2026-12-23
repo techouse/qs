@@ -116,9 +116,7 @@ extension _$Encode on QS {
             tainted = stack.length;
             prepared = _dateText(element, config);
           }
-          if (!identical(prepared, items[index])) {
-            frame.replace(index, prepared);
-          }
+          frame.keep(index, prepared);
           index++;
           continue;
         }
@@ -144,7 +142,7 @@ extension _$Encode on QS {
         if (hasDepthLimit) frame.includeChild(depth);
         items = frame.items;
         index = frame.index;
-        if (!identical(done, items[index])) frame.replace(index, done);
+        frame.keep(index, done);
         index++;
       }
     }
@@ -991,7 +989,20 @@ final class _Joining {
     if (child >= depth) depth = child + 1;
   }
 
-  /// Records the prepared form of the element at [at].
-  void replace(final int at, final dynamic prepared) =>
-      (copy ??= List<dynamic>.of(items))[at] = prepared;
+  /// Takes the prepared form of the element at [at] into [copy].
+  ///
+  /// There is no copy until an element needs a change. It starts with the
+  /// elements before that one, as they are then, and every later element is
+  /// added to it. So, as in Node `qs`, what `serializeDate` changes further on
+  /// is read from the list, also if the list became longer or shorter.
+  void keep(final int at, final dynamic prepared) {
+    List<dynamic>? kept = copy;
+    if (kept == null) {
+      if (at < items.length && identical(prepared, items[at])) return;
+      copy = kept = <dynamic>[
+        for (int i = 0; i < at; i++) i < items.length ? items[i] : null,
+      ];
+    }
+    kept.add(prepared);
+  }
 }
