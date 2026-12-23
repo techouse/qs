@@ -221,9 +221,10 @@ void main() {
     });
 
     test('keeps the lookup rules of the map', () {
-      final Map<String?, String> identity = LinkedHashMap.identity()
-        ..[String.fromCharCode(0x61)] = '1'
-        ..[String.fromCharCode(0x61)] = '2';
+      // Not Strings, which dart2js cannot tell apart by identity.
+      final Map<_Name, String> identity = LinkedHashMap.identity()
+        ..[_Name('a')] = '1'
+        ..[_Name('a')] = '2';
       expect(identity, hasLength(2));
       expect(QS.encode(identity, _raw), 'a=1&a=2');
 
@@ -311,6 +312,22 @@ void main() {
       expect(read, isEmpty);
     });
   });
+}
+
+/// Equal to another with the same text.
+class _Name {
+  _Name(this.text);
+
+  final String text;
+
+  @override
+  bool operator ==(final Object other) => other is _Name && other.text == text;
+
+  @override
+  int get hashCode => text.hashCode;
+
+  @override
+  String toString() => text;
 }
 
 /// Records whether it was turned into text.
