@@ -508,24 +508,17 @@ extension _$Decode on QS {
   ) =>
       value.toList(growable: false);
 
-  /// Combines a duplicate value into `current`, appending in place only when
-  /// `own` is `true` (a list previously built by duplicate combining here).
-  /// Never mutates a caller-owned list or overflow map, and materializes lazy
-  /// iterables once so length checks and replay never re-iterate them.
+  /// Combines the duplicate value `right` into `left`, appending in place only
+  /// when `own` is `true` (a list previously built by duplicate combining here).
+  /// Never mutates a caller-owned list or overflow map. Callers materialize
+  /// lazy iterables first, so that each is iterated once.
   static dynamic _combineDuplicate(
-    final dynamic current,
-    final dynamic val, {
+    final dynamic left,
+    final dynamic right, {
     required final bool own,
     required final DecodeOptions options,
     required final Set<Object> copiedContainers,
   }) {
-    final dynamic left = !own && _isLazyIterable(current)
-        ? _materializeLazyIterable(current as Iterable<dynamic>)
-        : current;
-    final dynamic right = _isLazyIterable(val)
-        ? _materializeLazyIterable(val as Iterable<dynamic>)
-        : val;
-
     if (own &&
         left is List &&
         !Utils.isOverflow(right) &&
