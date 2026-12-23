@@ -425,7 +425,9 @@ String? decode(final String? str, {final Encoding? charset = utf8}) {
   if (!hasPercent) return strWithoutPlus;
 
   try {
-    return Uri.decodeComponent(strWithoutPlus);
+    return _startsWithEscapedByteOrderMark(strWithoutPlus)
+        ? _decodeKeepingByteOrderMark(strWithoutPlus)
+        : Uri.decodeComponent(strWithoutPlus);
   } catch (_) {
     return _decodeAroundNonAscii(strWithoutPlus) ?? strWithoutPlus;
   }
@@ -444,23 +446,36 @@ String? _decodeAroundNonAscii(final String s) {
     for (int i = 0; i < s.length; i++) {
       final int unit = s.codeUnitAt(i);
       if (unit < 0x80) continue;
-      if (i > start) buffer.write(_decodeAsciiRun(s.substring(start, i)));
+      if (i > start) {
+        buffer.write(_decodeKeepingByteOrderMark(s.substring(start, i)));
+      }
       buffer.writeCharCode(unit);
       start = i + 1;
     }
     // Nothing but ASCII, so `Uri.decodeComponent` failed on a malformed escape.
     if (start == 0) return null;
-    if (start < s.length) buffer.write(_decodeAsciiRun(s.substring(start)));
+    if (start < s.length) {
+      buffer.write(_decodeKeepingByteOrderMark(s.substring(start)));
+    }
   } catch (_) {
     return null;
   }
   return buffer.toString();
 }
 
-/// The "_" keeps an escaped U+FEFF at the start of [run], which would otherwise
-/// be dropped as a byte order mark.
-String _decodeAsciiRun(final String run) =>
-    Uri.decodeComponent('_$run').substring(1);
+/// `Uri.decodeComponent`, keeping an escaped U+FEFF at the start of [s], which
+/// it would otherwise drop as a byte order mark. The "_" moves it off the start.
+String _decodeKeepingByteOrderMark(final String s) =>
+    Uri.decodeComponent('_$s').substring(1);
+
+/// Whether [s] starts with an escaped U+FEFF. The first three characters are
+/// compared on their own, so that other text does not pay for a substring.
+bool _startsWithEscapedByteOrderMark(final String s) =>
+    s.length >= 9 &&
+    s.codeUnitAt(0) == 0x25 /* '%' */ &&
+    (s.codeUnitAt(1) | 0x20) == 0x65 /* 'e' */ &&
+    (s.codeUnitAt(2) | 0x20) == 0x66 /* 'f' */ &&
+    s.substring(0, 9).toUpperCase() == '%EF%BB%BF';
 
 /// Returns `true` if `val` is a scalar we should encode as-is.
 ///
