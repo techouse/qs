@@ -1,5 +1,6 @@
 import 'dart:collection' show HashMap, HashSet, LinkedHashMap, SplayTreeMap;
 import 'dart:convert' show Encoding, utf8;
+import 'dart:typed_data' show ByteBuffer;
 
 import 'package:meta/meta.dart' show internal, visibleForTesting;
 import 'package:qs_dart/src/enums/format.dart';
@@ -248,6 +249,13 @@ final class Utils {
   static String unescape(final String str) =>
       // ignore: deprecated_member_use_from_same_package
       codec.unescape(str);
+
+  /// Forwards to [codec.bytesToString].
+  static String bytesToString(
+    final ByteBuffer buffer,
+    final Encoding charset,
+  ) =>
+      codec.bytesToString(buffer, charset);
 
   /// Forwards to [codec.formatDouble].
   static String formatDouble(final double value) => codec.formatDouble(value);

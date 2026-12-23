@@ -32,9 +32,7 @@ extension _$Encode on QS {
     final ByteBuffer buffer,
     final Encoding charset,
   ) =>
-      charset == utf8
-          ? utf8.decode(buffer.asUint8List(), allowMalformed: true)
-          : latin1.decode(buffer.asUint8List());
+      Utils.bytesToString(buffer, charset);
 
   /// Prepares one element of a comma-format list, as Node `qs` does before it
   /// calls the encoder: a `DateTime` becomes its serialized text, also inside

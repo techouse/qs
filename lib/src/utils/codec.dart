@@ -11,7 +11,7 @@
 library;
 
 import 'dart:convert' show Encoding, latin1, utf8;
-import 'dart:typed_data' show ByteBuffer;
+import 'dart:typed_data' show ByteBuffer, Uint8List;
 
 import 'package:meta/meta.dart' show internal;
 import 'package:qs_dart/src/enums/format.dart';
@@ -169,6 +169,24 @@ String formatDouble(final double value) {
 String toJsString(final Object? value) =>
     value is double ? formatDouble(value) : value.toString();
 
+/// The bytes of [buffer] as text in [charset], which is `utf8` or `latin1`.
+///
+/// UTF-8 is read like Node's `Buffer.toString('utf8')`: a malformed sequence is
+/// replaced, where strict decoding would throw, and a leading byte order mark is
+/// kept.
+@internal
+String bytesToString(final ByteBuffer buffer, final Encoding charset) {
+  final Uint8List bytes = buffer.asUint8List();
+  if (charset != utf8) return latin1.decode(bytes);
+  // `utf8.decode` drops a leading mark, but not one that follows an `_`.
+  return bytes.length > 2 &&
+          bytes[0] == 0xEF &&
+          bytes[1] == 0xBB &&
+          bytes[2] == 0xBF
+      ? utf8.decode([0x5F, ...bytes], allowMalformed: true).substring(1)
+      : utf8.decode(bytes, allowMalformed: true);
+}
+
 /// Percent-encodes a **scalar** value into a query-safe token.
 ///
 /// - Returns `''` for container/sentinel types (Map/Iterable/Symbol/Record/Future/Undefined).
@@ -206,11 +224,7 @@ String encode(
   }
 
   final String? str = value is ByteBuffer
-      ? (charset == utf8
-          // Match Node Buffer.toString('utf8'): replace malformed sequences.
-          // Strict decoding would throw and break Node qs parity for raw byte buffers.
-          ? utf8.decode(value.asUint8List(), allowMalformed: true)
-          : latin1.decode(value.asUint8List()))
+      ? bytesToString(value, charset)
       : value == null
           ? null
           : toJsString(value);
