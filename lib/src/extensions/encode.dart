@@ -64,6 +64,7 @@ extension _$Encode on QS {
 
     final _CommaCache cache = (shared ?? _CommaCache())..startElement();
     bool known = cache.find(value) != null;
+    // No depth check: a known element was recorded at this level or deeper.
     if (known && cache.check()) return value;
 
     final Set<Object> ancestors = HashSet<Object>.identity();
