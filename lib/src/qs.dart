@@ -83,11 +83,20 @@ final class QS {
     final Set<Object> copiedContainers = Set<Object>.identity();
     final Map<Object, Object>? widenedReplacements =
         decodeFromString ? null : Map<Object, Object>.identity();
-    final MergeBudget budget = MergeBudget(copiedContainers);
 
+    final MergeBudget budget = MergeBudget(
+      copiedContainers,
+      splitCommas: !decodeFromString && options.comma,
+    );
     final Map<String, dynamic>? tempObj = decodeFromString
-        ? _$Decode._parseQueryStringValues(input, options, copiedContainers)
+        ? _$Decode._parseQueryStringValues(
+            input,
+            options,
+            copiedContainers,
+            budget,
+          )
         : null;
+    budget.input = tempObj ?? input as Map<String, dynamic>;
     final List<MapEntry<String, dynamic>>? structuredEntries = decodeFromString
         ? null
         : Utils.copyTopLevelInputEntries(
@@ -109,11 +118,6 @@ final class QS {
 
     Map<String, dynamic> obj = {};
     copiedContainers.add(obj);
-
-    for (final String key
-        in tempObj?.keys ?? structuredEntries!.map((e) => e.key)) {
-      budget.size += key.length;
-    }
 
     // Merge each parsed key into the accumulator using the same rules as Node `qs`.
     final DecodeOptions effectiveOptions = options;

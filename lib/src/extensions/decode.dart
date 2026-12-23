@@ -225,8 +225,9 @@ extension _$Decode on QS {
   static Map<String, dynamic> _parseQueryStringValues(
     final String str,
     final DecodeOptions options,
-    final Set<Object> copiedContainers,
-  ) {
+    final Set<Object> copiedContainers, [
+    final MergeBudget? budget,
+  ]) {
     // 1) Normalize the incoming string (drop `?`, normalize %5B/%5D to brackets).
     //    The raw string is kept: only a literal `]=` may end a key after the
     //    first `=` (see the split-point rule in step 5).
@@ -493,7 +494,7 @@ extension _$Decode on QS {
     }
 
     if (hasPair && log != null) {
-      _foldBracketSpellings(obj, log, options, copiedContainers);
+      _foldBracketSpellings(obj, log, options, copiedContainers, budget);
     }
 
     return obj;
@@ -576,6 +577,7 @@ extension _$Decode on QS {
     final List<(String, dynamic)> log,
     final DecodeOptions options,
     final Set<Object> copiedContainers,
+    final MergeBudget? budget,
   ) {
     final List<String> keys = obj.keys.toList(growable: false);
     final List<String> bases = <String>[];
@@ -654,23 +656,60 @@ extension _$Decode on QS {
       }
     }
 
+    budget?.input = obj;
     firstByGroup.forEach((final String group, final String survivor) {
       final List<dynamic> vals = valsByGroup[group]!;
       dynamic folded = vals[0];
       for (int v = 1; v < vals.length; v++) {
+        // Materialised here, so that the count below does not iterate again.
+        final dynamic left = v == 1 && _isLazyIterable(folded)
+            ? _materializeLazyIterable(folded as Iterable<dynamic>)
+            : folded;
+        final dynamic right = _isLazyIterable(vals[v])
+            ? _materializeLazyIterable(vals[v] as Iterable<dynamic>)
+            : vals[v];
         // `vals[0]` can belong to a custom decoder, so only append in place after `v == 1`.
         folded = _combineDuplicate(
-          folded,
-          vals[v],
+          left,
+          right,
           own: v > 1,
           options: options,
           copiedContainers: copiedContainers,
         );
+        if (budget != null) {
+          _countFold(budget, vals[v], right);
+          if (v == 1) {
+            _countFold(budget, vals[0], left);
+          } else if (!identical(folded, left)) {
+            budget.spend(_entryCount(left));
+          }
+          // A list past `listLimit` is copied once more, into a map.
+          if (folded is Map && left is! Map) budget.spend(folded.length);
+        }
       }
       final String otherKey = survivor == group ? '$group[]' : group;
       obj.remove(otherKey);
       obj[survivor] = folded;
     });
+  }
+
+  /// How many entries combining copies out of [value].
+  static int _entryCount(final dynamic value) => switch (value) {
+        Iterable<dynamic>() => value.length,
+        Map<dynamic, dynamic>() when Utils.isOverflow(value) => value.length,
+        _ => 0,
+      };
+
+  /// Counts a read of [value], whose entries [held] holds: [value] itself, or
+  /// the list a lazy iterable was materialised into.
+  static void _countFold(
+    final MergeBudget budget,
+    final dynamic value,
+    final dynamic held,
+  ) {
+    if (held is Iterable || Utils.isOverflow(held)) {
+      budget.read(value as Object, _entryCount(held));
+    }
   }
 
   /// Reduces a list of key segments (e.g. `["a", "[b]", "[0]"]`) and a
@@ -767,6 +806,7 @@ extension _$Decode on QS {
           // so preserve it instead of re-wrapping into a list.
           obj = leaf;
         } else if (leaf is SparseList) {
+          budget?.spend(leaf.definedCount);
           if (leaf.length > options.listLimit) {
             if (options.throwOnLimitExceeded) {
               Utils.throwListLimitExceeded(options.listLimit);
@@ -807,6 +847,17 @@ extension _$Decode on QS {
                   listLimit: options.listLimit,
                   throwOnLimitExceeded: options.throwOnLimitExceeded,
                 );
+          // The elements of a list, set or other iterable are copied, twice
+          // when they are then turned into a map.
+          if (budget != null && leaf is Iterable) {
+            final Object copy = obj as Object;
+            if (copy is Map) {
+              budget.read(leaf, copy.length);
+              budget.spend(copy.length);
+            } else {
+              budget.read(leaf, (copy as List<dynamic>).length);
+            }
+          }
         }
       } else {
         obj = <String, dynamic>{};

@@ -56,17 +56,17 @@ dynamic _limitedPair(
 dynamic _enforceListLimit(
   final List<dynamic> result,
   final DecodeOptions? options,
+  final MergeBudget? budget,
 ) {
   // Parsed lists keep `Undefined` holes until `compact`, and `a[n]` alone
   // leaves `n` of them: only the elements that exist count toward the limit.
-  if (options == null ||
-      result.length <= options.listLimit ||
-      _countDefinedElements(result) <= options.listLimit) {
-    return result;
-  }
+  if (options == null || result.length <= options.listLimit) return result;
+  budget?.spend(_definedCount(result));
+  if (_countDefinedElements(result) <= options.listLimit) return result;
   if (options.throwOnLimitExceeded) {
     _throwListLimitExceeded(options.listLimit);
   }
+  budget?.spend(_definedCount(result));
   return _markOverflow(_createDefinedIndexMap(result), result.length - 1);
 }
 
@@ -109,6 +109,7 @@ void _applyPostKeyMetadata(
   final dynamic rawKey,
   final dynamic targetKey, {
   required final bool appendCollisions,
+  required final MergeBudget? budget,
 }) {
   if (liveSourceMap != null && _isOverflow(liveSourceMap)) {
     // Merging as arrays, the target's maximum grows key by key: taking the
@@ -118,6 +119,7 @@ void _applyPostKeyMetadata(
         ? _getOverflowIndex(activeTarget)
         : _getOverflowIndex(liveSourceMap);
     if (!_isOverflow(activeTarget)) {
+      budget?.spend(activeTarget.length);
       _markOverflowBigInt(
         activeTarget,
         _maxCanonicalNumericIndex(activeTarget, sMax),
@@ -233,7 +235,7 @@ final class _MergeSession {
   final Set<Object>? copiedContainers;
   final Map<Object, Object>? widenedReplacements;
 
-  /// Counted each time a merge starts on two containers.
+  /// Counts the entries each step reads, copies or scans.
   final MergeBudget? budget;
 
   final List<MergeFrame> stack;
@@ -277,6 +279,7 @@ final class _MergeSession {
     final Map<String, String?>? existing = cache[map];
     if (existing != null) return existing;
     final Map<String, String?> unique = <String, String?>{};
+    budget?.spend(map.length);
     for (final dynamic key in map.keys) {
       if (isNumericStartingString(key)) {
         final String strKey = key as String;
@@ -452,6 +455,7 @@ final class _MergeSession {
               }
             }
             if (hasNumericRemaining) {
+              if (preWideningStringKeys == null) budget?.spend(oldMap.length);
               preWideningStringKeys ??=
                   _buildPreExistingUniqueStringKeys(oldMap);
               Map<String, String>? scoped;
@@ -473,6 +477,7 @@ final class _MergeSession {
           final dynamic pendingKey = f.pendingWriteKey;
           if (pendingKey is String) {
             if (becamePureIdentity) {
+              if (preWideningStringKeys == null) budget?.spend(oldMap.length);
               preWideningStringKeys ??=
                   _buildPreExistingUniqueStringKeys(oldMap);
               final String? stored = preWideningStringKeys[pendingKey];
@@ -482,6 +487,7 @@ final class _MergeSession {
             }
           } else if (becameIdentityForObjects) {
             if (preWideningObjectKeys == null) {
+              budget?.spend(oldMap.length);
               preWideningObjectKeys = HashMap<dynamic, dynamic>();
               for (final dynamic k in oldMap.keys) {
                 if (k is! String) {

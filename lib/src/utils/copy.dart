@@ -64,7 +64,6 @@ dynamic _copyInputValue(
     return existing;
   }
 
-  budget?.size += _entryCount(obj);
   final Object rootCopy = _allocateShallowCopy(obj);
   if (rootCopy is List) _copiedInputList[rootCopy] = true;
   memo[obj] = rootCopy;
@@ -115,7 +114,6 @@ dynamic _enqueueCopy(
     budget?.shared = true;
     return existing;
   }
-  budget?.size += _entryCount(childObj);
   final Object childCopy = _allocateShallowCopy(childObj);
   if (childCopy is List) _copiedInputList[childCopy] = true;
   memo[childObj] = childCopy;
@@ -123,9 +121,6 @@ dynamic _enqueueCopy(
   worklist.add((childObj, childCopy));
   return childCopy;
 }
-
-int _entryCount(final Object obj) =>
-    obj is List ? obj.length : (obj as Map<dynamic, dynamic>).length;
 
 Object _allocateShallowCopy(final Object obj) {
   if (obj is List) {

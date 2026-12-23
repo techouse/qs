@@ -98,7 +98,13 @@ extension _MergeStart on _MergeSession {
                   : List<dynamic>.of(currentSource))
               : currentSource)
           : currentSource.toList(growable: false);
-      if (!canReuseList) assert(_countWork(targetList.length));
+      if (!canReuseList) {
+        assert(_countWork(targetList.length));
+        budget?.read(currentTarget, targetList.length);
+      }
+      if (identical(targetList, currentSource)) {
+        budget?.spend(sourceList.length);
+      }
       if (!canReuseList && currentTarget is! Set && copiedContainers != null) {
         // A copy made here is ours, so later merges can extend it in place.
         copiedContainers.add(targetList);
@@ -119,7 +125,7 @@ extension _MergeStart on _MergeSession {
             sourceList.definedIndices.toList(growable: false);
         frame.sourceListLength = frame.sourceListIndices!.length;
       }
-      budget?.spend(currentSource, frame.sourceListLength);
+      budget?.read(currentSource, frame.sourceListLength);
       frame.listIndex = 0;
       frame.phase = MergePhase.listIter;
       return;
@@ -127,12 +133,17 @@ extension _MergeStart on _MergeSession {
 
     if (currentTarget is List) {
       final int nextIndex = currentTarget.length;
-      if (frame.options != null &&
-          nextIndex >= frame.options!.listLimit &&
+      final bool mayBeFull =
+          frame.options != null && nextIndex >= frame.options!.listLimit;
+      // One list, however many steps below read it.
+      budget?.note(currentTarget, nextIndex);
+      if (mayBeFull) budget?.spend(_definedCount(currentTarget));
+      if (mayBeFull &&
           _countDefinedElements(currentTarget) >= frame.options!.listLimit) {
         if (frame.options!.throwOnLimitExceeded) {
           _throwListLimitExceeded(frame.options!.listLimit);
         }
+        budget?.spend(_definedCount(currentTarget));
         final Map<String, dynamic> overflow =
             _createDefinedIndexMap(currentTarget);
         overflow[nextIndex.toString()] = currentSource;
@@ -140,11 +151,16 @@ extension _MergeStart on _MergeSession {
         frame.onResult(_markOverflow(overflow, nextIndex));
         return;
       }
+      if (frame.options?.parseLists == false) {
+        budget?.spend(_definedCount(currentTarget));
+      }
       final bool willPromoteSparse = frame.options?.parseLists == false &&
           _hasUndefinedHoles(currentTarget);
       if (willPromoteSparse) {
+        budget?.spend(currentTarget.length);
         final List<dynamic> merged = List<dynamic>.of(currentTarget)
           ..add(currentSource);
+        budget?.spend(_definedCount(merged));
         stack.removeLast();
         frame.onResult(_createDefinedIndexMap(merged));
         return;
@@ -156,6 +172,7 @@ extension _MergeStart on _MergeSession {
           : (List<dynamic>.of(currentTarget)..add(currentSource));
       if (!canReuseList) {
         assert(_countWork(merged.length));
+        budget?.spend(currentTarget.length);
         copiedContainers?.add(merged);
       }
       if (!canReuseList && _isConflict(currentTarget)) {
@@ -167,6 +184,7 @@ extension _MergeStart on _MergeSession {
     }
 
     if (currentTarget is Set) {
+      budget?.read(currentTarget, currentTarget.length);
       final Set<dynamic> merged = <dynamic>{
         for (final dynamic el in currentTarget)
           _resolveReplacement(
@@ -217,6 +235,7 @@ extension _MergeStart on _MergeSession {
               );
         if (!targetIsCopied) {
           assert(_countWork(currentTarget.length));
+          budget?.read(currentTarget, currentTarget.length);
           for (final MapEntry<dynamic, dynamic> entry
               in currentTarget.entries) {
             mergeTarget[entry.key] = entry.value;
@@ -234,7 +253,7 @@ extension _MergeStart on _MergeSession {
             definedKeys.add(i.toString());
           }
         }
-        budget?.spend(currentSource, definedIndices.length);
+        budget?.read(currentSource, _definedCount(currentSource));
         final bool destIsPureIdentity = targetMode == _MapKeyMode.pureIdentity;
         frame.sourceIsPureIdentity = false;
         if (destIsPureIdentity && definedKeys.isNotEmpty) {
@@ -266,10 +285,7 @@ extension _MergeStart on _MergeSession {
                 ? _copyInputValue(item, copyMemo, copiedContainers, budget)
                 : item,
       };
-      // The merge of `sourceMap`, which is new each time, does the counting;
-      // the iterable it stands for is noted here.
-      budget?.note(currentSource, sourceMap.length);
-      copiedContainers?.add(sourceMap);
+      budget?.read(currentSource, sourceMap.length);
       frame.source = sourceMap;
       frame.phase = MergePhase.start;
       return;
@@ -278,6 +294,9 @@ extension _MergeStart on _MergeSession {
     if (_isOverflow(currentTarget)) {
       final Map<dynamic, dynamic> appendTarget =
           _owned(currentTarget, copyMemo, copiedContainers);
+      if (!identical(appendTarget, currentTarget)) {
+        budget?.read(currentTarget, currentTarget.length);
+      }
       final bool exactScan = _needsExactStringKeyScan(appendTarget);
       final (BigInt newIndex, String newKeyStr) = _nextFreeIndex(
         appendTarget,
@@ -298,6 +317,9 @@ extension _MergeStart on _MergeSession {
     if ((frame.options?.strictMerge ?? true) && _isConflict(currentTarget)) {
       final Map<dynamic, dynamic> appendTarget =
           _owned(currentTarget, copyMemo, copiedContainers);
+      if (!identical(appendTarget, currentTarget)) {
+        budget?.read(currentTarget, currentTarget.length);
+      }
       final bool exactScan = _needsExactStringKeyScan(appendTarget);
       final (BigInt nextConflict, String nextKeyStr) = _nextFreeIndex(
         appendTarget,
@@ -357,6 +379,7 @@ extension _MergeStart on _MergeSession {
       stringKeyed: currentTarget is Map<String, dynamic>,
     );
     assert(_countWork(currentTarget.length));
+    budget?.read(currentTarget, currentTarget.length);
     for (final MapEntry<dynamic, dynamic> entry in currentTarget.entries) {
       mergeTarget[entry.key] = entry.value;
     }
@@ -381,12 +404,13 @@ extension _MergeStart on _MergeSession {
         // The target goes first; the sparse elements move up by one.
         final SparseList shifted = SparseList(currentSource.length + 1)
           ..[0] = currentTarget;
+        budget?.read(currentSource, currentSource.definedCount);
         for (final int i in currentSource.definedIndices) {
           shifted[i + 1] = currentSource[i];
         }
         copiedContainers?.add(shifted);
         stack.removeLast();
-        frame.onResult(_enforceListLimit(shifted, frame.options));
+        frame.onResult(_enforceListLimit(shifted, frame.options, budget));
         return;
       }
       final List<dynamic> merged = currentSource is List
@@ -400,8 +424,9 @@ extension _MergeStart on _MergeSession {
                           item, copyMemo, copiedContainers, budget)
                       : item,
             ];
+      budget?.read(currentSource, merged.length - 1);
       stack.removeLast();
-      frame.onResult(_enforceListLimit(merged, frame.options));
+      frame.onResult(_enforceListLimit(merged, frame.options, budget));
       return;
     }
 
@@ -446,6 +471,12 @@ extension _MergeStart on _MergeSession {
               : item;
         }
       }
+      budget?.read(
+        currentTarget,
+        currentTarget is List
+            ? _definedCount(currentTarget)
+            : mergeTarget.length,
+      );
       if (currentTarget is List && _isConflict(currentTarget)) {
         _markConflict(mergeTarget, BigInt.from(currentTarget.length - 1));
       } else if (currentTarget is List && _isOverflow(currentSource)) {
@@ -459,7 +490,7 @@ extension _MergeStart on _MergeSession {
       }
       final List<dynamic> snapshotKeys =
           currentSource.keys.toList(growable: false);
-      budget?.spend(currentSource, snapshotKeys.length);
+      budget?.read(currentSource, snapshotKeys.length);
       frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
       frame.mergeTarget = mergeTarget;
       frame.sourceMap = currentSource;
@@ -480,7 +511,7 @@ extension _MergeStart on _MergeSession {
       if (currentTarget is! Undefined) currentTarget,
       currentSource,
     ];
-    final dynamic limited = _enforceListLimit(combined, frame.options);
+    final dynamic limited = _enforceListLimit(combined, frame.options, budget);
     // A scalar meeting an object under `strictMerge` starts a conflict
     // list, so that later conflicts on the path append to it.
     frame.onResult(
@@ -503,6 +534,7 @@ extension _MergeStart on _MergeSession {
       stringKeyed: currentSource is Map<String, dynamic>,
     );
     copiedContainers?.add(resultMap);
+    budget?.read(currentSource, currentSource.length);
     if (currentTarget is Undefined) {
       for (final MapEntry<dynamic, dynamic> entry in currentSource.entries) {
         resultMap[entry.key] = entry.value;
@@ -660,6 +692,7 @@ extension _MergeStart on _MergeSession {
     final bool destIsPureIdentity = combinedMode == _MapKeyMode.pureIdentity;
     if (!canReuseMap) {
       assert(_countWork(currentTarget.length));
+      budget?.read(currentTarget, currentTarget.length);
       for (final MapEntry<dynamic, dynamic> entry in currentTarget.entries) {
         mergeTarget[entry.key] = entry.value;
       }
@@ -697,7 +730,7 @@ extension _MergeStart on _MergeSession {
         !_isConflict(currentTarget);
     final List<dynamic> snapshotKeys =
         currentSource.keys.toList(growable: false);
-    budget?.spend(currentSource, snapshotKeys.length);
+    budget?.read(currentSource, snapshotKeys.length);
     frame.sourceIsPureIdentity = sourceMode == _MapKeyMode.pureIdentity;
     if (destIsPureIdentity && !frame.sourceIsPureIdentity) {
       frame.preExistingUniqueStringKeys =

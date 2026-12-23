@@ -2,6 +2,8 @@ import 'dart:collection';
 
 import 'package:qs_dart/qs_dart.dart';
 import 'package:qs_dart/src/models/merge_budget.dart';
+import 'package:qs_dart/src/models/sparse_list.dart';
+import 'package:qs_dart/src/models/undefined.dart';
 import 'package:test/test.dart';
 
 final Matcher _throwsMergeLimit = throwsA(
@@ -67,6 +69,467 @@ final class _SelfMap extends MapBase<String, dynamic> {
   dynamic remove(final Object? key) => throw UnsupportedError('unmodifiable');
 }
 
+/// A decode call whose number of counted entries is known.
+typedef _Case = (String, Object Function(), DecodeOptions Function(), int);
+
+/// A `Map` input whose first two keys refer to one map, so that counting is on
+/// from the start. Each top-level key then counts 2 for its own merge.
+Map<String, dynamic> _counting(final Map<String, dynamic> input) {
+  final Map<String, dynamic> one = {};
+  return {'y': one, 'z': one, ...input};
+}
+
+DecodeOptions _options({
+  final int listLimit = 100,
+  final bool comma = false,
+  final bool parseLists = true,
+}) =>
+    DecodeOptions(listLimit: listLimit, comma: comma, parseLists: parseLists);
+
+/// Decodes each key of [values], and `T`, to one value each.
+DecodeOptions _decoding(
+  final Map<String, Object> values, {
+  final int listLimit = 100,
+  final bool strictMerge = true,
+}) {
+  final Map<String, Object> cache = {
+    'T': <String>['t'],
+    ...values,
+  };
+  return DecodeOptions(
+    allowDots: true,
+    listLimit: listLimit,
+    strictMerge: strictMerge,
+    decoder: (value, {charset, kind}) => cache[value] ?? value,
+  );
+}
+
+/// Reads the list `T` at two keys, so that counting is on from the second one.
+/// It counts 10.
+const String _merges = 'p.t=T&[p][t]=z&q.t=T&[q][t]=z';
+
+/// The same for keys sent both plain and with `[]`. It counts 2.
+const String _pairs = 'p=T&p[]=1&q=T&q[]=1';
+
+const Object _hole = Undefined();
+
+final List<_Case> _cases = [
+  (
+    'a list that is copied before a list is added',
+    () => _counting({'a': 'x,y', 'a[]': 'z'}),
+    () => _options(comma: true),
+    11,
+  ),
+  (
+    'a list merged into itself',
+    () {
+      final List<dynamic> list = ['x'];
+      return _counting({
+        'a': [list],
+        'a[0]': list,
+      });
+    },
+    _options,
+    12,
+  ),
+  (
+    'a list merged into a list',
+    () => _counting({
+          'a': {
+            'p': ['x'],
+          },
+          'a[p]': ['y'],
+        }),
+    _options,
+    10,
+  ),
+  (
+    'a list turned into a map by a value past listLimit',
+    () => _counting({
+          'a': {
+            'p': ['x'],
+          },
+          'a[p]': 'y',
+        }),
+    () => _options(listLimit: 1),
+    12,
+  ),
+  (
+    'a list scanned before a value is added',
+    () => _counting({
+          'a': {
+            'p': [_hole, 'x'],
+          },
+          'a[p]': 'y',
+        }),
+    () => _options(listLimit: 2),
+    11,
+  ),
+  (
+    'a list searched for holes before a value, without parseLists',
+    () => _counting({
+          'a': {
+            'p': ['x'],
+          },
+          'a[p]': 'y',
+        }),
+    () => _options(parseLists: false),
+    10,
+  ),
+  (
+    'a list with holes turned into a map by a value, without parseLists',
+    () => _counting({
+          'a': {
+            'p': [_hole, 'x'],
+          },
+          'a[p]': 'y',
+        }),
+    () => _options(parseLists: false),
+    18,
+  ),
+  (
+    'a list that is copied before a value is added',
+    () => _counting({'a': 'x,y', '[a]': 'z'}),
+    () => _options(comma: true),
+    9,
+  ),
+  (
+    'a set that a value is added to',
+    () => _counting({
+          'a': {
+            'p': <Object>{'x'},
+          },
+          'a[p]': 'y',
+        }),
+    _options,
+    10,
+  ),
+  (
+    'a set that a list is added to',
+    () => _counting({
+          'a': {
+            'p': <Object>{'x'},
+          },
+          'a[p]': ['y'],
+        }),
+    _options,
+    15,
+  ),
+  (
+    'a list turned into a map by a list past listLimit',
+    () => _counting({
+          'a': {
+            'p': ['x'],
+          },
+          'a[p]': ['y'],
+        }),
+    () => _options(listLimit: 1),
+    16,
+  ),
+  (
+    'a list searched for holes after a list, without parseLists',
+    () => _counting({
+          'a': {
+            'p': ['x'],
+          },
+          'a[p]': ['y'],
+        }),
+    () => _options(parseLists: false),
+    13,
+  ),
+  (
+    'a list with holes turned into a map after a list, without parseLists',
+    () => _counting({
+          'a': {
+            'p': [_hole, _hole, 'x'],
+          },
+          'a[p]': ['y'],
+        }),
+    () => _options(parseLists: false),
+    18,
+  ),
+  (
+    'a list made sparse',
+    () => _counting({
+          'a': ['x'],
+          'a[20]': 'y',
+        }),
+    _options,
+    10,
+  ),
+  (
+    'a list merged into a map',
+    () => _counting({
+          'a': {
+            'p': {'z': '1'},
+          },
+          'a[p]': ['y'],
+        }),
+    _options,
+    10,
+  ),
+  (
+    'a set merged into a map',
+    () => _counting({
+          'a': {
+            'p': {'z': '1'},
+          },
+          'a[p]': <Object>{'y'},
+        }),
+    _options,
+    12,
+  ),
+  (
+    'a map that an empty overflow map is merged into',
+    () => _counting({
+          'a': {'z': '1'},
+          'a[]': <dynamic>[],
+        }),
+    () => _options(listLimit: -1),
+    11,
+  ),
+  (
+    'a sparse list after a value',
+    () => _counting({'a': 'x', 'a[3]': 'y'}),
+    () => _options(listLimit: 4),
+    11,
+  ),
+  (
+    'a list after a value, turned into a map past listLimit',
+    () => _counting({
+          'a': 'x',
+          'a[]': ['y', 'z'],
+        }),
+    () => _options(listLimit: 2),
+    20,
+  ),
+  (
+    'a map merged into a list',
+    () => _counting({
+          'a': {
+            'p': ['x'],
+          },
+          'a[p]': {'k': 'y'},
+        }),
+    _options,
+    12,
+  ),
+  (
+    'an overflow map after a value',
+    () => _counting({'a': 'x', 'a[]': 'p,q'}),
+    () => _options(listLimit: 1, comma: true),
+    9,
+  ),
+  (
+    'a map searched for indices when an overflow map is merged into it',
+    () => _counting({
+          'a': {'z': '1'},
+          'a[]': 'p,q',
+        }),
+    () => _options(listLimit: 1, comma: true),
+    12,
+  ),
+  (
+    'an identity map searched for index keys',
+    () => _counting({
+          'a': Map<String, dynamic>.identity()..['k'] = 'v',
+          'a[1]': 'y',
+        }),
+    _options,
+    10,
+  ),
+  (
+    'a map copied because the map merged into it was replaced',
+    () {
+      final Map<String, dynamic> inner = {
+        'k': Map<String, dynamic>.identity()..['q'] = '1',
+      };
+      return _counting({
+        'a': {'k': inner},
+        '[a]': inner,
+      });
+    },
+    _options,
+    14,
+  ),
+  (
+    'the keys of a map replaced under a pending key',
+    () {
+      final Map<String, dynamic> self = {};
+      self['k'] = self;
+      return _counting({
+        'a': self,
+        '[a]': {'k': Map<String, dynamic>.identity()..['q'] = '1'},
+      });
+    },
+    _options,
+    14,
+  ),
+  (
+    'the keys of a map replaced with index keys to come',
+    () {
+      final Map<String, dynamic> self = {};
+      self['k'] = self;
+      return _counting({
+        'a': self,
+        '[a]': {
+          'k': Map<String, dynamic>.identity()..['q'] = '1',
+          '1': 'x',
+        },
+      });
+    },
+    _options,
+    15,
+  ),
+  (
+    'the keys of a map replaced under a pending object key',
+    () {
+      final Map<dynamic, dynamic> self = {};
+      self[1] = self;
+      return _counting({
+        'a': self,
+        '[a]': <dynamic, dynamic>{
+          1: Map<dynamic, dynamic>.identity()..[2] = 'x',
+        },
+      });
+    },
+    _options,
+    14,
+  ),
+  (
+    'a sparse list under a [] key',
+    () => _counting({'a[][3]': 'y'}),
+    _options,
+    6,
+  ),
+  (
+    'a list copied by a [] key',
+    () => _counting({
+          'a[]': ['x', 'y'],
+        }),
+    _options,
+    7,
+  ),
+  (
+    'a list turned into a map by a [] key',
+    () => _counting({
+          'a[]': ['x', 'y'],
+        }),
+    () => _options(listLimit: 1),
+    10,
+  ),
+  (
+    'a decoder map that a list is merged into',
+    () => '$_merges&a.p=M&[a][p][]=y',
+    () => _decoding({
+          'M': <String, dynamic>{'z': '1'},
+        }),
+    12,
+  ),
+  (
+    'a decoder map that a map is merged into',
+    () => '$_merges&a.p=M&[a][p][k]=y',
+    () => _decoding({
+          'M': <String, dynamic>{'z': '1'},
+        }),
+    12,
+  ),
+  (
+    'a decoder overflow map that a value is added to',
+    () => '$_merges&a.p=M&[a][p]=y',
+    () => _decoding({
+          'M': QS.decode(
+            'a=1,2,3',
+            const DecodeOptions(comma: true, listLimit: 1),
+          )['a'] as Object,
+        }),
+    12,
+  ),
+  (
+    'a decoder map marked as a conflict that a value is added to',
+    () => '$_merges&a.p=M&[a][p]=y',
+    () => _decoding({
+          'M': QS.decode('a=x&a[y]=1&a[z]=2')['a'] as Object,
+        }),
+    12,
+  ),
+  (
+    'a decoder map that a value is added to without strictMerge',
+    () => '$_merges&a.p=M&[a][p]=y',
+    () => _decoding(
+          {
+            'M': <String, dynamic>{'z': '1'},
+          },
+          strictMerge: false,
+        ),
+    10,
+  ),
+  (
+    'a decoder list under a key that is also sent with []',
+    () => '$_pairs&k=U&k[]=x',
+    () => _decoding({
+          'U': <String>['u'],
+        }),
+    4,
+  ),
+  (
+    'a decoder list under a key sent with [] first',
+    () => '$_pairs&k[]=x&k=U',
+    () => _decoding({
+          'U': <String>['u'],
+        }),
+    9,
+  ),
+  (
+    'a list turned into a map by a key sent plain and with []',
+    () => '$_pairs&k=U&k[]=x',
+    () => _decoding(
+          {
+            'U': <String>['u'],
+          },
+          listLimit: 1,
+        ),
+    10,
+  ),
+  (
+    'a list copied again by a third value of a key sent plain and with []',
+    () => '$_pairs&k=U&k[]=x&k[]=y',
+    () => _decoding(
+          {
+            'U': <String>['u'],
+          },
+          listLimit: 2,
+        ),
+    11,
+  ),
+];
+
+/// The limit a budget works out for [input], with a factor of one.
+int _limitFor(
+  final Map<String, dynamic> input, {
+  final Set<Object>? owned,
+  final bool splitCommas = false,
+  final void Function(MergeBudget budget)? noting,
+}) {
+  MergeBudget.floor = 0;
+  MergeBudget.factor = 1;
+  final MergeBudget budget = MergeBudget(
+    owned ?? Set<Object>.identity(),
+    splitCommas: splitCommas,
+  )
+    ..input = input
+    ..shared = true;
+  noting?.call(budget);
+  try {
+    budget.spend(1000000000);
+  } on RangeError catch (error) {
+    return int.parse(
+      RegExp(r'more than (\d+)').firstMatch('${error.message}')!.group(1)!,
+    );
+  }
+  throw StateError('nothing was thrown');
+}
+
 void main() {
   final int floor = MergeBudget.floor;
   final int factor = MergeBudget.factor;
@@ -76,31 +539,38 @@ void main() {
     MergeBudget.factor = factor;
   });
 
-  /// Expects decoding [input] to visit exactly [visited] entries.
+  /// Expects decoding [input] to count exactly [visited] entries.
   void expectVisited(
-    final Map<String, dynamic> Function() input,
+    final Object Function() input,
+    final DecodeOptions Function() options,
     final int visited,
   ) {
+    // Built first, so that a decode call within them is not counted.
+    final DecodeOptions built = options();
     MergeBudget.factor = 0;
     MergeBudget.floor = visited;
-    expect(
-      () => QS.decode(input(), const DecodeOptions(listLimit: 100)),
-      returnsNormally,
-    );
+    expect(() => QS.decode(input(), built), returnsNormally);
     MergeBudget.floor = visited - 1;
-    expect(
-      () => QS.decode(input(), const DecodeOptions(listLimit: 100)),
-      _throwsMergeLimit,
-    );
+    expect(() => QS.decode(input(), built), _throwsMergeLimit);
     MergeBudget.floor = floor;
     MergeBudget.factor = factor;
   }
 
-  group('decode merge limit', () {
-    test('counts each merge as one plus the entries of its source', () {
-      // `a[]` merges its wrapper (1 + 1), its list (1 + 10) and the repeated
-      // map ten times (1 + 1 each).
-      expectVisited(() => _rows(10), 33);
+  group('decode merge limit counts', () {
+    for (final (
+          String name,
+          Object Function() input,
+          DecodeOptions Function() options,
+          int visited,
+        ) in _cases) {
+      test(name, () => expectVisited(input, options, visited));
+    }
+
+    test('each merge as one plus the entries it reads', () {
+      // The second step on the repeated map starts the count. The list of `a[]`
+      // is then merged (1 + 10), and the map is read and merged nine more times
+      // (1 + 1 for the source and, once, for the wrapper).
+      expectVisited(() => _rows(10), () => _options(), 44);
       expect(
         QS.decode(_rows(10), const DecodeOptions(listLimit: 100))['a'],
         [
@@ -108,61 +578,237 @@ void main() {
         ],
       );
     });
+  });
 
-    test('counts a list merged into a map', () {
-      expectVisited(() {
-        final Map<String, dynamic> item = {'y': '1'};
-        return {
-          'a': {
-            'p': {'z': '1'},
-          },
-          'a[p]': [item],
-          'b': item,
-        };
-      }, 8);
+  group('decode merge limit starts counting', () {
+    setUp(() {
+      MergeBudget.factor = 0;
+      MergeBudget.floor = 0;
     });
 
-    test('counts a map merged into a list', () {
-      expectVisited(() {
-        final Map<String, dynamic> item = {'y': '1'};
-        return {
-          'a': {
-            'p': ['x'],
-          },
-          'a[p]': item,
-          'b': item,
-        };
-      }, 8);
+    test('at a map that two keys of the input refer to', () {
+      final Map<String, dynamic> one = {'k': 'v'};
+
+      expect(() => QS.decode({'a': one, 'b': one}), _throwsMergeLimit);
     });
 
-    test('counts a repeated set merged into maps', () {
-      expectVisited(() {
-        final Set<Object> set = {'y'};
-        return {
+    test('at a map that two maps of the input refer to', () {
+      final Map<String, dynamic> one = {'k': 'v'};
+
+      expect(
+        () => QS.decode({
+          'a': {'p': one},
+          'b': {'q': one},
+        }),
+        _throwsMergeLimit,
+      );
+    });
+
+    test('at a set merged twice', () {
+      final Set<Object> set = {'y'};
+
+      expect(
+        () => QS.decode({
           'a': {
             'q': {'z': '1'},
             'r': {'z': '1'},
           },
           'a[q]': set,
           'a[r]': set,
-        };
-      }, 2);
-    });
-
-    test('sees a reference repeated between sets', () {
-      MergeBudget.factor = 0;
-      MergeBudget.floor = 0;
-      final Map<String, dynamic> item = {'y': '1'};
-
-      expect(
-        () => QS.decode({
-          'a[]': <Object>{item},
-          'b[]': <Object>{item},
         }),
         _throwsMergeLimit,
       );
     });
 
+    test('at a decoder list that two values are added to', () {
+      expect(() => QS.decode(_merges, _decoding({})), _throwsMergeLimit);
+    });
+
+    test('at a decoder list under two keys that are also sent with []', () {
+      expect(() => QS.decode(_pairs, _decoding({})), _throwsMergeLimit);
+    });
+
+    test('nowhere without a repeated reference', () {
+      // The decoder's own list, read by two merges, is not a repeated one.
+      expect(
+        QS.decode(
+          'a[p]=1&[a][p]=2&a.p=3&[a].p=4&a[p]x=5&[a][p]x=6',
+          const DecodeOptions(allowDots: true),
+        )['a'],
+        {
+          'p': ['1', '2', '3', '4', '5', '6'],
+        },
+      );
+      expect(
+        QS.decode('a=1&a[]=2&a[x]=3&b[c]=4&b[c]=5&d[0]=6&d[]=7')['b'],
+        {
+          'c': ['4', '5'],
+        },
+      );
+      expect(
+        QS.decode('a=1,2&a[]=3,4&a[0]=5,6', const DecodeOptions(comma: true)),
+        isNotEmpty,
+      );
+      expect(
+        QS.decode({
+          'a': [
+            {'k': 'v'},
+          ],
+          'a[]': [
+            {'k': 'w'},
+          ],
+          's': <Object>{'x'},
+          's[]': <Object>{'y'},
+        }),
+        isNotEmpty,
+      );
+      expect(
+        QS.decode(
+          'a[]=S&a[0]=S',
+          DecodeOptions(
+            decoder: (value, {charset, kind}) =>
+                value == 'S' ? {'k': 'v'} : value,
+          ),
+        ),
+        {
+          'a': [
+            {
+              'k': ['v', 'v'],
+            },
+          ],
+        },
+      );
+      expect(
+        () => QS.decode('a[]=S&a[0]=x', _returning({'k': 'v'})),
+        returnsNormally,
+      );
+      expect(
+        () => QS.decode('a=S&a[]=x&b=1&b[]=2', _returning(<String>['u'])),
+        returnsNormally,
+      );
+    });
+  });
+
+  group('decode merge limit input size', () {
+    test('has the length of the keys', () {
+      expect(_limitFor({'abc': '', 'de': ''}), 5);
+    });
+
+    test('has the entries of every map, list and set', () {
+      expect(
+        _limitFor({
+          'a': [
+            ['x', 'y'],
+          ],
+          'b': {'c': '1'},
+          's': <Object>{'p', 'q', 'r'},
+        }),
+        // 3 keys, 1 + 2 in the lists, 1 in the map and 3 in the set.
+        10,
+      );
+    });
+
+    test('has each container once', () {
+      final List<String> list = ['x', 'y'];
+
+      expect(_limitFor({'a': list, 'b': list}), 4);
+      expect(_limitFor({'a': _SelfMap('m')}), 2);
+    });
+
+    test('has the defined elements of a sparse list', () {
+      expect(_limitFor({'a': SparseList()..put(100, 'x')}), 2);
+    });
+
+    test('has nothing for a list the decoder made, but what it holds', () {
+      final List<dynamic> made = [
+        {'k': 'v'},
+        'x',
+      ];
+
+      expect(_limitFor({'a': made}, owned: Set.identity()..add(made)), 2);
+    });
+
+    test('has the further items of a string that is split', () {
+      expect(_limitFor({'a': 'x,y,z'}, splitCommas: true), 3);
+      expect(_limitFor({'a': 'x,y,z'}), 1);
+    });
+
+    test('has the entries of an iterable, once it is read', () {
+      final Iterable<int> iterable = Iterable<int>.generate(7);
+      final List<int> list = [1, 2, 3];
+
+      expect(
+        _limitFor(
+          {'a': iterable},
+          noting: (final MergeBudget budget) => budget
+            ..note(iterable, 7)
+            ..note(iterable, 7)
+            ..note(list, 3),
+        ),
+        8,
+      );
+    });
+
+    test('lets a long iterable through', () {
+      expect(
+        () => QS.decode(
+          _counting({'a[]': Iterable<int>.generate(200000)}),
+        ),
+        returnsNormally,
+      );
+    });
+
+    test('lets a long comma string of the input through', () {
+      expect(
+        () => QS.decode(
+          _counting({'a[]': 'x,' * 200000}),
+          const DecodeOptions(comma: true),
+        ),
+        returnsNormally,
+      );
+    });
+
+    test('grows with the number of entries in the input', () {
+      const int count = 65537;
+      expect(2 * count, greaterThan(MergeBudget.floor));
+
+      final List<dynamic> rows =
+          QS.decode(_rows(count), const DecodeOptions(listLimit: count))['a'];
+
+      expect(rows, hasLength(count));
+      expect(rows.last, {'n': '${count - 1}', 'id': '1'});
+    });
+
+    test('grows with the entries of every container in the input', () {
+      Map<String, dynamic> input(final Object other) => {
+            ..._repeated({'k': 'v'}, 17),
+            'z': other,
+          };
+      final List<String> entries = List<String>.filled(20000, '1');
+
+      expect(() => QS.decode(input('')), _throwsMergeLimit);
+      expect(() => QS.decode(input(entries)), returnsNormally);
+      expect(() => QS.decode(input({'y': entries})), returnsNormally);
+      expect(
+        () => QS.decode(input(<Object>{for (int i = 0; i < 20000; i++) i})),
+        returnsNormally,
+      );
+    });
+
+    test('grows with the length of the keys', () {
+      // 12,000 keys of 7 segments visit 14 entries each.
+      final Map<String, dynamic> shared = {'k': 'v'};
+      final Map<String, dynamic> input = {
+        for (int i = 0; i < 12000; i++) 'a[b][c][d][e][f][${i}k]': shared,
+      };
+
+      final dynamic result = QS.decode(input, const DecodeOptions(depth: 10));
+
+      expect(result['a']['b']['c']['d']['e']['f'], hasLength(12000));
+    });
+  });
+
+  group('decode merge limit', () {
     test('applies to a container merged into itself', () {
       final Map<String, dynamic> shared = {'k': 'v'};
       final dynamic result = QS.decode(_repeated(shared, 12));
@@ -240,92 +886,14 @@ void main() {
       );
     });
 
-    test('grows with the number of entries in the input', () {
-      const int count = 65537;
-      expect(2 * count, greaterThan(MergeBudget.floor));
+    test('applies to a decoder list under many keys sent plain and with []',
+        () {
+      final List<String> list = List<String>.filled(1000, 'v');
+      final String query = [
+        for (int i = 0; i < 200; i++) 'k$i=S&k$i[]=x',
+      ].join('&');
 
-      final List<dynamic> rows =
-          QS.decode(_rows(count), const DecodeOptions(listLimit: count))['a'];
-
-      expect(rows, hasLength(count));
-      expect(rows.last, {'n': '${count - 1}', 'id': '1'});
-    });
-
-    test('counts the entries of every container in the input', () {
-      Map<String, dynamic> input(final Object other) => {
-            ..._repeated({'k': 'v'}, 17),
-            'z': other,
-          };
-      final List<String> entries = List<String>.filled(20000, '1');
-
-      expect(() => QS.decode(input('')), _throwsMergeLimit);
-      expect(() => QS.decode(input(entries)), returnsNormally);
-      expect(() => QS.decode(input({'y': entries})), returnsNormally);
-    });
-
-    test('grows with the length of the keys', () {
-      // 12,000 keys of 7 segments visit 14 entries each.
-      final Map<String, dynamic> shared = {'k': 'v'};
-      final Map<String, dynamic> input = {
-        for (int i = 0; i < 12000; i++) 'a[b][c][d][e][f][${i}k]': shared,
-      };
-
-      final dynamic result = QS.decode(input, const DecodeOptions(depth: 10));
-
-      expect(result['a']['b']['c']['d']['e']['f'], hasLength(12000));
-    });
-
-    test('counts nothing without a repeated reference', () {
-      MergeBudget.factor = 0;
-      MergeBudget.floor = 0;
-
-      expect(
-        QS.decode('a=1&a[]=2&a[x]=3&b[c]=4&b[c]=5&d[0]=6&d[]=7')['b'],
-        {
-          'c': ['4', '5'],
-        },
-      );
-      expect(
-        QS.decode('a=1,2&a[]=3,4&a[0]=5,6', const DecodeOptions(comma: true)),
-        isNotEmpty,
-      );
-      expect(
-        QS.decode({
-          'a': [
-            {'k': 'v'},
-          ],
-          'a[]': [
-            {'k': 'w'},
-          ],
-          's': <Object>{'x'},
-          's[]': <Object>{'y'},
-        }),
-        isNotEmpty,
-      );
-      expect(
-        QS.decode(
-          'a[]=S&a[0]=S',
-          DecodeOptions(
-            decoder: (value, {charset, kind}) =>
-                value == 'S' ? {'k': 'v'} : value,
-          ),
-        ),
-        {
-          'a': [
-            {
-              'k': ['v', 'v'],
-            },
-          ],
-        },
-      );
-      expect(
-        () => QS.decode('a[]=S&a[0]=S', _returning({'k': 'v'})),
-        returnsNormally,
-      );
-      expect(
-        () => QS.decode('a[]=S&a[0]=S&b[]=S&b[0]=S', _returning({'k': 'v'})),
-        _throwsMergeLimit,
-      );
+      expect(() => QS.decode(query, _returning(list)), _throwsMergeLimit);
     });
 
     test('decodes short comma queries with a reused decoder value', () {

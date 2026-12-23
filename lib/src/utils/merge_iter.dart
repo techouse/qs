@@ -46,6 +46,7 @@ extension _MergeIter on _MergeSession {
               liveSourceMap is Map<String, dynamic>,
         );
         assert(_countWork(mergeTarget.length));
+        budget?.spend(mergeTarget.length);
         for (final MapEntry<dynamic, dynamic> entry in mergeTarget.entries) {
           widened[entry.key] = entry.value;
         }
@@ -152,6 +153,7 @@ extension _MergeIter on _MergeSession {
                 rawKey,
                 writeKey,
                 appendCollisions: frame.appendCollisions,
+                budget: budget,
               );
             },
           ),
@@ -168,6 +170,7 @@ extension _MergeIter on _MergeSession {
         rawKey,
         targetKey,
         appendCollisions: frame.appendCollisions,
+        budget: budget,
       );
       if (frame.appendCollisions &&
           (rawKey is! String ||
@@ -183,6 +186,7 @@ extension _MergeIter on _MergeSession {
         _isOverflow(liveSourceMap)) {
       final BigInt sMax = _getOverflowIndex(liveSourceMap);
       if (!_isOverflow(mergeTarget)) {
+        budget?.spend(mergeTarget.length);
         _markOverflowBigInt(
           mergeTarget,
           _maxCanonicalNumericIndex(mergeTarget, sMax),
@@ -216,6 +220,7 @@ extension _MergeIter on _MergeSession {
       if (frame.targetIsSet) {
         stack.removeLast();
         final Set<dynamic> out = <dynamic>{};
+        budget?.spend(_definedCount(targetList));
         for (final int i in _definedIndices(targetList)) {
           final dynamic el = targetList[i];
           if (el is! Undefined) {
@@ -230,12 +235,15 @@ extension _MergeIter on _MergeSession {
         frame.onResult(out);
         return;
       }
-      if (frame.options != null &&
-          targetList.length > frame.options!.listLimit &&
+      final bool mayBeFull =
+          frame.options != null && targetList.length > frame.options!.listLimit;
+      if (mayBeFull) budget?.spend(_definedCount(targetList));
+      if (mayBeFull &&
           _countDefinedElements(targetList) > frame.options!.listLimit) {
         if (frame.options!.throwOnLimitExceeded) {
           _throwListLimitExceeded(frame.options!.listLimit);
         }
+        budget?.spend(_definedCount(targetList));
         final Map<String, dynamic> overflow = _markOverflow(
           _createDefinedIndexMap(targetList),
           targetList.length - 1,
@@ -244,8 +252,12 @@ extension _MergeIter on _MergeSession {
         frame.onResult(overflow);
         return;
       }
+      if (frame.options?.parseLists == false) {
+        budget?.spend(_definedCount(targetList));
+      }
       if (frame.options?.parseLists == false &&
           _hasUndefinedHoles(targetList)) {
+        budget?.spend(_definedCount(targetList));
         stack.removeLast();
         frame.onResult(_createDefinedIndexMap(targetList));
         return;
@@ -304,6 +316,7 @@ extension _MergeIter on _MergeSession {
         (idx - targetList.length > _maxPaddedGap ||
             (idx > targetList.length && targetList.length >= _maxPaddedGap))) {
       final List<dynamic> oldList = targetList;
+      budget?.spend(oldList.length);
       final bool mayBeAliased = _copiedInputList[oldList] == true;
       final SparseList sparse = SparseList.from(
         oldList,
