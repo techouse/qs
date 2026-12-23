@@ -763,7 +763,9 @@ extension _$Encode on QS {
 /// Remembers which lists `_$Encode._serializeJoined` found clean: no change
 /// needed anywhere inside. Such a list is reused instead of walked again, so
 /// lists that share sublists take linear time. A cache lives as long as one
-/// comma list is joined, or one of its elements is prepared.
+/// comma list is joined, or one of its elements is prepared. On `dart2js` a
+/// list that holds NaN is never reused, because `identical(NaN, NaN)` is false
+/// there and the element counts as changed.
 ///
 /// Reuse is only right while no user code runs, because user code can change
 /// a list after it was found clean. While the cache is in use, it can run:
