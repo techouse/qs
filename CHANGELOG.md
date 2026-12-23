@@ -16,6 +16,7 @@ Aligns `qs_dart` decode and encode behavior with Node `qs` `6.17.2` across Dart 
 * [FIX] encode: with `ListFormat.comma`, a list of only `''` is a value, not `null` (`{'a': ['']}` is `a=` even with `strictNullHandling`, and `a%5B%5D=` with `commaRoundTrip`)
 * [FIX] encode: with `ListFormat.comma`, a nested list is joined into its parent item (`[[1, 2], 3]` is `a=1%2C2,3`, no longer Dart's `[1, 2]` text), and a `DateTime` inside it is written with `serializeDate`
 * [FIX] encode: a `null` `filter` whitelist entry is skipped below the top level too
+* [FIX] encode: a root map that is not a `Map<String, dynamic>` (for example `Map<String?, String>` or `Map<int, String>`), also one returned by a `filter` function, is encoded like a nested map instead of writing nothing or throwing a `TypeError`
 * [FIX] encode: `charsetSentinel` and `addQueryPrefix` write nothing when no pair is written, so the result is `''` rather than `'utf8=%E2%9C%93&'` or `'?'`
 * [FIX] decode: when two values past `listLimit` merge as arrays, the highest index now grows one element at a time, so a later collision no longer jumps over free slots and reorders values (`a[1]=x&a[]=r&a[]=s&a[]=t` with `listLimit: 2` is `{0: r, 1: x, 2: s, 3: t}`)
 * [FIX] encode: with `ListFormat.comma`, a string a `filter` returns in place of the joined value is percent-encoded again, so it can no longer add parameters (`d&e=f` is written as `d%26e%3Df`). Under `encodeValuesOnly` it is written as given, as before and as in Node

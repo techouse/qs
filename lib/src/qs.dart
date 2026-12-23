@@ -188,9 +188,10 @@ final class QS {
   /// Encode a map/iterable into a query string.
   ///
   /// - `object` may be:
-  ///   * a `Map<String, dynamic>` (encoded as key/value pairs),
+  ///   * a `Map` (encoded as key/value pairs; keys are written as text, as in
+  ///     a nested map),
   ///   * an `Iterable` (encoded as an index‑keyed map: `0`, `1`, …), or
-  ///   * `null` (returns the empty string).
+  ///   * `null` or anything else (returns the empty string).
   /// - If [EncodeOptions.filter] is a function, it is invoked like the
   ///   Node `qs` filter; if it's an iterable, it specifies the exact
   ///   key order/selection.
@@ -204,9 +205,12 @@ final class QS {
     // Use default encoding settings unless overridden by the caller.
     options.validate();
 
-    // Normalize supported inputs into a mutable map we can traverse.
-    Map<String, dynamic> obj = switch (object) {
-      Map<String, dynamic> map => {...map},
+    // Normalize supported inputs into a map we can traverse. A map that is not
+    // a `Map<String, dynamic>` is used as it is, like a nested map: a copy
+    // could drop entries or change how its keys compare.
+    Map<dynamic, dynamic> obj = switch (object) {
+      Map<String, dynamic> map => <String, dynamic>{...map},
+      Map<dynamic, dynamic> map => map,
       Iterable iterable => Utils.createIndexMap(iterable),
       _ => <String, dynamic>{},
     };
@@ -276,20 +280,41 @@ final class QS {
       charset: options.charset,
     );
 
+    final bool stringKeys = obj is Map<String, dynamic>;
     for (int i = 0; i < objKeys.length; i++) {
       final key = objKeys[i];
 
-      if (key is! String || (obj[key] == null && options.skipNulls)) {
+      // A `Map<String, dynamic>` takes String keys only. Any other map is read
+      // like a nested one, where only a null `filter` entry names no key.
+      if (stringKeys
+          ? key is! String
+          : key == null && options.filter is Iterable) {
         continue;
       }
 
+      dynamic value;
+      bool undefined;
+      try {
+        value = obj[key];
+        undefined = !obj.containsKey(key);
+      } catch (_) {
+        // As below the root: a key the map cannot look up is not there.
+        value = null;
+        undefined = true;
+      }
+
+      if (value == null && options.skipNulls) {
+        continue;
+      }
+
+      final String keyString = key is String ? key : Utils.toJsString(key);
       final encoded = _$Encode._encode(
-        obj[key],
-        undefined: !obj.containsKey(key),
+        value,
+        undefined: undefined,
         sideChannel: sideChannel,
-        prefix: options.encodeDotInKeys && key.contains('.')
-            ? key.replaceAll('.', '%2E')
-            : key,
+        prefix: options.encodeDotInKeys && keyString.contains('.')
+            ? keyString.replaceAll('.', '%2E')
+            : keyString,
         rootConfig: rootConfig,
       );
 

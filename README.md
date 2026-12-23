@@ -640,6 +640,10 @@ expect(
 );
 ```
 
+Any [Map] can be the value to encode, such as a `Map<String?, Object?>` or a `Map<int, String>`. Keys are written as
+text, as in nested maps (a `null` key is written as `null`). A `filter` list matches keys by value, so `1` selects an
+`int` key and `'1'` does not. A `filter` function is given a copy of a `Map<String, dynamic>`, and any other [Map] itself.
+
 This encoding can be disabled by setting the [EncodeOptions.encode] option to `false`:
 
 ```dart
