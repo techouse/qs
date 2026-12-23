@@ -973,7 +973,11 @@ final class _CommaCache {
     return false;
   }
 
-  void invalidate() => _clean?.clear();
+  void invalidate() {
+    // The VM allocates when it clears a HashMap, also an empty one.
+    final Map<Object, int>? clean = _clean;
+    if (clean != null && clean.isNotEmpty) clean.clear();
+  }
 }
 
 /// One list being walked by `_$Encode._serializeJoined`.
