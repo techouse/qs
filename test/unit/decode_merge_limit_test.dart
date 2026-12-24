@@ -1131,6 +1131,28 @@ void main() {
       );
     });
 
+    test('has what the containers of the input hold', () {
+      final List<String> list = _list(100);
+
+      // keys 'a[]', 'bb[]' and 'c'; one list; below 'c' a map of two, a set
+      // of one, a list of one, a map of one and seven bytes
+      expect(
+        sizeOf(<String, dynamic>{
+          'a[]': list,
+          'bb[]': list,
+          'c': {
+            'k': <dynamic>{
+              <dynamic>[
+                {'m': '1'},
+              ],
+            },
+            't': Uint8List(7),
+          },
+        }),
+        8 + 100 + 2 + 1 + 1 + 1 + 7,
+      );
+    });
+
     test('has the further items of a string that is split', () {
       final List<String> list = _list(4);
 

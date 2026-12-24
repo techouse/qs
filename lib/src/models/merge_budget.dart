@@ -1,4 +1,5 @@
 import 'dart:math' show max;
+import 'dart:typed_data' show TypedData;
 
 import 'package:meta/meta.dart' show internal, visibleForTesting;
 
@@ -224,7 +225,12 @@ final class MergeBudget {
       final Iterable<dynamic> children =
           next is Map ? next.values : next as Iterable<dynamic>;
       _size += children.length;
-      _unmeasured.addAll(children);
+      if (next is TypedData) continue;
+      for (final Object? child in children) {
+        if (child is Map || child is List || child is Set) {
+          _unmeasured.add(child);
+        }
+      }
     }
     return _size;
   }
