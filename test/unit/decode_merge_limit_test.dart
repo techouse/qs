@@ -309,7 +309,7 @@ final List<_Case> _cases = [
     'a sparse list after a value',
     () => _counting({'a': 'x', 'a[3]': 'y'}),
     () => _options(listLimit: 4),
-    10,
+    8,
   ),
   (
     'a list after a value, turned into a map past listLimit',
@@ -1384,5 +1384,23 @@ void main() {
         );
       }
     });
+  });
+
+  // A sparse list knows how many elements it has, so a value that is added to
+  // one longer than `listLimit` reads that value only.
+  test('a sparse list past listLimit is not counted for each value it gets',
+      () {
+    final Map<String, dynamic> result = QS.decode(
+      'x=E&y=E&a[19999]=x&a[]=y&'
+      '${List<String>.generate(2000, (final int i) => 'a[$i]=v').join('&')}',
+      DecodeOptions(
+        listLimit: 20000,
+        parameterLimit: 10000,
+        decoder: (final String? value, {final charset, final kind}) =>
+            value == 'E' ? const <dynamic>[] : value,
+      ),
+    );
+
+    expect(result['a'], hasLength(2002));
   });
 }

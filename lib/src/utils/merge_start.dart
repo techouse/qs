@@ -136,12 +136,13 @@ extension _MergeStart on _MergeSession {
           frame.options != null && nextIndex >= frame.options!.listLimit;
       // One list, however many steps below read it.
       budget?.note(currentTarget, nextIndex);
-      if (mayBeFull) _pass(frame, _definedCount(currentTarget));
+      if (mayBeFull) _pass(frame, _scannedCount(currentTarget));
       if (mayBeFull &&
           _countDefinedElements(currentTarget) >= frame.options!.listLimit) {
         if (frame.options!.throwOnLimitExceeded) {
           _throwListLimitExceeded(frame.options!.listLimit);
         }
+        _pass(frame, _definedCount(currentTarget));
         final Map<String, dynamic> overflow =
             _createDefinedIndexMap(currentTarget);
         overflow[nextIndex.toString()] = currentSource;
@@ -150,11 +151,12 @@ extension _MergeStart on _MergeSession {
         return;
       }
       if (frame.options?.parseLists == false) {
-        _pass(frame, _definedCount(currentTarget));
+        _pass(frame, _scannedCount(currentTarget));
       }
       final bool willPromoteSparse = frame.options?.parseLists == false &&
           _hasUndefinedHoles(currentTarget);
       if (willPromoteSparse) {
+        _pass(frame, currentTarget.length);
         final List<dynamic> merged = List<dynamic>.of(currentTarget)
           ..add(currentSource);
         stack.removeLast();

@@ -47,6 +47,11 @@ Iterable<int> _definedIndices(final List<dynamic> list) => list is SparseList
 int _definedCount(final List<dynamic> list) =>
     list is SparseList ? list.definedCount : list.length;
 
+/// How many entries [_countDefinedElements] and [_hasUndefinedHoles] read: a
+/// [SparseList] knows both numbers without a scan.
+int _scannedCount(final List<dynamic> list) =>
+    list is SparseList ? 0 : list.length;
+
 Never _throwListLimitExceeded(final int listLimit) => throw RangeError(
       listLimit < 0
           ? 'List parsing is disabled (listLimit < 0).'

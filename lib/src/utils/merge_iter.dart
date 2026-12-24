@@ -236,12 +236,13 @@ extension _MergeIter on _MergeSession {
       }
       final bool mayBeFull =
           frame.options != null && targetList.length > frame.options!.listLimit;
-      if (mayBeFull) _pass(frame, _definedCount(targetList));
+      if (mayBeFull) _pass(frame, _scannedCount(targetList));
       if (mayBeFull &&
           _countDefinedElements(targetList) > frame.options!.listLimit) {
         if (frame.options!.throwOnLimitExceeded) {
           _throwListLimitExceeded(frame.options!.listLimit);
         }
+        _pass(frame, _definedCount(targetList));
         final Map<String, dynamic> overflow = _markOverflow(
           _createDefinedIndexMap(targetList),
           targetList.length - 1,
@@ -251,10 +252,11 @@ extension _MergeIter on _MergeSession {
         return;
       }
       if (frame.options?.parseLists == false) {
-        _pass(frame, _definedCount(targetList));
+        _pass(frame, _scannedCount(targetList));
       }
       if (frame.options?.parseLists == false &&
           _hasUndefinedHoles(targetList)) {
+        _pass(frame, _definedCount(targetList));
         stack.removeLast();
         frame.onResult(_createDefinedIndexMap(targetList));
         return;

@@ -64,9 +64,10 @@ dynamic _enforceListLimit(
   if (options == null || result.length <= options.listLimit) return result;
   // One count for the scan and the conversion, less what the step has counted
   // of what `result` was built from.
-  final int defined = _definedCount(result);
-  if (defined > counted) budget?.spend(defined - counted);
-  if (_countDefinedElements(result) <= options.listLimit) return result;
+  final bool fits = _countDefinedElements(result) <= options.listLimit;
+  final int read = fits ? _scannedCount(result) : _definedCount(result);
+  if (read > counted) budget?.spend(read - counted);
+  if (fits) return result;
   if (options.throwOnLimitExceeded) {
     _throwListLimitExceeded(options.listLimit);
   }
