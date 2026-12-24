@@ -397,7 +397,8 @@ void _recordOverflowGenerated(
   final BigInt index,
   final String keyStr,
 ) {
-  if (!_usesGeneratedKeyRefs(map) && _broadIdentityMaps[map] == null) {
+  // Most maps are settled by the second lookup alone, so it is asked first.
+  if (_broadIdentityMaps[map] == null && !_usesGeneratedKeyRefs(map)) {
     _cacheExternalIdentityMap(map, candidateKey: keyStr);
   }
   if (index <= Utils.maxSafeArrayIndex) return;
