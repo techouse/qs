@@ -1,4 +1,5 @@
 import 'dart:math' show max;
+import 'dart:typed_data' show TypedData;
 
 import 'package:meta/meta.dart' show internal, visibleForTesting;
 import 'package:qs_dart/src/models/sparse_list.dart';
@@ -223,7 +224,15 @@ final class MergeBudget {
           _ => next as Iterable<dynamic>,
         };
         final int length = children.length;
-        _unmeasured.addAll(children);
+        // Only a container has anything to measure, and typed data holds none.
+        // Most entries are strings, which a list of work would copy.
+        if (next is! TypedData) {
+          for (final Object? child in children) {
+            if (child is Map || child is List || child is Set) {
+              _unmeasured.add(child);
+            }
+          }
+        }
         _size += length;
       } catch (_) {}
     }

@@ -874,11 +874,19 @@ void main() {
           'a': [
             ['x', 'y'],
           ],
-          'b': {'c': '1'},
-          's': <Object>{'p', 'q', 'r'},
+          'b': {
+            'c': <Object>{'1', 2},
+          },
+          's': <Object>{
+            'p',
+            {'q': 'r'},
+            ['t'],
+          },
+          't': Uint8List(7),
         }),
-        // 3 keys, 1 + 2 in the lists, 1 in the map and 3 in the set.
-        10,
+        // 4 keys, 3 in the lists, 3 in the map and its set, 5 in the set and
+        // what it holds, and 7 in the typed data.
+        22,
       );
     });
 
