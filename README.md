@@ -896,7 +896,7 @@ expect(
 
 This also encodes dotted top-level keys with primitive values: `QS.encode({'a.b': 'c'}, const EncodeOptions(encodeDotInKeys: true))` returns `a%252Eb=c`.
 
-**Caveat:** when both [EncodeOptions.encodeValuesOnly] and [EncodeOptions.encodeDotInKeys] are `true`, only dots in keys are encoded; values remain unchanged.
+**Caveat:** when both [EncodeOptions.encodeValuesOnly] and [EncodeOptions.encodeDotInKeys] are `true`, only the dots are encoded in keys. Values are encoded as usual.
 
 You may allow empty [List] values by setting the [EncodeOptions.allowEmptyLists] option to `true`:
 

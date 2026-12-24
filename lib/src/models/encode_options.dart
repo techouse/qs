@@ -14,6 +14,7 @@ import 'package:qs_dart/src/utils.dart';
 /// Function hook used to percent‑encode a single scalar value.
 /// Must return an already percent‑encoded token (without delimiters).
 /// Ignored when [EncodeOptions.encode] is `false`.
+/// It should not change the value it is given, or the value being encoded.
 typedef Encoder = String Function(
   dynamic value, {
   Encoding? charset,
@@ -22,6 +23,7 @@ typedef Encoder = String Function(
 
 /// Hook to stringify a [DateTime] before it goes through the [Encoder].
 /// Return a *plain*, unencoded string; the encoder will percent‑encode it.
+/// It should not change the value being encoded.
 typedef DateSerializer = String Function(DateTime date);
 
 /// 3‑way comparator to impose a deterministic order on keys (‑1/0/+1).
@@ -92,7 +94,7 @@ final class EncodeOptions with Equatable {
   /// Encode [Map] keys using dot notation by setting [encodeDotInKeys] to `true`:
   ///
   /// Caveat: When [encodeValuesOnly] is `true` as well as [encodeDotInKeys],
-  /// only dots in keys and nothing else will be encoded.
+  /// only the dots are encoded in keys. Values are encoded as usual.
   final bool encodeDotInKeys;
 
   /// Encoding can be disabled for keys by setting the [encodeValuesOnly] to `true`
@@ -102,9 +104,9 @@ final class EncodeOptions with Equatable {
   /// The default [format] is [Format.rfc3986] which encodes `' '` to `%20`
   /// which is backward compatible.
   /// You can also set [format] to [Format.rfc1738] which encodes `' '` to `+`
-  /// (leaving `(` and `)` unencoded), or [Format.whatwg] for WHATWG
-  /// `URLSearchParams` encoding (`' '` to `+`, `*` unencoded, `~`/`(`/`)`
-  /// percent-encoded).
+  /// (leaving `(` and `)` unencoded, except under `latin1`), or [Format.whatwg]
+  /// for WHATWG `URLSearchParams` encoding (`' '` to `+`, `*` unencoded,
+  /// `~`/`(`/`)` percent-encoded).
   final Format format;
 
   /// Set to `true` to completely skip encoding keys with `null` values
