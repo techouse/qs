@@ -100,7 +100,7 @@ extension _MergeStart on _MergeSession {
           : currentSource.toList(growable: false);
       if (!canReuseList) {
         assert(_countWork(targetList.length));
-        budget?.read(currentTarget, targetList.length);
+        budget?.read(currentTarget, targetList.length, targetList);
         frame.counted = targetList.length;
       }
       if (!canReuseList && currentTarget is! Set && copiedContainers != null) {
@@ -123,7 +123,7 @@ extension _MergeStart on _MergeSession {
             sourceList.definedIndices.toList(growable: false);
         frame.sourceListLength = frame.sourceListIndices!.length;
       }
-      budget?.read(currentSource, frame.sourceListLength);
+      budget?.read(currentSource, frame.sourceListLength, sourceList);
       frame.counted += frame.sourceListLength;
       frame.listIndex = 0;
       frame.phase = MergePhase.listIter;
@@ -283,7 +283,7 @@ extension _MergeStart on _MergeSession {
                 ? _copyInputValue(item, copyMemo, copiedContainers, budget)
                 : item,
       };
-      budget?.read(currentSource, sourceMap.length);
+      budget?.read(currentSource, sourceMap.length, sourceMap.values);
       frame.source = sourceMap;
       frame.phase = MergePhase.start;
       return;
@@ -427,7 +427,7 @@ extension _MergeStart on _MergeSession {
                           item, copyMemo, copiedContainers, budget)
                       : item,
             ];
-      budget?.read(currentSource, merged.length - 1);
+      budget?.read(currentSource, merged.length - 1, merged);
       stack.removeLast();
       frame.onResult(_enforceListLimit(
         merged,
@@ -484,6 +484,7 @@ extension _MergeStart on _MergeSession {
         currentTarget is List
             ? _definedCount(currentTarget)
             : mergeTarget.length,
+        mergeTarget.values,
       );
       if (currentTarget is List && _isConflict(currentTarget)) {
         _markConflict(mergeTarget, BigInt.from(currentTarget.length - 1));

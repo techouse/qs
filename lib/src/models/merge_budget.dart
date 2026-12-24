@@ -81,8 +81,11 @@ final class MergeBudget {
 
   /// Notes that [list] holds the entries of [container], turned into text for
   /// numeric entities. That is not counted, but copying [list] is.
-  void converted(final Object container, final Object list) {
-    if (_returned?.containsKey(container) ?? false) _returned![list] = 1;
+  void converted(final Object container, final List<dynamic> list) {
+    if (!(_returned?.containsKey(container) ?? false)) return;
+    _returned![list] = 1;
+    // A lazy value was read here and is not read again, so size it now.
+    if (_isLazy(container)) _sizeIterable(container, list.length);
   }
 
   /// Counts a copy of the [entries] entries of [container], made while a query
@@ -100,9 +103,13 @@ final class MergeBudget {
   /// [copied] for a lazy [iterable] that was read into [list], which is also
   /// when its share of the input size is known.
   void materialized(final Object iterable, final List<dynamic> list) {
-    _sizeIterable(iterable, list.length);
+    _sizeIterable(iterable, list.length, list);
     if (copied(iterable, list.length)) markCounted(list);
   }
+
+  /// Notes that decode copied [container] out of the `Map` input. One inside a
+  /// lazy value is not found where the input is measured.
+  void taken(final Object container) => _unmeasured.add(container);
 
   /// Whether decode counted the entries of [value] as it built it.
   bool isCounted(final Object? value) => _counted?.contains(value) ?? false;
@@ -118,20 +125,25 @@ final class MergeBudget {
     final Object copy,
     final int entries,
   ) {
-    note(source, entries);
+    note(source, entries, copy is Map ? copy.values : copy as Iterable);
     if (!shared) return;
     if (!isCounted(source)) spend(entries);
     markCounted(copy);
   }
 
   /// Notes that a step reads [container], which holds [entries] entries.
-  void note(final Object container, final int entries) {
+  /// [elements] are what the step took out of it.
+  void note(
+    final Object container,
+    final int entries, [
+    final Iterable<dynamic>? elements,
+  ]) {
     if (_owned.contains(container)) return;
     if (!(_read ??= Set<Object>.identity()).add(container)) {
       shared = true;
-    } else if (container is! Map && container is! List && container is! Set) {
-      // Only reading it can tell how many entries it has.
-      _sizeIterable(container, entries);
+    } else if (_isLazy(container)) {
+      // Only reading it can tell what it holds.
+      _sizeIterable(container, entries, elements);
     }
   }
 
@@ -150,13 +162,35 @@ final class MergeBudget {
   }
 
   /// [note] and [spend] for a step that reads [container] once.
-  void read(final Object container, final int entries) {
-    note(container, entries);
+  void read(
+    final Object container,
+    final int entries, [
+    final Iterable<dynamic>? elements,
+  ]) {
+    note(container, entries, elements);
     spend(entries);
   }
 
-  void _sizeIterable(final Object iterable, final int length) {
-    if ((_measured ??= Set<Object>.identity()).add(iterable)) _size += length;
+  static bool _isLazy(final Object container) =>
+      container is! Map && container is! List && container is! Set;
+
+  /// Adds a lazy value to the input size. The containers among its [elements]
+  /// are input too, and are measured with the rest. Copies decode made of them
+  /// are not.
+  void _sizeIterable(
+    final Object iterable,
+    final int length, [
+    final Iterable<dynamic>? elements,
+  ]) {
+    if (!(_measured ??= Set<Object>.identity()).add(iterable)) return;
+    _size += length;
+    if (elements == null) return;
+    for (final dynamic element in elements) {
+      if ((element is Map || element is Iterable) &&
+          !_owned.contains(element)) {
+        _unmeasured.add(element);
+      }
+    }
   }
 
   /// The input size: the length of each top-level key, the entries of each
@@ -180,13 +214,18 @@ final class MergeBudget {
       final Object? next = _unmeasured.removeLast();
       if (next is! Map && next is! List && next is! Set) continue;
       if (!measured.add(next!)) continue;
-      final Iterable<dynamic> children = switch (next) {
-        SparseList() => next.definedValues(),
-        Map() => next.values,
-        _ => next as Iterable<dynamic>,
-      };
-      _size += children.length;
-      _unmeasured.addAll(children);
+      // What cannot be read adds nothing. Decode may have dropped it, and if it
+      // needs it, it fails there.
+      try {
+        final Iterable<dynamic> children = switch (next) {
+          SparseList() => next.definedValues(),
+          Map() => next.values,
+          _ => next as Iterable<dynamic>,
+        };
+        final int length = children.length;
+        _unmeasured.addAll(children);
+        _size += length;
+      } catch (_) {}
     }
     return _size;
   }

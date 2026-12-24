@@ -76,6 +76,9 @@ final class _SelfMap extends MapBase<String, dynamic> {
   dynamic remove(final Object? key) => throw UnsupportedError('unmodifiable');
 }
 
+/// A list that nothing can be read from.
+List<String> _unreadable() => <dynamic>[1].cast<String>();
+
 /// A decode call whose number of counted entries is known.
 typedef _Case = (String, Object Function(), DecodeOptions Function(), int);
 
@@ -717,6 +720,152 @@ void main() {
   group('decode merge limit input size', () {
     test('has the length of the keys', () {
       expect(_limitFor({'abc': '', 'de': ''}), 5);
+    });
+
+    test('has the entries of a view or a lazy value that decode copies', () {
+      final Map<String, dynamic> unrelated = <String, dynamic>{};
+      final List<String> list = List<String>.filled(60000, 'v');
+      final Map<int, String> map = list.asMap();
+
+      for (final (String name, Iterable<Object> Function() view) in [
+        ('map.values', () => map.values),
+        ('map.keys', () => map.keys),
+        ('UnmodifiableListView', () => UnmodifiableListView<String>(list)),
+        ('a view of typed data', () => Uint8List.sublistView(Uint8List(60000))),
+        ('Queue', () => Queue<String>.of(list)),
+        ('where', () => list.where((final String item) => true)),
+      ]) {
+        for (final bool entities in [false, true]) {
+          expect(
+            () => QS.decode(
+              'x=E&y=E&a=1&a=F&a=F',
+              DecodeOptions(
+                listLimit: 1000000,
+                charset: latin1,
+                interpretNumericEntities: entities,
+                decoder: (final String? value, {final charset, final kind}) =>
+                    switch (value) {
+                  'E' => unrelated,
+                  'F' => view(),
+                  _ => value,
+                },
+              ),
+            ),
+            returnsNormally,
+            reason: '$name, entities: $entities',
+          );
+        }
+      }
+    });
+
+    test('has what a lazy value holds, as it has what a list holds', () {
+      final List<String> repeated = List<String>.filled(30000, 'x');
+      MergeBudget.floor = 0;
+      MergeBudget.factor = 1;
+
+      // Repeated references take the count past the limit, which is the size.
+      String limitOf(final Object input, [final Object? Function()? value]) {
+        try {
+          QS.decode(
+            input,
+            DecodeOptions(
+              listLimit: 1000000,
+              decoder: (final String? item, {final charset, final kind}) =>
+                  switch (item) {
+                'M' => repeated,
+                'Q' => value!(),
+                'W' => <String, dynamic>{'b': value!()},
+                _ => item,
+              },
+            ),
+          );
+        } on RangeError catch (error) {
+          return '${error.message}';
+        }
+        throw StateError('nothing was thrown');
+      }
+
+      for (final (String name, Object Function() item) in [
+        ('lists', () => List<String>.filled(1000, 'v')),
+        ('sets', () => <int>{for (int i = 0; i < 1000; i++) i}),
+      ]) {
+        List<Object> list() => [item(), item()];
+        Object lazy() => Queue<Object>.of(list());
+
+        for (final Map<String, dynamic> Function(Object) input in [
+          (v) => {'a[]': v},
+          (v) => {'a': v, 'a[0][b]': '1'},
+          (v) => {'a': v, 'a[k]': '1'},
+          (v) => {'a[]': '1', 'a': v},
+          (v) => {'a[k]': '1', 'a': v},
+          (v) => {
+                'a[b]': '1',
+                'a': {'b': v},
+              },
+        ]) {
+          Map<String, dynamic> whole(final Object v) => {
+                ...input(v),
+                for (int i = 0; i < 4; i++) 'r$i[]': repeated,
+              };
+          expect(
+            limitOf(whole(lazy())),
+            limitOf(whole(list())),
+            reason: '$name, ${input(0)}',
+          );
+        }
+
+        for (final String query in [
+          'a=Q&a=1',
+          'a=Q&a[0][b]=1',
+          'a=Q&a[k]=1',
+          'a[0][b]=1&a=Q',
+          'a[k]=1&a=Q',
+          'a[b]=1&a=W',
+        ]) {
+          final String whole = '$query&s=M&t=M&u=M&s[k]=1&t[k]=1&u[k]=1';
+          expect(
+            limitOf(whole, lazy),
+            limitOf(whole, list),
+            reason: '$name, $query',
+          );
+        }
+      }
+    });
+
+    test('leaves out a value that was dropped and cannot be read', () {
+      final Map<String, dynamic> unrelated = <String, dynamic>{};
+      MergeBudget.floor = 0;
+      MergeBudget.factor = 1000;
+
+      for (final (String name, Object value) in [
+        ('list', _unreadable()),
+        ('set', <dynamic>{1}.cast<String>()),
+        ('map', <String, dynamic>{'a': 1}.cast<String, String>()),
+        ('view', UnmodifiableListView<String>(_unreadable())),
+        ('inside a list', [_unreadable()]),
+      ]) {
+        for (final (Duplicates duplicates, String query) in [
+          (Duplicates.first, 'c=1&c=C'),
+          (Duplicates.last, 'c=C&c=1'),
+        ]) {
+          expect(
+            QS.decode(
+              '$query&x=E&y=E&a[k]=E&a[j]=1',
+              DecodeOptions(
+                duplicates: duplicates,
+                decoder: (final String? item, {final charset, final kind}) =>
+                    switch (item) {
+                  'E' => unrelated,
+                  'C' => value,
+                  _ => item,
+                },
+              ),
+            )['c'],
+            '1',
+            reason: '$name, ${duplicates.name}',
+          );
+        }
+      }
     });
 
     test('has the entries of every map, list and set', () {

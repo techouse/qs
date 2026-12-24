@@ -68,6 +68,7 @@ dynamic _copyInputValue(
   if (rootCopy is List) _copiedInputList[rootCopy] = true;
   memo[obj] = rootCopy;
   copiedContainers?.add(rootCopy);
+  budget?.taken(obj);
 
   final List<(Object, Object)> worklist = <(Object, Object)>[(obj, rootCopy)];
   int cursor = 0;
