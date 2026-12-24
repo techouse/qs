@@ -184,17 +184,26 @@ extension _$Encode on QS {
     if (value is! Iterable) return scalar(value);
 
     final StringBuffer out = StringBuffer();
-    final List<Iterator<dynamic>> stack = <Iterator<dynamic>>[value.iterator];
-    // The lists inside [value] that are being written, and those with [value]
-    // by identity. Neither is needed until lists nest.
-    List<Object>? nested;
-    Set<Object>? open;
+    // The lists being written, each followed by its iterator.
+    final List<Object> stack = <Object>[value, value.iterator];
+    // The same lists by identity, once more are open than are quickly compared.
+    Set<Object>? deep;
+    bool isOpen(final Object list) {
+      final Set<Object>? all = deep;
+      if (all != null) return all.contains(list);
+      for (int i = 0; i < stack.length; i += 2) {
+        if (identical(stack[i], list)) return true;
+      }
+      return false;
+    }
+
     bool first = true;
     while (stack.isNotEmpty) {
-      final Iterator<dynamic> items = stack.last;
+      final Iterator<dynamic> items = stack.last as Iterator<dynamic>;
       if (!items.moveNext()) {
         stack.removeLast();
-        if (stack.isNotEmpty) open!.remove(nested!.removeLast());
+        final Object closed = stack.removeLast();
+        deep?.remove(closed);
         // An empty list still occupied its place in the parent.
         first = false;
         continue;
@@ -203,10 +212,16 @@ extension _$Encode on QS {
       first = false;
       final dynamic item = items.current;
       if (item is Iterable) {
-        open ??= HashSet<Object>.identity()..add(value);
-        if (!open.add(item)) continue;
-        (nested ??= <Object>[]).add(item);
-        stack.add(item.iterator);
+        if (isOpen(item)) continue;
+        stack
+          ..add(item)
+          ..add(item.iterator);
+        if (deep != null) {
+          deep.add(item);
+        } else if (stack.length > 2 * _maxComparedLists) {
+          deep = HashSet<Object>.identity()
+            ..addAll([for (int i = 0; i < stack.length; i += 2) stack[i]]);
+        }
         first = true;
       } else if (item != null) {
         out.write(scalar(item));
@@ -214,6 +229,9 @@ extension _$Encode on QS {
     }
     return out.toString();
   }
+
+  /// How many open lists [_joinedText] compares before it uses a set.
+  static const int _maxComparedLists = 8;
 
   /// Core encoder (iterative, stack-based).
   ///

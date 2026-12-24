@@ -172,5 +172,38 @@ void main() {
         });
       }
     });
+
+    // Past 8 open lists they are kept in a set. The lists above the date are
+    // still open, and `twice`, closed by then, is written again.
+    for (final int levels in [7, 8, 20]) {
+      test('a list $levels levels down that holds the lists above it', () {
+        List<dynamic> nest(List<dynamic> list, final int levels) {
+          for (int i = 0; i < levels; i++) {
+            list = <dynamic>[list];
+          }
+          return list;
+        }
+
+        final List<dynamic> twice = nest(['q'], 3);
+        final List<dynamic> leaf = [twice, twice, _date];
+        final List<dynamic> top = nest(leaf, levels);
+
+        final String result = QS.encode(
+          {
+            'a': [top, 'z'],
+          },
+          EncodeOptions(
+            listFormat: ListFormat.comma,
+            encode: false,
+            serializeDate: (_) {
+              leaf.addAll([leaf, top, twice, 'end']);
+              return 'T';
+            },
+          ),
+        );
+
+        expect(result, 'a=q,q,T,,,q,end,z');
+      });
+    }
   });
 }
