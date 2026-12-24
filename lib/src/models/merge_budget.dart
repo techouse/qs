@@ -121,13 +121,16 @@ final class MergeBudget {
   /// a lazy value may make new ones every time.
   Iterable<dynamic> watched(final Iterable<dynamic> container) =>
       _isLazy(container) && (_watched ??= Set<Object>.identity()).add(container)
-          ? container.map((final dynamic element) {
-              if (element is Map || element is Iterable) {
-                _unmeasured.add(element);
-              }
-              return element;
-            })
+          ? _noting(container)
           : container;
+
+  /// Not `map`, which a class of the caller may override.
+  Iterable<dynamic> _noting(final Iterable<dynamic> container) sync* {
+    for (final dynamic element in container) {
+      if (element is Map || element is Iterable) _unmeasured.add(element);
+      yield element;
+    }
+  }
 
   /// Whether decode counted the entries of [value] as it built it.
   bool isCounted(final Object? value) => _counted?.contains(value) ?? false;

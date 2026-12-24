@@ -549,6 +549,16 @@ int _limitFor(
   throw StateError('nothing was thrown');
 }
 
+/// An iterable of the caller that does not support `map`.
+class _IteratorOnly extends IterableBase<dynamic> {
+  @override
+  Iterator<dynamic> get iterator => ['q'].iterator;
+
+  @override
+  Iterable<T> map<T>(final T Function(dynamic) toElement) =>
+      throw UnsupportedError('map');
+}
+
 void main() {
   final int floor = MergeBudget.floor;
   final int factor = MergeBudget.factor;
@@ -1389,6 +1399,18 @@ void main() {
   });
 
   group('decode merge limit allows', () {
+    test('an iterable that only its iterator can read', () {
+      for (final (Map<String, dynamic> input, Object expected) in [
+        ({'a': _IteratorOnly(), 'a[1]': 'x'}, ['q', 'x']),
+        ({'a': _IteratorOnly(), 'a[k]': 'x'}, {'0': 'q', 'k': 'x'}),
+        ({'a[k]': 'x', 'a': _IteratorOnly()}, {'k': 'x', '0': 'q'}),
+        ({'a': 'x', '[a]': _IteratorOnly()}, ['x', 'q']),
+        ({'a[]': _IteratorOnly()}, ['q']),
+      ]) {
+        expect(QS.decode(input), {'a': expected}, reason: '${input.keys}');
+      }
+    });
+
     final List<String> list = List<String>.filled(1000, 'v');
     final Map<String, String> map = {
       for (int i = 0; i < 1000; i++) 'k$i': 'v',
