@@ -317,8 +317,9 @@ extension _$Decode on QS {
     final Map<String, dynamic> obj = {};
     copiedContainers.add(obj);
     // Track containers created by duplicate combining for each key so in-place
-    // growth never mutates an initial token list recorded in `log`.
-    final Map<String, Object> combinedByKey = <String, Object>{};
+    // growth never mutates an initial token list recorded in `log`. Made only
+    // when combining returns a container to remember.
+    Map<String, Object>? combinedByKey;
     final _ArrivalLog? log =
         options.duplicates == Duplicates.combine && options.parseLists
             ? _ArrivalLog()
@@ -477,7 +478,7 @@ extension _$Decode on QS {
           // Combine by policy, and always combine bracket-notation duplicates.
           dynamic current = obj[mapKey];
           final bool own =
-              current is Object && identical(current, combinedByKey[mapKey]);
+              current is Object && identical(current, combinedByKey?[mapKey]);
           if (!own && _isLazyIterable(current)) {
             current =
                 _materializeReturned(current as Iterable<dynamic>, budget);
@@ -505,7 +506,9 @@ extension _$Decode on QS {
           );
           obj[mapKey] = combined;
           if (combined is Object) {
-            combinedByKey[mapKey] = combined;
+            if (!identical(combined, current)) {
+              (combinedByKey ??= <String, Object>{})[mapKey] = combined;
+            }
             if (countedCurrent || countedIncoming) budget.markCounted(combined);
           }
           break;
@@ -514,7 +517,7 @@ extension _$Decode on QS {
           // New key, or `last` policy: store the current value.
           if (!existing) budget.addKey(mapKey);
           obj[mapKey] = val;
-          combinedByKey.remove(mapKey);
+          combinedByKey?.remove(mapKey);
           if (log != null) {
             if (_isLazyIterable(val)) {
               (lazyFirstLogIndex ??= <String, int>{})[mapKey] = logIdx;
