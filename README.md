@@ -514,6 +514,12 @@ value decoder for a plain parameter can exceed `listLimit`. Enforce any bound on
 the custom decoder. Scalar fields and explicitly allowed empty lists (`a[]=` with
 `allowEmptyLists: true`) still succeed when `listLimit <= 0`.
 
+A [Map] that holds a list past `listLimit` is still treated as a list after `decode` returns it, so a custom `decoder`
+that hands it back gives `decode` a list again. With `throwOnLimitExceeded: true`, such a value is kept when it is the
+only value of its key. A plain or `[]` value that follows it under the same key (`a=B&a=x`, where the decoder returns it
+for `B`) throws a `RangeError`. When it comes after a plain or `[]` value (`a=x&a=B`), it throws if an item would be
+added at, or moved to, index `listLimit` or higher; Node `qs` `6.17.2` accepts this.
+
 To disable List parsing entirely, set [DecodeOptions.parseLists] to `false`.
 
 ```dart
@@ -1128,9 +1134,14 @@ same text, for example two days of one year under a `serializeDate` that writes 
 [Set] without dates stays a [Set]. A custom `encoder`, which is given nested containers, sees this difference. The input
 is not modified.
 
-A `serializeDate` function should not change the value being encoded: Dart writes the items of a comma list one after
-another, so, unlike in Node, a change inside an item that is already written does not show, and with `commaCompactNulls`,
-which copies the list first, neither does adding or replacing its items.
+Neither `serializeDate` nor a custom `encoder` should change the value being encoded, including a list or map that an
+`encoder` is given. Dart writes the items of a comma list one after another, so what such a change does can differ from
+Node:
+
+- A change that `serializeDate` makes inside an item that is already written does not show (in Node it does).
+- A change that a custom `encoder` makes to the list whose items it is being given, or to a later nested list that holds
+  a date, shows (in Node it does not).
+- With `commaCompactNulls`, which copies the list first, a change to the list itself does not show.
 
 ### Handling of `null` values
 
@@ -1384,7 +1395,8 @@ expect(
 - **Custom decoder container ownership**: `QS.decode` never mutates caller-owned `Map`/`List` containers returned by custom decoders during merging or compaction (including read-only, `const`, and fixed-length containers): borrowed containers that need merging or compaction are copied on write while preserving aliases, cycles, and parser-managed overflow/conflict metadata, whereas clean borrowed containers that need no compaction or merging retain their caller identity (this is copy-on-write non-mutation, not a deep snapshot). Standalone unmerged caller `Set`s remain outside plain `Map`/`List` compaction.
 - **Option & syntax boundaries**: `decodeDotInKeys: true` requires `allowDots: true` (Node accepts an explicit `allowDots: false` and keeps the encoded dot).
 - **JavaScript-only behaviours**: Node drops keys that collide with `Object.prototype` members (`toString`, `hasOwnProperty`, `__proto__`, `constructor[prototype]`) and writes a `Map`/object inside a comma list as `[object Object]`; Dart maps have no prototype, so those keys are kept as ordinary keys and a `Map` inside a comma list is written as its Dart text (for example `{b: 1}`). With `listLimit: -1` the `RangeError` carries no `limit` value.
-- **`skipNulls` and `['']`**: with `ListFormat.comma` and `skipNulls: true`, a list holding only `''` writes nothing, where Node writes `a=`.
+- **`skipNulls` and empty comma lists**: with `ListFormat.comma` and `skipNulls: true`, a list whose joined text is empty, such as `['']`, `[[]]` or `[[null]]`, writes nothing, where Node writes `a=`.
+- **`Set`s and other iterables**: a `Set` or other `Iterable` is written item by item, like a `List`, also when it is an item of a comma list (with the default encoder). Node `qs` writes nothing for a `Set`, and `[object Set]` for one inside a comma list.
 - **Custom map key equality**. Copies retain value equality for standard maps and key identity for
   verified `Map.identity()` and `HashMap.identity()` types. For other map types, distinct keys
   that compare equal under `==` remain separate entries through identity equality. For example,
