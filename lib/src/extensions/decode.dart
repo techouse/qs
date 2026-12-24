@@ -404,7 +404,7 @@ extension _$Decode on QS {
         if (parsedListValue is List && val is Object) {
           copiedContainers.add(val);
           for (final dynamic item in val as List<dynamic>) {
-            if (item is Iterable || item is Map) {
+            if (item is! String && (item is Iterable || item is Map)) {
               budget.returned(item as Object);
             }
           }
