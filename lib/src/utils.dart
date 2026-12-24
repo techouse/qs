@@ -603,9 +603,12 @@ final class Utils {
   /// index are no entries of the input.
   static void _readList(final List<dynamic> list, final MergeBudget budget) {
     if (!budget.holds(list)) return;
+    final int held = budget.entries(list, list.length);
     budget.read(
       list,
-      budget.isBuilt(list) ? _countDefinedElements(list) : list.length,
+      held == list.length && budget.isBuilt(list)
+          ? _countDefinedElements(list)
+          : list.length,
     );
   }
 
@@ -1260,7 +1263,10 @@ final class Utils {
               // Counted by the step that merges the map.
               if (budget != null) {
                 budget.note(currentSource, sourceMap.length);
-                budget.built(sourceMap, holds: budget.holds(currentSource));
+                budget.built(
+                  sourceMap,
+                  budget.entries(currentSource, sourceMap.length),
+                );
               }
               frame.source = sourceMap;
               frame.phase = MergePhase.start;
@@ -1672,7 +1678,10 @@ final class Utils {
               }
               onTargetWidened(mergeTarget, widened);
             }
-            budget?.built(widened, holds: budget.holds(mergeTarget));
+            budget?.built(
+              widened,
+              budget.entries(mergeTarget, mergeTarget.length),
+            );
             mergeTarget = widened;
             frame.mergeTarget = widened;
           }

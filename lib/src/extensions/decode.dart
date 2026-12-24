@@ -85,15 +85,19 @@ extension _$Decode on QS {
     if (options.throwOnLimitExceeded) {
       Utils.throwListLimitExceeded(options.listLimit);
     }
-    final bool holds = budget.needed && budget.holds(val);
-    if (holds) budget.spend(length);
+    final int held = budget.needed ? budget.entries(val, length) : 0;
+    if (held > 0) {
+      // Only reading any other iterable tells how many entries it has.
+      if (val is! List && val is! Set) budget.size(val, length);
+      budget.spend(held);
+    }
     final dynamic promoted = Utils.combine(
       [],
       val,
       listLimit: options.listLimit,
       throwOnLimitExceeded: options.throwOnLimitExceeded,
     );
-    if (budget.needed) budget.built(promoted as Object, holds: holds);
+    if (budget.needed) budget.built(promoted as Object, held);
     return promoted;
   }
 
@@ -116,18 +120,20 @@ extension _$Decode on QS {
       b = _materialize(b, budget);
     }
     final bool overflow = Utils.isOverflow(a);
-    final bool holdsA = (a is Iterable || overflow) && budget.holds(a);
-    // A map joins as one element; only an iterable is spread.
-    final bool holdsB = b is Iterable && budget.holds(b);
+    final int heldA = a is Iterable
+        ? budget.entries(a, a.length)
+        : (overflow ? budget.entries(a, (a as Map).length) : 0);
     final int added = b is Iterable ? b.length : 1;
+    // A map joins as one element; only an iterable is spread.
+    final int heldB = b is Iterable ? budget.entries(b, added) : 0;
     final bool inPlace =
         a is List && budget.isBuilt(a) && a.length + added <= options.listLimit;
 
-    if (holdsA || holdsB || b is Map) {
-      int entries = holdsB ? added : 0;
+    if (heldA > 0 || heldB > 0 || b is Map) {
+      int entries = heldB;
       // What is appended to in place is not read again.
-      if (holdsA && (overflow ? Utils.scansToAppend(a) : lazy || !inPlace)) {
-        entries += overflow ? (a as Map).length : (a as Iterable).length;
+      if (overflow ? Utils.scansToAppend(a) : lazy || !inPlace) {
+        entries += heldA;
       }
       budget.spend(entries);
     }
@@ -149,8 +155,8 @@ extension _$Decode on QS {
       );
     }
     if (!decoders) {
-      budget.built(combined as Object, holds: holdsA || holdsB);
-      if (holdsA || holdsB) budget.counted(combined);
+      budget.built(combined as Object, heldA + heldB);
+      if (heldA + heldB > 0) budget.counted(combined);
     }
     return combined;
   }
@@ -163,7 +169,7 @@ extension _$Decode on QS {
     // Not `toList`: it keeps the element type, and this list is appended to.
     final List<dynamic> list = List<dynamic>.of(value);
     budget.size(value, list.length);
-    budget.built(list, holds: budget.holds(value));
+    budget.built(list, budget.entries(value, list.length));
     return list;
   }
 
@@ -397,7 +403,7 @@ extension _$Decode on QS {
               budget.returned(item as Object, obj);
             }
           }
-          if (budget.needed) budget.built(val, holds: false);
+          if (budget.needed) budget.built(val, 0);
         } else if (val is! String && (val is Map || val is Iterable)) {
           budget.returned(val as Object, obj);
         }
@@ -421,7 +427,7 @@ extension _$Decode on QS {
           // Turning the entries into text is not counted; copies of them are.
           if (budget.needed) {
             budget.size(original, val.length);
-            budget.built(val, holds: budget.holds(original));
+            budget.built(val, budget.entries(original, val.length));
           }
         } else {
           val = Utils.interpretNumericEntities(val.toString());
@@ -431,7 +437,7 @@ extension _$Decode on QS {
       // Quirk: a key ending in `[]=` wraps list values and always combines duplicates.
       if (isEmptyBracketKey && val is Iterable) {
         val = [val];
-        if (budget.needed) budget.built(val, holds: false);
+        if (budget.needed) budget.built(val, 0);
       }
 
       val = _promoteCommaListIfNeeded(val, options, budget);
@@ -530,7 +536,7 @@ extension _$Decode on QS {
             currentListLength,
           );
     if (budget != null && !identical(leaf, val)) {
-      budget.built(leaf as Object, holds: false);
+      budget.built(leaf as Object, 0);
     }
 
     for (int i = chain.length - 1; i >= 0; --i) {
@@ -572,15 +578,12 @@ extension _$Decode on QS {
                   throwOnLimitExceeded: options.throwOnLimitExceeded,
                 );
           if (budget != null) {
-            final bool holds = leaf is Iterable && budget.holds(leaf);
-            if (holds && !sized) {
-              budget.copying(
-                leaf,
-                obj is List ? obj.length : (obj as Map).length,
-              );
-            }
-            budget.built(obj as Object, holds: holds);
-            if (holds) budget.counted(obj);
+            final int length = obj is List ? obj.length : (obj as Map).length;
+            final int held =
+                leaf is Iterable ? budget.entries(leaf, length) : 0;
+            if (held > 0 && !sized) budget.copying(leaf, length);
+            budget.built(obj as Object, held);
+            if (held > 0) budget.counted(obj);
           }
         }
       } else {
@@ -625,7 +628,7 @@ extension _$Decode on QS {
           obj[decodedRoot] = leaf;
         }
         // A wrapper refers to its value without reading it.
-        budget?.built(obj as Object, holds: false);
+        budget?.built(obj as Object, 0);
       }
 
       leaf = obj;

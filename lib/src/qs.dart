@@ -109,7 +109,7 @@ final class QS {
     final MergeBudget? limit = budget.needed ? budget : null;
 
     Map<String, dynamic> obj = {};
-    limit?.built(obj, holds: false);
+    limit?.built(obj, 0);
 
     // Merge each parsed key into the accumulator using the same rules as Node `qs`.
     final Iterable<MapEntry<String, dynamic>> entries =

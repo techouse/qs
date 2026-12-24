@@ -390,7 +390,35 @@ final List<_Case> _cases = [
           },
           listLimit: 100,
         ),
-    5,
+    4,
+  ),
+  (
+    'both sides of a combined list when a later step copies it',
+    () => 'b=S&a=S&a=1&a=S&a[k]=y',
+    () => _decoding({
+          'S': ['x', 'v'],
+        }),
+    11,
+  ),
+  (
+    'a comma group past the limit when a later step copies it',
+    () => 'b=S&a=S&a[k]=y',
+    () => _decoding(
+          {
+            'S': ['x', 'v', 'u'],
+          },
+          listLimit: 2,
+          comma: true,
+        ),
+    8,
+  ),
+  (
+    'the list of a [] segment when a later step copies it',
+    () => 'b=S&a[]y=S&a[k]=z',
+    () => _decoding({
+          'S': ['x', 'v'],
+        }),
+    6,
   ),
   (
     'a repeat below the top level of a Map input',
@@ -531,12 +559,12 @@ final List<_Case> _cases = [
     0,
   ),
   (
-    'the strings of a list below a map that holds entries of the input',
+    'not the strings of a list below a map that holds entries of the input',
     () => 'b=S&c=S&a[k][]=v&a=S&a[k][0]=w&a[k][1]=u',
     () => _decoding({
           'S': {'m': '1'},
         }),
-    17,
+    6,
   ),
   (
     'a list of the decoder behind a []= key',
@@ -546,7 +574,7 @@ final List<_Case> _cases = [
             ['q'],
           ],
         }),
-    14,
+    11,
   ),
   (
     'the lists that a merge below a counted one reads',
@@ -930,6 +958,34 @@ void main() {
     });
   });
 
+  group('decode merge limit counts only entries of the input in', () {
+    for (final (String name, Object value) in [
+      ('an empty map', const <String, dynamic>{}),
+      ('an empty list', const <dynamic>[]),
+      ('a map of one entry', const <String, dynamic>{'m': '1'}),
+    ]) {
+      test('$name that gets many keys', () {
+        for (final String prefix in ['a', 'a[k]']) {
+          expect(
+            QS.decode(
+              'a=E&b=E&${_keys((final int i) => '$prefix[k$i]=v', 900)}',
+              _decoding({'E': value}),
+            ),
+            hasLength(2),
+          );
+        }
+      });
+    }
+
+    test('a list of one entry that becomes a long sparse list', () {
+      final Map<String, dynamic> result = QS.decode(
+        'a=T&b=T&a[19999]=x&${_keys((final int i) => 'a[$i]=v', 500)}',
+        _decoding({}, listLimit: 20000),
+      );
+      expect(result['a'], hasLength(502));
+    });
+  });
+
   group('decode merge limit leaves results as they were', () {
     test('a full overflow map is refused before a lazy value is read', () {
       int reads = 0;
@@ -1111,6 +1167,22 @@ void main() {
           }),
         ),
         1 + 3,
+      );
+    });
+
+    test('has a lazy iterable that comma turns into an overflow map', () {
+      expect(
+        sizeOf(
+          'a=S&b=S&c=S',
+          _decoding(
+            {
+              'S': Iterable<String>.generate(3, (final int i) => '$i'),
+            },
+            listLimit: 2,
+            comma: true,
+          ),
+        ),
+        2 + 3,
       );
     });
 

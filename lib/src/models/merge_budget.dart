@@ -36,9 +36,9 @@ final class MergeBudget {
   /// The containers a custom decoder returned.
   Set<Object>? _returned;
 
-  /// The containers decode built, and whether each holds entries of the input.
+  /// The containers decode built, and how many entries of the input each holds.
   /// Weak, as most of them are dropped again before decode returns.
-  late final Expando<bool> _built = Expando<bool>();
+  late final Expando<int> _built = Expando<int>();
 
   /// Containers that are not built by decode and have been read.
   Set<Object>? _read;
@@ -76,7 +76,7 @@ final class MergeBudget {
         _size += entry.key.length;
         final dynamic value = entry.value;
         if (value is Map || value is Iterable) {
-          _built[value as Object] = false;
+          _built[value as Object] = 0;
         }
       }
     }
@@ -94,11 +94,21 @@ final class MergeBudget {
 
   /// Whether [value] is a container that holds entries of the input.
   bool holds(final Object? value) =>
-      (value is Map || value is Iterable) && (_built[value!] ?? true);
+      (value is Map || value is Iterable) && _built[value!] != 0;
 
-  /// Notes that decode built [value].
-  void built(final Object value, {required final bool holds}) =>
-      _built[value] = holds;
+  /// How many entries of the input [value] holds, a container of [length].
+  int entries(final Object value, final int length) {
+    final int? held = _built[value];
+    return held == null || held > length ? length : held;
+  }
+
+  /// Notes that decode built [value], which holds [entries] entries of the
+  /// input. One value added to a copy of a `Map` input is read again for each
+  /// reference to it, so there a container that holds any holds all.
+  void built(final Object value, final int entries) =>
+      _built[value] = entries == 0 || copies == null ? entries : _all;
+
+  static const int _all = 0x7fffffff;
 
   /// Whether decode built [value].
   bool isBuilt(final Object value) => _built[value] != null;
@@ -106,8 +116,10 @@ final class MergeBudget {
   /// Notes that [value], if decode built it, holds entries of the input: it is
   /// part of a merge of such entries.
   void taint(final Object? value) {
-    if ((value is Map || value is Iterable) && _built[value!] == false) {
-      _built[value] = true;
+    if (copies != null &&
+        (value is Map || value is Iterable) &&
+        _built[value!] == 0) {
+      _built[value] = _all;
     }
   }
 
@@ -119,12 +131,23 @@ final class MergeBudget {
     required final bool holds,
   }) {
     if (result is! Map && result is! Iterable) return;
-    if (!identical(result, target) && !identical(result, source)) {
-      _built[result!] = holds;
-    } else if (holds && _built[result!] == false) {
-      _built[result] = true;
+    final bool kept = identical(result, target) || identical(result, source);
+    if (kept && _built[result!] == null) return;
+    if (copies != null) {
+      if (holds || !kept) _built[result!] = holds ? _all : 0;
+    } else if (!kept) {
+      _built[result!] = _heldBy(target) + _heldBy(source);
+    } else if (identical(result, target)) {
+      _built[result!] = _built[result]! + _heldBy(source);
     }
   }
+
+  int _heldBy(final Object? value) => switch (value) {
+        Map() => entries(value, value.length),
+        List() || Set() => entries(value!, (value as Iterable).length),
+        Iterable() => _built[value] ?? _all,
+        _ => 0,
+      };
 
   /// Notes that a step reads [container], which holds [entries] entries.
   void note(final Object container, final int entries) {
@@ -145,10 +168,11 @@ final class MergeBudget {
   }
 
   /// [note] and [spend] for a step that reads [container] once.
-  void read(final Object container, final int entries) {
-    if (!holds(container)) return;
-    note(container, entries);
-    spend(entries);
+  void read(final Object container, final int length) {
+    final int held = entries(container, length);
+    if (held == 0 && isBuilt(container)) return;
+    note(container, length);
+    spend(held);
   }
 
   /// [read] for a `[]` key that copies [source]. Entries that were counted as
@@ -156,7 +180,7 @@ final class MergeBudget {
   void copying(final Object source, final int entries) {
     if (!holds(source)) return;
     note(source, entries);
-    if (_counted[source] == null) spend(entries);
+    if (_counted[source] == null) spend(this.entries(source, entries));
   }
 
   /// Notes that the entries of [value], which decode built, are counted.
