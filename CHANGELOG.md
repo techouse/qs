@@ -19,6 +19,7 @@ Aligns `qs_dart` decode and encode behavior with Node `qs` `6.17.2` across Dart 
 * [FIX] decode: preserve all values and match Node `qs` merge ordering when top-level `[]` or `[index]` keys collide with plain numeric keys (for example `[]=a&[]=b&1=c` now decodes to `{'0': 'a', '1': ['c', 'b']}` instead of dropping `'b'`, and `[]=x&0=y` / `[0]=x&0=y` decode to `{'0': ['y', 'x']}`)
 * [FIX] encode: with `ListFormat.comma`, a list of only `''` is a value, not `null` (`{'a': ['']}` is `a=` even with `strictNullHandling`, and `a%5B%5D=` with `commaRoundTrip`)
 * [FIX] encode: with `ListFormat.comma`, a nested list is joined into its parent item (`[[1, 2], 3]` is `a=1%2C2,3`, no longer Dart's `[1, 2]` text), and a `DateTime` inside it is written with `serializeDate`
+* [FIX] encode: with `ListFormat.comma`, a record, `Symbol` or `Future` in a list is an empty item (`{'a': ['x', #b]}` is `a=x,`), as `encodeValuesOnly` already wrote it, instead of its `toString()` text; `encode: false` still writes that text
 * [FIX] encode: a `null` `filter` whitelist entry is skipped below the top level too
 * [FIX] encode: a root map that is not a `Map<String, dynamic>` (for example `Map<String?, String>` or `Map<int, String>`), also one returned by a `filter` function, is encoded like a nested map instead of writing nothing or throwing a `TypeError`
 * [FIX] encode: `charsetSentinel` and `addQueryPrefix` write nothing when no pair is written, so the result is `''` rather than `'utf8=%E2%9C%93&'` or `'?'`
