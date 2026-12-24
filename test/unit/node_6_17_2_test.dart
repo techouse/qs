@@ -1,7 +1,8 @@
 // Regression tests for Node qs v6.17.2 behaviours plus explicitly approved
 // post-6.17.2 upstream corrections (such as 0ca5fa89 arrival-order folding) and
-// documented Dart-native exceptions (`__proto__` ordinary-key folding and lazy
-// Iterable single-pass handling). Grouped by the area they exercise.
+// documented Dart-native exceptions (`__proto__` is an ordinary key, `Set`s and
+// other iterables are lists and are read once, and `Map` keys need not be
+// `String`s). Grouped by the area they exercise.
 import 'dart:convert' show Encoding, jsonDecode, latin1, utf8;
 
 import 'package:qs_dart/qs_dart.dart';

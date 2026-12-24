@@ -1,6 +1,8 @@
 // A list that `serializeDate` makes contain itself, after it was prepared, is
 // written as an empty item, as JavaScript's `join` does. Expected values are
-// from Node qs 6.17.2, with Dart's text for a date.
+// from Node qs 6.17.2, with Dart's text for a date. Three kinds of case have no
+// Node counterpart: a `Set` and a lazy view, which Dart writes item by item,
+// and `commaCompactNulls`, which Node does not have.
 //
 // Without the check, encoding these never ends and takes about 1 GB a second.
 // Cap the heap when trying that: `dart --old_gen_heap_size=200 <this file>`.

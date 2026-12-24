@@ -1,5 +1,19 @@
 // Regression tests for the independent review of the Node qs 6.17.2 sync.
-// Expected values that Node can express were recorded from npm qs@6.17.2.
+// Where Node qs can express a call, the expected value is that of npm qs@6.17.2,
+// except where Dart differs:
+//
+// - as Node's later `main` does: the input order of plain and `[]` values, and
+//   the compaction of a list reached from more than one place;
+// - lists nested in a comma value count toward `depth`;
+// - a strict `listLimit` throws when a custom decoder hands back an overflow map
+//   after a plain value of the same key;
+// - `Set`s are lists;
+// - a map key holding `Undefined` is left out, where Node keeps `undefined`;
+// - an overflow map inside a `Map` input stays one, where Node's `qs.parse`
+//   drops the mark.
+//
+// Calls with a `Set` or a lazy `Iterable` as input, or with Dart-only types,
+// have no Node form.
 import 'dart:collection' show ListBase, SplayTreeMap;
 import 'dart:convert' show Encoding, jsonDecode, utf8;
 import 'dart:typed_data' show ByteBuffer, Uint8List;

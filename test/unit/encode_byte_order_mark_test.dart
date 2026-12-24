@@ -1,5 +1,7 @@
 // A `ByteBuffer` that starts with EF BB BF is written with those bytes, as Node
-// qs writes a `Buffer`. Expected values are from Node qs 6.17.2.
+// qs writes a `Buffer`. Expected values are from Node qs 6.17.2, except under
+// `charset: latin1`, where Dart reads the buffer as Latin-1 text and Node as
+// UTF-8.
 
 import 'dart:convert' show latin1;
 import 'dart:typed_data' show ByteBuffer, Uint8List;
