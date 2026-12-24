@@ -364,6 +364,7 @@ extension _$Decode on QS {
         key = options.decodeKey(rawKey, charset: charset) ?? '';
       }
       if (key.isEmpty) continue;
+      budget.addValues(1);
 
       // These escapes are decoded case-insensitively later, so give each one a
       // single spelling for `duplicates`.
@@ -403,6 +404,7 @@ extension _$Decode on QS {
         );
         if (parsedListValue is List && val is Object) {
           copiedContainers.add(val);
+          budget.addValues(parsedListValue.length - 1);
           for (final dynamic item in val as List<dynamic>) {
             if (item is! String && (item is Iterable || item is Map)) {
               budget.returned(item as Object);

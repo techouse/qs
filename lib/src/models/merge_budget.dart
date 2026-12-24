@@ -71,6 +71,10 @@ final class MergeBudget {
   /// Adds a top-level key read from a query string to the input size.
   void addKey(final String key) => _size += key.length;
 
+  /// Adds [count] values read from a query string to the input size: every
+  /// value, and every item of a comma value, may be merged as one entry.
+  void addValues(final int count) => _size += count;
+
   /// Notes a container the decoder returned for a value of a query string.
   void returned(final Object container) {
     final Map<Object, int> returned = _returned ??= Map<Object, int>.identity();
@@ -207,10 +211,11 @@ final class MergeBudget {
     }
   }
 
-  /// The input size: the length of each top-level key, the entries of each
-  /// distinct container as the caller or the decoder gave it and, when the
-  /// strings of a `Map` input are split, the further items of each top-level
-  /// string. Lists that decode made are no part of it.
+  /// The input size: the length of each top-level key, the values of a query
+  /// string with the items of its comma values, the entries of each distinct
+  /// container as the caller or the decoder gave it and, when the strings of a
+  /// `Map` input are split, the further items of each top-level string. Lists
+  /// that decode made are no part of it.
   ///
   /// What was measured before is not measured again.
   int _measure() {

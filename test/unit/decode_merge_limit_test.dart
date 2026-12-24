@@ -1261,11 +1261,45 @@ void main() {
     }
 
     test('has its keys and each returned container once', () {
-      // 5 and 1 for the keys, 1 for the list however often it is returned.
+      // 5 and 1 for the keys, 6 for the values read until it is refused, 3 for
+      // the list however often it is returned.
       expect(
-        limitOf('abc=S&de=S&q=vwxyz&de=S&de=S&de=S', _returning(['x'])),
-        7,
+        limitOf(
+          'abc=S&de=S&q=vwxyz${'&de=S' * 10}',
+          _returning(['x', 'y', 'z']),
+        ),
+        15,
       );
+    });
+
+    test('has each of its values, and each item of a comma value', () {
+      const int n = 100001;
+      final String items = List<String>.filled(n, '1').join(',');
+      final List<dynamic> unrelated = <dynamic>[];
+
+      for (final String query in [
+        'a[k]=x&a=$items',
+        'a=$items&a[]=x&a[k]=x',
+        'a[k]=x${'&a=1' * n}',
+        'a[k]=x${'&a[]=1' * n}',
+        'a[k]=x${'&a' * n}',
+      ]) {
+        for (final int listLimit in [20, 1000000]) {
+          expect(
+            QS.decode(
+              'x=E&y=E&$query',
+              DecodeOptions(
+                comma: true,
+                listLimit: listLimit,
+                parameterLimit: double.infinity,
+                decoder: (final String? value, {final charset, final kind}) =>
+                    value == 'E' ? unrelated : value,
+              ),
+            )['a'],
+            hasLength(greaterThan(n)),
+          );
+        }
+      }
     });
 
     test('has what a returned container holds', () {
@@ -1273,13 +1307,15 @@ void main() {
         ['x', 'y'],
       ];
 
-      expect(limitOf('a=S&a=S&a=S&a=S&a=S&a=S&a=S', _returning(nested)), 4);
+      // The key, 3 in the lists and 5 values.
+      expect(limitOf('a=S&a=S&a=S&a=S&a=S&a=S&a=S', _returning(nested)), 9);
     });
 
     test('has a lazy list once it is read', () {
       final Iterable<String> lazy = ['x', 'y', 'z'].map((final e) => e);
 
-      expect(limitOf('a=S&a=S&a=S&a=S', _returning(lazy)), 4);
+      // The key, 3 in the list and 3 values.
+      expect(limitOf('a=S&a=S&a=S&a=S', _returning(lazy)), 7);
     });
 
     test('has a key once however often it is overwritten', () {
@@ -1293,7 +1329,8 @@ void main() {
             duplicates: Duplicates.last,
           ),
         ),
-        5,
+        // The key, 3 in the list and 4 values.
+        9,
       );
     });
   });
