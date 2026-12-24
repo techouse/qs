@@ -21,6 +21,17 @@ part of '../qs.dart';
 /// - The implementation aims to match `qs` semantics; comments explain how each phase maps
 ///   to the reference behavior.
 
+/// The decoded pairs of a query string in the order they arrived.
+final class _ArrivalLog {
+  final List<String> keys = <String>[];
+  final List<dynamic> values = <dynamic>[];
+
+  void add(final String key, final dynamic value) {
+    keys.add(key);
+    values.add(value);
+  }
+}
+
 /// Prefix-tree node counting flat keys passing through or ending at a segment path.
 final class _KeyTreeNode {
   int ends = 0;
@@ -308,9 +319,9 @@ extension _$Decode on QS {
     // Track containers created by duplicate combining for each key so in-place
     // growth never mutates an initial token list recorded in `log`.
     final Map<String, Object> combinedByKey = <String, Object>{};
-    final List<(String, dynamic)>? log =
+    final _ArrivalLog? log =
         options.duplicates == Duplicates.combine && options.parseLists
-            ? <(String, dynamic)>[]
+            ? _ArrivalLog()
             : null;
     Map<String, int>? lazyFirstLogIndex;
     bool hasBracketKey = false;
@@ -371,7 +382,7 @@ extension _$Decode on QS {
           obj[mapKey] = existingValue;
           final int? firstIdx = lazyFirstLogIndex?.remove(mapKey);
           if (firstIdx != null && log != null) {
-            log[firstIdx] = (mapKey, existingValue);
+            log.values[firstIdx] = existingValue;
           }
         }
         final int currentListLength =
@@ -430,11 +441,11 @@ extension _$Decode on QS {
 
       // Logged before soft comma-overflow promotion below, since later duplicates
       // grow that overflow map in place.
-      final int logIdx = log?.length ?? -1;
+      final int logIdx = log?.keys.length ?? -1;
       if (options.comma && _isLazyIterable(val)) {
         val = _materializeReturned(val as Iterable<dynamic>, budget);
       }
-      log?.add((mapKey, val));
+      log?.add(mapKey, val);
 
       final bool existing = obj.containsKey(mapKey);
       // Only a value that is stored by itself has to be made a map past
@@ -472,7 +483,7 @@ extension _$Decode on QS {
                 _materializeReturned(current as Iterable<dynamic>, budget);
             final int? firstIdx = lazyFirstLogIndex?.remove(mapKey);
             if (firstIdx != null && log != null) {
-              log[firstIdx] = (mapKey, current);
+              log.values[firstIdx] = current;
             }
           }
           dynamic incoming = val;
@@ -480,7 +491,7 @@ extension _$Decode on QS {
             incoming =
                 _materializeReturned(incoming as Iterable<dynamic>, budget);
             if (log != null) {
-              log[logIdx] = (mapKey, incoming);
+              log.values[logIdx] = incoming;
             }
           }
           final bool countedCurrent = _countCopy(budget, current);
@@ -619,7 +630,7 @@ extension _$Decode on QS {
   /// `__proto__` substring exclusion because Dart treats all string keys as data).
   static void _foldBracketSpellings(
     final Map<String, dynamic> obj,
-    final List<(String, dynamic)> log,
+    final _ArrivalLog log,
     final DecodeOptions options,
     final Set<Object> copiedContainers,
     final MergeBudget budget,
@@ -690,7 +701,9 @@ extension _$Decode on QS {
     if (valsByGroup.isEmpty) return;
 
     final Map<String, String> firstByGroup = <String, String>{};
-    for (final (String entryKey, dynamic entryVal) in log) {
+    for (int e = 0; e < log.keys.length; e++) {
+      final String entryKey = log.keys[e];
+      final dynamic entryVal = log.values[e];
       final String group = entryKey.endsWith('[]')
           ? entryKey.substring(0, entryKey.length - 2)
           : entryKey;
