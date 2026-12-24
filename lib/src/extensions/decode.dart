@@ -416,8 +416,13 @@ extension _$Decode on QS {
       // Optional HTML numeric entity interpretation (legacy Latin-1 queries).
       // Map one level over comma-split elements so lists and falsy decoder
       // outputs (null, 0, false, '') are preserved.
-      if (!_isFalsyEntityValue(val) &&
-          options.interpretNumericEntities &&
+      // The falsy check compares a value with `false`, `''` and zero, which runs
+      // a custom value's `==`. A string has none to run, so it is only checked
+      // when entities are to be interpreted.
+      final bool interpret = options.interpretNumericEntities;
+      if ((interpret || val is! String) &&
+          !_isFalsyEntityValue(val) &&
+          interpret &&
           charset == latin1) {
         if (val is Iterable) {
           final Object original = val;

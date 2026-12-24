@@ -82,4 +82,26 @@ void main() {
       expect(Utils.debugDecodeWork, lessThan(n * 3 ~/ 2));
     }, testOn: 'vm');
   });
+
+  test("a custom decoder's value is still compared with the falsy values", () {
+    final _Compared value = _Compared();
+    QS.decode('a=c', DecodeOptions(decoder: (v, {charset, kind}) {
+      return v == 'c' ? value : v;
+    }));
+
+    expect(value.comparedWith, <Object>[false, '', 0, BigInt.zero]);
+  });
+}
+
+/// Records what it is compared with.
+// ignore: must_be_immutable
+final class _Compared {
+  final List<Object> comparedWith = <Object>[];
+
+  @override
+  // ignore: hash_and_equals
+  bool operator ==(Object other) {
+    comparedWith.add(other);
+    return false;
+  }
 }
