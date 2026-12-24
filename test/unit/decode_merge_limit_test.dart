@@ -832,6 +832,30 @@ void main() {
       }
     });
 
+    test('has what a lazy value makes once, though it makes it each time', () {
+      final Iterable<Object> made =
+          Iterable<Object>.generate(100, (_) => <String>['v']);
+      final List<String> long = List<String>.filled(3000, 'v');
+      MergeBudget.floor = 0;
+      MergeBudget.factor = 1;
+
+      expect(
+        () => QS.decode({
+          for (int i = 0; i < 4; i++) 'a$i[]': made,
+          for (int i = 0; i < 8; i++) 'r$i[]': long,
+        }),
+        throwsA(
+          isA<RangeError>().having(
+            (final RangeError error) => error.message,
+            'message',
+            // 48 characters of keys, the value and what it holds, the long
+            // list.
+            contains('more than 3248 entries'),
+          ),
+        ),
+      );
+    });
+
     test('has nothing that decode made', () {
       MergeBudget.floor = 0;
       MergeBudget.factor = 1;

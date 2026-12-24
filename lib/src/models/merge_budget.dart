@@ -60,6 +60,9 @@ final class MergeBudget {
   /// The containers that are part of [_size].
   Set<Object>? _measured;
 
+  /// The lazy values whose elements were noted as they were read.
+  Set<Object>? _watched;
+
   set input(final Map<String, dynamic> value) => _input = value;
 
   /// Whether the decoder returned a container, so that a copy may be counted.
@@ -110,9 +113,10 @@ final class MergeBudget {
 
   /// [container] as it is to be iterated where its elements are copied. Those
   /// of a lazy value are not found where the input is measured, and only there
-  /// are they at hand, so they are noted as they are read.
+  /// are they at hand, so they are noted as they are read, the first time only:
+  /// a lazy value may make new ones every time.
   Iterable<dynamic> watched(final Iterable<dynamic> container) =>
-      _isLazy(container)
+      _isLazy(container) && (_watched ??= Set<Object>.identity()).add(container)
           ? container.map((final dynamic element) {
               if (element is Map || element is Iterable) {
                 _unmeasured.add(element);
