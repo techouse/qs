@@ -222,15 +222,21 @@ final class MergeBudget {
       final Object? next = _unmeasured.removeLast();
       if (next is! Map && next is! List && next is! Set) continue;
       if (!measured.add(next!)) continue;
-      final Iterable<dynamic> children =
-          next is Map ? next.values : next as Iterable<dynamic>;
-      _size += children.length;
-      if (next is TypedData) continue;
-      for (final Object? child in children) {
-        if (child is Map || child is List || child is Set) {
-          _unmeasured.add(child);
+      // What cannot be read adds nothing. Decode may have dropped it, and if it
+      // needs it, it fails there.
+      try {
+        final Iterable<dynamic> children =
+            next is Map ? next.values : next as Iterable<dynamic>;
+        final int length = children.length;
+        if (next is! TypedData) {
+          for (final Object? child in children) {
+            if (child is Map || child is List || child is Set) {
+              _unmeasured.add(child);
+            }
+          }
         }
-      }
+        _size += length;
+      } catch (_) {}
     }
     return _size;
   }

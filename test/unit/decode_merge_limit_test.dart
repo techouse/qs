@@ -1196,6 +1196,43 @@ void main() {
       );
     });
 
+    test('leaves out a value that was dropped and cannot be read', () {
+      final Map<String, dynamic> map = {'m': '1'};
+      List<String> unreadable() => <dynamic>[1].cast<String>();
+      MergeBudget.floor = 0;
+      MergeBudget.factor = 1000;
+
+      for (final (String name, Object value) in [
+        ('list', unreadable()),
+        ('set', <dynamic>{1}.cast<String>()),
+        ('map', <String, dynamic>{'a': 1}.cast<String, String>()),
+        ('view', UnmodifiableListView<String>(unreadable())),
+        ('inside a list', [unreadable()]),
+      ]) {
+        for (final (Duplicates duplicates, String query) in [
+          (Duplicates.first, 'c=1&c=C'),
+          (Duplicates.last, 'c=C&c=1'),
+        ]) {
+          expect(
+            QS.decode(
+              '$query&x=M&x[k]=1&y=M&y[k]=1',
+              DecodeOptions(
+                duplicates: duplicates,
+                decoder: (final String? item, {final charset, final kind}) =>
+                    switch (item) {
+                  'M' => map,
+                  'C' => value,
+                  _ => item,
+                },
+              ),
+            )['c'],
+            '1',
+            reason: '$name, ${duplicates.name}',
+          );
+        }
+      }
+    });
+
     test('has the further items of a string that is split', () {
       final List<String> list = _list(4);
 
