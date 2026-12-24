@@ -596,18 +596,20 @@ extension _$Decode on QS {
     }
 
     // `combine` appends to an overflow map in place, so copy one that was not
-    // created as an owned combined container here.
-    final dynamic base =
-        Utils.isOverflow(left) && (!own || !copiedContainers.contains(left))
-            ? Utils.copyMap(left as Map<dynamic, dynamic>)
-            : left;
+    // created as an owned combined container here. An owned one is already in
+    // `copiedContainers`, and so it stays there when it is returned again.
+    final dynamic base = !own && Utils.isOverflow(left)
+        ? Utils.copyMap(left as Map<dynamic, dynamic>)
+        : left;
     final dynamic combined = Utils.combine(
       base,
       right,
       listLimit: options.listLimit,
       throwOnLimitExceeded: options.throwOnLimitExceeded,
     );
-    copiedContainers.add(combined as Object);
+    if (!own || !identical(combined, left)) {
+      copiedContainers.add(combined as Object);
+    }
     return combined;
   }
 

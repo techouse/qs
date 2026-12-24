@@ -1,4 +1,5 @@
 import 'package:qs_dart/qs_dart.dart';
+import 'package:qs_dart/src/utils.dart';
 import 'package:test/test.dart';
 
 /// The boundaries of the steps the decoder skips for ordinary input.
@@ -41,5 +42,44 @@ void main() {
         expect(reads, 2);
       });
     }
+  });
+
+  group('an overflow map that duplicates are combined into', () {
+    test('is a copy when a custom decoder returned it', () {
+      final Object held = QS.decode(
+        'a=0&a=1&a=2',
+        const DecodeOptions(listLimit: 1),
+      )['a'] as Object;
+      expect(held, {'0': '0', '1': '1', '2': '2'});
+
+      expect(
+        QS.decode(
+          'b=S&b=x',
+          DecodeOptions(
+            listLimit: 1,
+            decoder: (value, {charset, kind}) => value == 'S' ? held : value,
+          ),
+        ),
+        {
+          'b': {'0': '0', '1': '1', '2': '2', '3': 'x'},
+        },
+      );
+      expect(held, {'0': '0', '1': '1', '2': '2'});
+    });
+
+    // A list that outgrows `listLimit` becomes a new map. Were decode not to
+    // know it as its own, a later key would copy all of it first.
+    test('is not copied again by a later key of the same name', () {
+      const int n = 1000;
+      final String query = List<String>.generate(n, (i) => 'a=$i').join('&');
+      const DecodeOptions options =
+          DecodeOptions(listLimit: 5, parameterLimit: n + 1);
+
+      Utils.debugDecodeWork = 0;
+      final Map<String, dynamic> result = QS.decode('$query&a[x]=y', options);
+
+      expect(result['a'], hasLength(n + 1));
+      expect(Utils.debugDecodeWork, lessThan(n * 3 ~/ 2));
+    }, testOn: 'vm');
   });
 }
