@@ -131,6 +131,9 @@ final class QS {
         return;
       }
 
+      // Node `qs` makes nothing of an empty key, which only a `Map` input has.
+      if (key.isEmpty) return;
+
       final dynamic parsed = _$Decode._parseKeys(
         key,
         value,

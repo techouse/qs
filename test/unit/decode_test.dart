@@ -30,6 +30,17 @@ final class _CustomDelimiter implements Pattern {
 ByteBuffer _byteBufferFrom(List<int> bytes) => Uint8List.fromList(bytes).buffer;
 
 void main() {
+  test('drops an empty key of a Map input', () {
+    expect(QS.decode(<String, dynamic>{'': '1'}), <String, dynamic>{});
+    expect(
+      QS.decode(<String, dynamic>{
+        'a': '1',
+        '': <String>['2'],
+      }),
+      {'a': '1'},
+    );
+  });
+
   group('decode', () {
     test('throws ArgumentError when parameter limit is not positive', () {
       expect(
