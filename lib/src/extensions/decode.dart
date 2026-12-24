@@ -846,7 +846,7 @@ extension _$Decode on QS {
           final dynamic combineLeaf =
               copyMemo != null && leaf is Iterable && leaf is! List
                   ? <dynamic>[
-                      for (final dynamic item in leaf)
+                      for (final dynamic item in budget?.watched(leaf) ?? leaf)
                         Utils.resolveReplacement(
                           Utils.copyInputValue(
                             item,

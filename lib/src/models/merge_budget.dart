@@ -108,9 +108,18 @@ final class MergeBudget {
     if (copied(iterable, list.length)) markCounted(list);
   }
 
-  /// Notes that decode copied [container] out of the `Map` input. One inside a
-  /// lazy value is not found where the input is measured.
-  void taken(final Object container) => _unmeasured.add(container);
+  /// [container] as it is to be iterated where its elements are copied. Those
+  /// of a lazy value are not found where the input is measured, and only there
+  /// are they at hand, so they are noted as they are read.
+  Iterable<dynamic> watched(final Iterable<dynamic> container) =>
+      _isLazy(container)
+          ? container.map((final dynamic element) {
+              if (element is Map || element is Iterable) {
+                _unmeasured.add(element);
+              }
+              return element;
+            })
+          : container;
 
   /// Whether decode counted the entries of [value] as it built it.
   bool isCounted(final Object? value) => _counted?.contains(value) ?? false;

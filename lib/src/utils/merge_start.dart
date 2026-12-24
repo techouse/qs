@@ -78,7 +78,8 @@ extension _MergeStart on _MergeSession {
           copiedContainers.contains(currentTarget);
       final List<dynamic> targetList = copyTargetElements
           ? <dynamic>[
-              for (final dynamic el in currentTarget)
+              for (final dynamic el
+                  in budget?.watched(currentTarget) ?? currentTarget)
                 _resolveReplacement(
                   copiedContainers != null &&
                           el is Object &&
@@ -277,7 +278,8 @@ extension _MergeStart on _MergeSession {
       }
       final bool copySourceElements = copyMemo != null;
       final Map<String, dynamic> sourceMap = <String, dynamic>{
-        for (final (int i, dynamic item) in currentSource.indexed)
+        for (final (int i, dynamic item)
+            in (budget?.watched(currentSource) ?? currentSource).indexed)
           if (item is! Undefined)
             i.toString(): copySourceElements
                 ? _copyInputValue(item, copyMemo, copiedContainers, budget)
@@ -420,7 +422,8 @@ extension _MergeStart on _MergeSession {
           ? <dynamic>[currentTarget, ...currentSource]
           : <dynamic>[
               currentTarget,
-              for (final dynamic item in currentSource)
+              for (final dynamic item
+                  in budget?.watched(currentSource) ?? currentSource)
                 if (item is! Undefined)
                   copySourceElements
                       ? _copyInputValue(
@@ -471,7 +474,7 @@ extension _MergeStart on _MergeSession {
           currentTarget is SparseList
               ? currentTarget.definedIndices
                   .map((final int i) => (i, currentTarget[i]))
-              : currentTarget.indexed;
+              : (budget?.watched(currentTarget) ?? currentTarget).indexed;
       for (final (int i, dynamic item) in targetElements) {
         if (item is! Undefined) {
           mergeTarget[i.toString()] = copyTargetElements

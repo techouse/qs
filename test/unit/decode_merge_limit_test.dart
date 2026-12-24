@@ -832,6 +832,32 @@ void main() {
       }
     });
 
+    test('has nothing that decode made', () {
+      MergeBudget.floor = 0;
+      MergeBudget.factor = 1;
+      final List<String> long = List<String>.filled(3000, 'v');
+
+      expect(
+        () => QS.decode({
+          // The list of the set is copied for `a[]`, and the copy for `a[k]`.
+          'a': <Object>{
+            ['1', '2', '3'],
+          },
+          'a[]': 'x',
+          'a[k]': 'y',
+          for (int i = 0; i < 8; i++) 'r$i[]': long,
+        }),
+        throwsA(
+          isA<RangeError>().having(
+            (final RangeError error) => error.message,
+            'message',
+            // 40 characters of keys, the set, its list and the long list.
+            contains('more than 3044 entries'),
+          ),
+        ),
+      );
+    });
+
     test('leaves out a value that was dropped and cannot be read', () {
       final Map<String, dynamic> unrelated = <String, dynamic>{};
       MergeBudget.floor = 0;
