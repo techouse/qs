@@ -851,6 +851,85 @@ void main() {
     });
   });
 
+  group('decode merge limit sees a list repeated only inside', () {
+    // Counting starts with the second reference, so the step after it is
+    // refused at a limit of zero.
+    for (final (String name, dynamic target, String key, bool lazy) in [
+      ('sets that are merged into', null, '[0][0]', false),
+      ('lazy iterables that are merged into', null, '[0][0]', true),
+      ('sets that a map is merged into', null, '[k]', false),
+      ('sets merged into a map', {'k': 'v'}, '', false),
+      ('sets that join a value', 'v', '', false),
+      ('sets merged into a list', ['v'], '', false),
+      ('sets under a [] key', null, '[]', false),
+    ]) {
+      test(name, () {
+        MergeBudget.factor = 0;
+        MergeBudget.floor = 0;
+        final List<String> list = ['x'];
+        Iterable<dynamic> holder() =>
+            lazy ? [list].map((final e) => e) : <dynamic>{list};
+        final bool wrapped = key == '[]';
+
+        expect(
+          () => QS.decode(<String, dynamic>{
+            for (final String root in ['a', 'b'])
+              if (wrapped)
+                '$root[]': holder()
+              else if (target == null) ...{
+                root: holder(),
+                '$root$key': 'y',
+              } else ...{
+                root: switch (target) {
+                  final List<dynamic> list => [...list],
+                  final Map<dynamic, dynamic> map => {...map},
+                  _ => target,
+                },
+                '[$root]': holder(),
+              },
+            'c': {
+              'p': ['x'],
+            },
+            'c[p]': ['y'],
+          }),
+          _throwsMergeLimit,
+        );
+      });
+    }
+
+    test('lists', () {
+      MergeBudget.factor = 0;
+      MergeBudget.floor = 0;
+      final List<String> list = ['x'];
+
+      expect(
+        () => QS.decode(<String, dynamic>{
+          'a': [list],
+          'b': [list],
+          'c': {
+            'p': ['x'],
+          },
+          'c[p]': ['y'],
+        }),
+        _throwsMergeLimit,
+      );
+    });
+
+    test('sets, however long the list', () {
+      final List<String> list = _list(5000);
+
+      expect(
+        () => QS.decode(<String, dynamic>{
+          for (int i = 0; i < 500; i++) ...{
+            'k$i': {list},
+            'k$i[0][0]': 'x',
+          },
+        }),
+        _throwsMergeLimit,
+      );
+    });
+  });
+
   group('decode merge limit leaves results as they were', () {
     test('a full overflow map is refused before a lazy value is read', () {
       int reads = 0;

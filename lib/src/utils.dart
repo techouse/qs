@@ -466,9 +466,9 @@ final class Utils {
   static List<MapEntry<String, dynamic>> copyTopLevelInputEntries(
     final Map<String, dynamic> input,
     final Map<Object, Object> memo,
-    final Set<Object> copiedContainers, [
+    final Set<Object> copiedContainers,
     final MergeBudget? budget,
-  ]) =>
+  ) =>
       <MapEntry<String, dynamic>>[
         for (final MapEntry<String, dynamic> entry in input.entries)
           MapEntry<String, dynamic>(
@@ -502,10 +502,10 @@ final class Utils {
   @internal
   static dynamic copyInputValue(
     final dynamic value,
-    final Map<Object, Object> memo, [
+    final Map<Object, Object> memo,
     final Set<Object>? copiedContainers,
     final MergeBudget? budget,
-  ]) {
+  ) {
     if (value is! Map && value is! List) {
       if (value is Iterable) budget?.iterables = true;
       return value;
@@ -556,10 +556,10 @@ final class Utils {
   static dynamic _enqueueCopy(
     final dynamic rawVal,
     final Map<Object, Object> memo,
-    final List<(Object, Object)> worklist, [
+    final List<(Object, Object)> worklist,
     final Set<Object>? copiedContainers,
     final MergeBudget? budget,
-  ]) {
+  ) {
     if (rawVal is! Map && rawVal is! List) {
       if (rawVal is Iterable) budget?.iterables = true;
       return rawVal;
@@ -1091,7 +1091,12 @@ final class Utils {
               final List<dynamic> targetList = copyTargetElements
                   ? <dynamic>[
                       for (final dynamic el in currentTarget)
-                        copyInputValue(el, copyMemo, copiedContainers),
+                        copyInputValue(
+                          el,
+                          copyMemo,
+                          copiedContainers,
+                          budget,
+                        ),
                     ]
                   : canReuseList
                       ? currentTarget
