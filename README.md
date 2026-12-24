@@ -513,6 +513,11 @@ value decoder for a plain parameter can exceed `listLimit`. Enforce any bound on
 the custom decoder. Scalar fields and explicitly allowed empty lists (`a[]=` with
 `allowEmptyLists: true`) still succeed when `listLimit <= 0`.
 
+[decode] throws [RangeError] when merging or copying repeated references to one `Map` or `Iterable` visits too many
+entries: more than 100,000 and more than ten times the size of the input (its key lengths, the entries of each
+container, counted once as given and, with `comma`, the items of a `Map` input's strings). This concerns a `Map` input
+and values returned by a custom decoder, and does not depend on [DecodeOptions.throwOnLimitExceeded].
+
 To disable List parsing entirely, set [DecodeOptions.parseLists] to `false`.
 
 ```dart
