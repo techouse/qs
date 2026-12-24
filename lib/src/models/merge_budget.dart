@@ -61,6 +61,9 @@ final class MergeBudget {
   /// The containers that are part of [_size].
   Set<Object>? _measured;
 
+  /// How many entries a merge read from a lazy value.
+  late final Expando<int> _lengths = Expando<int>();
+
   /// The lazy values whose elements were noted as they were read.
   Set<Object>? _watched;
 
@@ -126,12 +129,15 @@ final class MergeBudget {
               container is Set ||
               !(_watched ??= Set<Object>.identity()).add(container)
           ? container
-          : container.map((final dynamic element) {
-              if (element is Map || element is Iterable) {
-                _unmeasured.add(element);
-              }
-              return element;
-            });
+          : _noting(container);
+
+  /// Not `map`, which a class of the caller may override.
+  Iterable<dynamic> _noting(final Iterable<dynamic> container) sync* {
+    for (final dynamic element in container) {
+      if (element is Map || element is Iterable) _unmeasured.add(element);
+      yield element;
+    }
+  }
 
   bool _isOwn(final Object value) =>
       isBuilt(value) || (copies?.contains(value) ?? false);
@@ -168,7 +174,7 @@ final class MergeBudget {
   int _heldBy(final Object? value) => switch (value) {
         Map() => entries(value, value.length),
         List() || Set() => entries(value!, (value as Iterable).length),
-        Iterable() => _built[value] ?? _all,
+        Iterable() => _lengths[value] ?? _all,
         _ => 0,
       };
 
@@ -180,9 +186,12 @@ final class MergeBudget {
     final Iterable<dynamic>? elements,
   ]) {
     if (_isOwn(container)) return;
+    final bool lazy =
+        container is! Map && container is! List && container is! Set;
+    if (lazy) _lengths[container] = entries;
     if (!(_read ??= Set<Object>.identity()).add(container)) {
       shared = true;
-    } else if (container is! Map && container is! List && container is! Set) {
+    } else if (lazy) {
       // Only reading it can tell what it holds.
       size(container, entries, elements);
     }

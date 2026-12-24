@@ -73,6 +73,16 @@ Object _nested(final int depth, {required final bool sets}) {
 
 const Object _hole = Undefined();
 
+/// An iterable of the caller that does not support `map`.
+class _IteratorOnly extends IterableBase<dynamic> {
+  @override
+  Iterator<dynamic> get iterator => ['q'].iterator;
+
+  @override
+  Iterable<T> map<T>(final T Function(dynamic) toElement) =>
+      throw UnsupportedError('map');
+}
+
 /// A decode call whose number of counted entries is known.
 typedef _Case = (String, Object Function(), DecodeOptions Function(), int);
 
@@ -399,6 +409,15 @@ final List<_Case> _cases = [
           'S': ['x', 'v'],
         }),
     11,
+  ),
+  (
+    'a lazy value when later steps copy what it was merged into',
+    () => 'b=S&c=S&a=Z&a[k]=y&a[j]=z',
+    () => _decoding({
+          'S': {'m': '1'},
+          'Z': Iterable<String>.generate(3, (final int i) => '$i'),
+        }),
+    8,
   ),
   (
     'a comma group past the limit when a later step copies it',
@@ -952,6 +971,20 @@ void main() {
       );
     });
 
+    test('sets that every key merges into', () {
+      final List<String> list = _list(5000);
+
+      expect(
+        () => QS.decode(<String, dynamic>{
+          'x': list,
+          'y': list,
+          'a': <dynamic>{list},
+          for (int i = 0; i < 100; i++) 'a[0][k$i]': 'x',
+        }),
+        _throwsMergeLimit,
+      );
+    });
+
     test('sets, however long the list', () {
       final List<String> list = _list(5000);
 
@@ -996,6 +1029,17 @@ void main() {
         }
       });
     }
+
+    test('a long list of strings that an empty lazy value is added to', () {
+      for (final Object empty in [Queue<Object>(), const Iterable.empty()]) {
+        final Map<String, dynamic> result = QS.decode(
+          'x=E&y=E&${_times('a[]=v', 1000)}&[a]=E&'
+          '${_keys((final int i) => 'a[k$i]=v', 110)}',
+          _decoding({'E': empty}, listLimit: 2000),
+        );
+        expect(result['a'], hasLength(1110));
+      }
+    });
 
     test('a list of one entry that becomes a long sparse list', () {
       final Map<String, dynamic> result = QS.decode(
@@ -1093,6 +1137,18 @@ void main() {
           {'m': '1'},
         ],
       });
+    });
+
+    test('for an iterable that only its iterator can read', () {
+      for (final (Map<String, dynamic> input, Object expected) in [
+        ({'a': _IteratorOnly(), 'a[1]': 'x'}, ['q', 'x']),
+        ({'a': _IteratorOnly(), 'a[k]': 'x'}, {'0': 'q', 'k': 'x'}),
+        ({'a[k]': 'x', 'a': _IteratorOnly()}, {'k': 'x', '0': 'q'}),
+        ({'a': 'x', '[a]': _IteratorOnly()}, ['x', 'q']),
+        ({'a[]': _IteratorOnly()}, ['q']),
+      ]) {
+        expect(QS.decode(input), {'a': expected}, reason: '${input.keys}');
+      }
     });
 
     test('without changing a container of the decoder', () {

@@ -527,6 +527,10 @@ final class Utils {
 
     while (cursor < worklist.length) {
       final (Object src, Object dst) = worklist[cursor++];
+      // The elements of a set are copied again by each merge into it.
+      if (budget != null && (copiedContainers?.contains(src) ?? false)) {
+        budget.spend(src is Map ? src.length : (src as List).length);
+      }
       if (src is Map && dst is Map) {
         for (final MapEntry<dynamic, dynamic> entry in src.entries) {
           dst[entry.key] = _enqueueCopy(
