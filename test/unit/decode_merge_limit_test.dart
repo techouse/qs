@@ -590,6 +590,15 @@ final List<_Case> _cases = [
     _options,
     4,
   ),
+  (
+    'all of a Map input container that holds an entry of the input',
+    () => _counting({
+          'a': ['x'],
+          for (int i = 0; i < 10; i++) 'a[k$i]': 'v',
+        }),
+    _options,
+    65,
+  ),
 ];
 
 void main() {
@@ -958,6 +967,17 @@ void main() {
     });
   });
 
+  test('decode merge limit takes all of what it builds from a Map input', () {
+    final List<String> list = ['x'];
+    final MergeBudget query = MergeBudget()..built(list, 1);
+    final MergeBudget structured = MergeBudget()
+      ..copies = Set<Object>.identity()
+      ..built(list, 1);
+
+    expect(query.entries(list, 5), 1);
+    expect(structured.entries(list, 5), 5);
+  });
+
   group('decode merge limit counts only entries of the input in', () {
     for (final (String name, Object value) in [
       ('an empty map', const <String, dynamic>{}),
@@ -986,7 +1006,30 @@ void main() {
     });
   });
 
+  test('decode merge limit is 100,000 or ten times the input', () {
+    expect((MergeBudget.floor, MergeBudget.factor), (100000, 10));
+  });
+
   group('decode merge limit leaves results as they were', () {
+    test('for a combined list that grows past listLimit', () {
+      final DecodeOptions options = _decoding(
+        {
+          'S': ['1', '2'],
+        },
+        listLimit: 4,
+      );
+
+      expect(QS.decode('a=S&a=x&a=y', options), {
+        'a': ['1', '2', 'x', 'y'],
+      });
+      expect(QS.decode('a=S&a=x&a=S', options), {
+        'a': {'0': '1', '1': '2', '2': 'x', '3': '1', '4': '2'},
+      });
+      expect(QS.decode('a=S&a=S&a=x', options), {
+        'a': {'0': '1', '1': '2', '2': '1', '3': '2', '4': 'x'},
+      });
+    });
+
     test('a full overflow map is refused before a lazy value is read', () {
       int reads = 0;
       final Object over = QS.decode('o[25]=x')['o'] as Object;
@@ -1166,6 +1209,11 @@ void main() {
         ),
         13 + 4 + 2,
       );
+    });
+
+    test('has the keys before the first decoder container', () {
+      expect(sizeOf('aaa=1&${_times('b=S', 5)}', _decoding({'S': _list(2)})),
+          4 + 2);
     });
 
     test('has the keys and each decoder container once', () {
