@@ -86,14 +86,19 @@ extension _$Decode on QS {
       Utils.throwListLimitExceeded(options.listLimit);
     }
     final int held = budget.needed ? budget.entries(val, length) : 0;
+    Iterable<dynamic> source = val;
     if (held > 0) {
-      // Only reading any other iterable tells how many entries it has.
-      if (val is! List && val is! Set) budget.size(val, length);
+      // Only reading any other iterable tells what it holds, so it is read
+      // here, in place of the read that combining would make.
+      if (val is! List && val is! Set) {
+        source = List<dynamic>.of(val);
+        budget.size(val, length, source);
+      }
       budget.spend(held);
     }
     final dynamic promoted = Utils.combine(
       [],
-      val,
+      source,
       listLimit: options.listLimit,
       throwOnLimitExceeded: options.throwOnLimitExceeded,
     );
@@ -140,7 +145,7 @@ extension _$Decode on QS {
 
     // An overflow map of the decoder is measured before it grows.
     final bool decoders = overflow && !budget.isBuilt(a as Object);
-    if (decoders) budget.size(a, (a as Map).length);
+    if (decoders) budget.size(a, (a as Map).length, a.values);
 
     final dynamic combined;
     if (inPlace) {
@@ -168,7 +173,7 @@ extension _$Decode on QS {
   ) {
     // Not `toList`: it keeps the element type, and this list is appended to.
     final List<dynamic> list = List<dynamic>.of(value);
-    budget.size(value, list.length);
+    budget.size(value, list.length, list);
     budget.built(list, budget.entries(value, list.length));
     return list;
   }
@@ -554,7 +559,7 @@ extension _$Decode on QS {
           final dynamic combineLeaf =
               copyMemo != null && leaf is Iterable && leaf is! List
                   ? <dynamic>[
-                      for (final dynamic item in leaf)
+                      for (final dynamic item in budget?.watched(leaf) ?? leaf)
                         Utils.copyInputValue(
                           item,
                           copyMemo,
@@ -581,7 +586,13 @@ extension _$Decode on QS {
             final int length = obj is List ? obj.length : (obj as Map).length;
             final int held =
                 leaf is Iterable ? budget.entries(leaf, length) : 0;
-            if (held > 0 && !sized) budget.copying(leaf, length);
+            if (held > 0 && !sized) {
+              budget.copying(
+                leaf,
+                length,
+                obj is List ? obj : (obj as Map).values,
+              );
+            }
             budget.built(obj as Object, held);
             if (held > 0) budget.counted(obj);
           }

@@ -1196,6 +1196,147 @@ void main() {
       );
     });
 
+    test('has what a lazy value holds, as it has what a list holds', () {
+      final List<String> repeated = _list(30000);
+
+      for (final (String name, Object Function() item) in [
+        ('lists', () => _list(1000)),
+        ('sets', () => <int>{for (int i = 0; i < 1000; i++) i}),
+      ]) {
+        List<Object> list() => [item(), item()];
+        Object lazy() => Queue<Object>.of(list());
+
+        for (final Map<String, dynamic> Function(Object) input in [
+          (v) => {'a[]': v},
+          (v) => {'a': v, 'a[0][b]': '1'},
+          (v) => {'a': v, 'a[k]': '1'},
+          (v) => {'a[]': '1', 'a': v},
+          (v) => {'a[k]': '1', 'a': v},
+          (v) => {
+                'a[b]': '1',
+                'a': {'b': v},
+              },
+        ]) {
+          Map<String, dynamic> whole(final Object v) => {
+                ...input(v),
+                for (int i = 0; i < 4; i++) 'r$i[]': repeated,
+              };
+          expect(
+            sizeOf(whole(lazy())),
+            sizeOf(whole(list())),
+            reason: '$name, ${input(0)}',
+          );
+        }
+
+        for (final String query in [
+          'a=Q&a=1',
+          'a=Q&a[0][b]=1',
+          'a=Q&a[k]=1',
+          'a[0][b]=1&a=Q',
+          'a[k]=1&a=Q',
+          'a[b]=1&a=W',
+        ]) {
+          final String whole = '$query&s=M&t=M&u=M&s[k]=1&t[k]=1&u[k]=1';
+          DecodeOptions options(final Object Function() value) => DecodeOptions(
+                listLimit: 1000000,
+                decoder: (final String? item, {final charset, final kind}) =>
+                    switch (item) {
+                  'M' => repeated,
+                  'Q' => value(),
+                  'W' => <String, dynamic>{'b': value()},
+                  _ => item,
+                },
+              );
+          expect(
+            sizeOf(whole, options(lazy)),
+            sizeOf(whole, options(list)),
+            reason: '$name, $query',
+          );
+        }
+
+        for (final (String query, bool comma) in [
+          ('a[]y=Q', false),
+          ('a=Q', true),
+        ]) {
+          final String whole = '$query&s=M&t=M&u=M&s[k]=1&t[k]=1&u[k]=1';
+          DecodeOptions options(final Object Function() value) => DecodeOptions(
+                comma: comma,
+                listLimit: comma ? 1 : 20,
+                decoder: (final String? item, {final charset, final kind}) =>
+                    switch (item) {
+                  'M' => repeated,
+                  'Q' => value(),
+                  _ => item,
+                },
+              );
+          expect(
+            sizeOf(whole, options(lazy)),
+            sizeOf(whole, options(list)),
+            reason: '$name, $query, comma: $comma',
+          );
+        }
+      }
+    });
+
+    test('has what an overflow map of the decoder holds before it grows', () {
+      final List<String> repeated = _list(30000);
+      int size(final int length) {
+        final Object overflow = QS.decode(
+          'o[25]=L',
+          DecodeOptions(
+            decoder: (final String? item, {final charset, final kind}) =>
+                item == 'L' ? _list(length) : item,
+          ),
+        )['o'] as Object;
+        return sizeOf(
+          'a=O&a=1&s=M&t=M&u=M&s[k]=1&t[k]=1&u[k]=1',
+          DecodeOptions(
+            decoder: (final String? item, {final charset, final kind}) =>
+                switch (item) {
+              'M' => repeated,
+              'O' => overflow,
+              _ => item,
+            },
+          ),
+        );
+      }
+
+      expect(size(1000) - size(10), 990);
+    });
+
+    test('has what a lazy value makes once, though it makes it each time', () {
+      final Iterable<Object> made =
+          Iterable<Object>.generate(100, (_) => <String>['v']);
+      final List<String> long = _list(3000);
+
+      expect(
+        sizeOf(<String, dynamic>{
+          for (int i = 0; i < 4; i++) 'a$i[]': made,
+          for (int i = 0; i < 8; i++) 'r$i[]': long,
+        }),
+        // 48 characters of keys, the value and what it holds, the long list.
+        48 + 100 + 100 + 3000,
+      );
+    });
+
+    test('has nothing that decode made', () {
+      final List<String> long = _list(3000);
+
+      expect(
+        sizeOf(<String, dynamic>{
+          // The list of the set is copied for `a[]`, and the copy for `a[k]`.
+          'a': <Object>{
+            ['1', '2', '3'],
+          },
+          'a[]': 'x',
+          'a[k]': 'y',
+          for (int i = 0; i < 8; i++) 'r$i[]': long,
+        }),
+        // 40 characters of keys, the set, its list and the long list.
+        40 + 1 + 3 + 3000,
+      );
+    });
+
     test('leaves out a value that was dropped and cannot be read', () {
       final Map<String, dynamic> map = {'m': '1'};
       List<String> unreadable() => <dynamic>[1].cast<String>();

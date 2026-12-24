@@ -61,6 +61,9 @@ final class MergeBudget {
   /// The containers that are part of [_size].
   Set<Object>? _measured;
 
+  /// The lazy values whose elements were noted as they were read.
+  Set<Object>? _watched;
+
   /// Whether the decoder returned a container for a query string.
   bool get returnedContainers => _returned != null;
 
@@ -114,6 +117,25 @@ final class MergeBudget {
   /// Whether decode built [value].
   bool isBuilt(final Object value) => _built[value] != null;
 
+  /// [container] as it is to be iterated where its elements are copied. Those
+  /// of a lazy value are not found where the input is measured, and only there
+  /// are they at hand, so they are noted as they are read, the first time only:
+  /// a lazy value may make new ones every time.
+  Iterable<dynamic> watched(final Iterable<dynamic> container) =>
+      container is List ||
+              container is Set ||
+              !(_watched ??= Set<Object>.identity()).add(container)
+          ? container
+          : container.map((final dynamic element) {
+              if (element is Map || element is Iterable) {
+                _unmeasured.add(element);
+              }
+              return element;
+            });
+
+  bool _isOwn(final Object value) =>
+      isBuilt(value) || (copies?.contains(value) ?? false);
+
   /// Notes that [value], if decode built it, holds entries of the input: it is
   /// part of a merge of such entries.
   void taint(final Object? value) {
@@ -151,36 +173,61 @@ final class MergeBudget {
       };
 
   /// Notes that a step reads [container], which holds [entries] entries.
-  void note(final Object container, final int entries) {
-    if (isBuilt(container) || (copies?.contains(container) ?? false)) return;
+  /// [elements] are what the step took out of it.
+  void note(
+    final Object container,
+    final int entries, [
+    final Iterable<dynamic>? elements,
+  ]) {
+    if (_isOwn(container)) return;
     if (!(_read ??= Set<Object>.identity()).add(container)) {
       shared = true;
     } else if (container is! Map && container is! List && container is! Set) {
-      // Only reading it can tell how many entries it has.
-      size(container, entries);
+      // Only reading it can tell what it holds.
+      size(container, entries, elements);
     }
   }
 
-  /// Makes the [entries] entries of [container] part of the input size.
-  void size(final Object container, final int entries) {
-    if ((_measured ??= Set<Object>.identity()).add(container)) {
-      _size += entries;
+  /// Makes the [entries] entries of [container] part of the input size. The
+  /// containers among its [elements] are input too, and are measured with the
+  /// rest; those that decode made are not.
+  void size(
+    final Object container,
+    final int entries, [
+    final Iterable<dynamic>? elements,
+  ]) {
+    if (!(_measured ??= Set<Object>.identity()).add(container)) return;
+    _size += entries;
+    if (elements == null) return;
+    for (final dynamic element in elements) {
+      if ((element is Map || element is Iterable) &&
+          !_isOwn(element as Object)) {
+        _unmeasured.add(element);
+      }
     }
   }
 
   /// [note] and [spend] for a step that reads [container] once.
-  void read(final Object container, final int length) {
+  void read(
+    final Object container,
+    final int length, [
+    final Iterable<dynamic>? elements,
+  ]) {
     final int held = entries(container, length);
     if (held == 0 && isBuilt(container)) return;
-    note(container, length);
+    note(container, length, elements);
     spend(held);
   }
 
   /// [read] for a `[]` key that copies [source]. Entries that were counted as
   /// decode built [source] are not counted again.
-  void copying(final Object source, final int entries) {
+  void copying(
+    final Object source,
+    final int entries, [
+    final Iterable<dynamic>? elements,
+  ]) {
     if (!holds(source)) return;
-    note(source, entries);
+    note(source, entries, elements);
     if (_counted[source] == null) spend(this.entries(source, entries));
   }
 

@@ -1093,7 +1093,8 @@ final class Utils {
                   copiedContainers.contains(currentTarget);
               final List<dynamic> targetList = copyTargetElements
                   ? <dynamic>[
-                      for (final dynamic el in currentTarget)
+                      for (final dynamic el
+                          in budget?.watched(currentTarget) ?? currentTarget)
                         copyInputValue(
                           el,
                           copyMemo,
@@ -1111,11 +1112,12 @@ final class Utils {
                 if (!canReuseList) {
                   currentTarget is List
                       ? _readList(currentTarget, budget)
-                      : budget.read(currentTarget, targetList.length);
+                      : budget.read(
+                          currentTarget, targetList.length, targetList);
                 }
                 currentSource is List
                     ? _readList(currentSource, budget)
-                    : budget.read(currentSource, sourceList.length);
+                    : budget.read(currentSource, sourceList.length, sourceList);
                 frame.targetReused = canReuseList;
               }
 
@@ -1249,7 +1251,9 @@ final class Utils {
               }
               final bool copySourceElements = copyMemo != null;
               final Map<String, dynamic> sourceMap = <String, dynamic>{
-                for (final (int i, dynamic item) in currentSource.indexed)
+                for (final (int i, dynamic item)
+                    in (budget?.watched(currentSource) ?? currentSource)
+                        .indexed)
                   if (item is! Undefined)
                     i.toString(): copySourceElements
                         ? copyInputValue(
@@ -1360,7 +1364,8 @@ final class Utils {
                   ? <dynamic>[currentTarget, ...currentSource]
                   : <dynamic>[
                       currentTarget,
-                      for (final dynamic item in currentSource)
+                      for (final dynamic item
+                          in budget?.watched(currentSource) ?? currentSource)
                         if (item is! Undefined)
                           copySourceElements
                               ? copyInputValue(
@@ -1402,7 +1407,8 @@ final class Utils {
             );
             final bool copyTargetElements =
                 copyMemo != null && currentTarget is! List;
-            for (final (int i, dynamic item) in currentTarget.indexed) {
+            for (final (int i, dynamic item)
+                in (budget?.watched(currentTarget) ?? currentTarget).indexed) {
               if (item is! Undefined) {
                 mergeTarget[i.toString()] = copyTargetElements
                     ? copyInputValue(item, copyMemo, copiedContainers, budget)
