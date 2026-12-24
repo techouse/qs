@@ -122,9 +122,15 @@ jobs:
             echo "Version in pubspec.yaml (v${VERSION}) does not match tag (${TAG})" >&2
             exit 1
           fi
+          # A hyphen marks a pre-release only before the build metadata (3.0.0+build-1 is a release).
+          IS_PRERELEASE=false
+          if [[ "${VERSION%%+*}" == *-* ]]; then
+            IS_PRERELEASE=true
+          fi
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "NAME=$NAME" >> "$GITHUB_ENV"
+          echo "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_ENV"
       - name: Create tag-specific CHANGELOG
         id: create_changelog
         run: |
@@ -161,7 +167,7 @@ jobs:
           name: ${{ env.VERSION }}
           tag_name: ${{ env.TAG }}
           body_path: ${{ env.CHANGELOG_PATH }}
-          prerelease: ${{ contains(env.VERSION, '-') }}
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
       - name: Clean up
         id: clean_up
         if: ${{ always() }}
