@@ -7,7 +7,10 @@
 // Every workload is measured at sizes 250 .. 32000 after a warm-up pass and the
 // median of several samples is reported together with the ratio to the size four
 // times smaller. Linear workloads show ratios near 4, quadratic ones near 16.
-import 'dart:io' show stdout;
+// `--only` keeps the workloads whose name contains its value. An argument that
+// is not understood, or that selects nothing to measure, ends the run with
+// exit code 64.
+import 'dart:io' show exit, stderr, stdout;
 
 import 'package:qs_dart/qs_dart.dart';
 
@@ -177,24 +180,50 @@ double _measure(final _Run run, final int n) {
   return _median(ms);
 }
 
+/// The sizes that are measured, and those of them that get a row.
+const List<int> _sizes = <int>[
+  250,
+  500,
+  1000,
+  2000,
+  4000,
+  8000,
+  16000,
+  32000,
+];
+const Set<int> _shown = <int>{250, 1000, 4000, 16000, 32000};
+
+Never _usage(final String problem) {
+  stderr.writeln(problem);
+  stderr.writeln('Usage: merge_scaling_benchmark [--max=32000] [--only=name]');
+  exit(64);
+}
+
 void main(final List<String> args) {
-  int max = 32000;
+  int max = _sizes.last;
   String? only;
   for (final String a in args) {
-    if (a.startsWith('--max=')) max = int.parse(a.substring(6));
-    if (a.startsWith('--only=')) only = a.substring(7);
+    if (a.startsWith('--max=')) {
+      max = int.tryParse(a.substring(6)) ??
+          _usage('--max needs a whole number: $a');
+    } else if (a.startsWith('--only=')) {
+      only = a.substring(7);
+    } else {
+      _usage('unknown argument: $a');
+    }
   }
-  final List<int> sizes = <int>[
-    for (int n = 250; n <= max; n *= 2)
-      if (n == 250 || n == 1000 || n == 4000 || n == 16000 || n == 32000) n,
+  if (max < _sizes.first) _usage('--max must be at least ${_sizes.first}');
+  final List<_Workload> chosen = <_Workload>[
+    for (final _Workload w in _workloads)
+      if (only == null || w.name.contains(only)) w,
   ];
-  final Set<int> shown = <int>{...sizes};
-  final List<int> all = <int>[250, 500, 1000, 2000, 4000, 8000, 16000, 32000]
-      .where((n) => n <= max)
-      .toList();
+  if (chosen.isEmpty) {
+    _usage('no workload name contains "$only". The names are:\n  '
+        '${_workloads.map((w) => w.name).join('\n  ')}');
+  }
+  final List<int> all = _sizes.where((n) => n <= max).toList();
   stdout.writeln('workload\tn\tms\tratio_vs_n/4');
-  for (final _Workload w in _workloads) {
-    if (only != null && !w.name.contains(only)) continue;
+  for (final _Workload w in chosen) {
     final Map<int, double> results = <int, double>{};
     for (final int n in all) {
       final double ms = _measure(w.build(n), n);
@@ -202,10 +231,12 @@ void main(final List<String> args) {
       final double? prev = results[n ~/ 4];
       final String ratio =
           prev == null || prev <= 0.0 ? '-' : (ms / prev).toStringAsFixed(1);
-      if (shown.contains(n)) {
+      // A workload that stops here still shows the size it stopped at.
+      final bool stop = ms > 20000;
+      if (_shown.contains(n) || stop) {
         stdout.writeln('${w.name}\t$n\t${ms.toStringAsFixed(2)}\t$ratio');
       }
-      if (ms > 20000) break;
+      if (stop) break;
     }
   }
 }
