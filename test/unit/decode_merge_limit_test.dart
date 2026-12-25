@@ -83,6 +83,15 @@ class _IteratorOnly extends IterableBase<dynamic> {
       throw UnsupportedError('map');
 }
 
+/// Equal to every other of its kind, though a set may hold several.
+class _Same {
+  @override
+  bool operator ==(final Object other) => other is _Same;
+
+  @override
+  int get hashCode => 1;
+}
+
 /// A set of the caller that does not say its length.
 class _NoLength extends SetBase<dynamic> {
   @override
@@ -943,6 +952,27 @@ void main() {
       });
     });
 
+    test('a set of the decoder that does not say its length', () {
+      final DecodeOptions options = _underBrackets(_NoLength());
+
+      expect(QS.decode('K=S&J=S', options), {
+        'a': ['q', 'r'],
+        'b': ['q', 'r'],
+      });
+    });
+
+    // The Dart VM asks for the length where it copies a set into a list.
+    test('a repeated key with such a set on the web', () {
+      final DecodeOptions options = _underBrackets(_NoLength());
+
+      expect(QS.decode('K=x&K=S', options), {
+        'a': ['x', 'q', 'r'],
+      });
+      expect(QS.decode('c=x&c=S', options), {
+        'c': ['x', 'q', 'r'],
+      });
+    }, testOn: 'browser');
+
     test('a set merged with a value that does not say its length', () {
       final Set<dynamic> set = _NoLength();
 
@@ -994,6 +1024,18 @@ void main() {
           reason: part,
         );
       }
+    });
+
+    test('counts every element read of a set, also those equal in its copy',
+        () {
+      final Set<dynamic> set = Set<dynamic>.identity()
+        ..addAll(List<_Same>.generate(1000, (_) => _Same()));
+      Map<String, dynamic> input(final int uses) => {
+            for (int i = 0; i < uses; i++) ...{'p$i': set, '[p$i]': 'x'},
+          };
+
+      expect(() => QS.decode(input(50)), returnsNormally);
+      expect(() => QS.decode(input(150)), _throwsMergeLimit);
     });
 
     test('exactly 100,000 entries, and not 101,000', () {

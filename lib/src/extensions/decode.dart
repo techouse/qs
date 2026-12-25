@@ -121,9 +121,8 @@ extension _$Decode on QS {
     }
     final bool lazy = a is Iterable && a is! List && a is! Set;
     if (lazy) a = _materialize(a, budget);
-    if (b is Iterable && b is! List && b is! Set) {
-      b = _materialize(b, budget);
-    }
+    // Also a set, as one of the caller may have no length.
+    if (b is Iterable && b is! List) b = _materialize(b, budget);
     final bool overflow = Utils.isOverflow(a);
     final int heldA = a is Iterable
         ? budget.entries(a, a.length)
@@ -165,7 +164,7 @@ extension _$Decode on QS {
     return combined;
   }
 
-  /// Reads a lazy iterable of the decoder into a list, once.
+  /// Reads a set or lazy iterable of the decoder into a list, once.
   static List<dynamic> _materialize(
     final Iterable<dynamic> value,
     final MergeBudget budget,
@@ -585,12 +584,12 @@ extension _$Decode on QS {
           // so preserve it instead of re-wrapping into a list.
           obj = leaf;
         } else {
-          final bool lazy = leaf is Iterable && leaf is! List && leaf is! Set;
-          // A lazy value is also read into a list to be counted: what combining
-          // keeps of it does not tell how many elements were read.
+          // A set or lazy value is also read into a list to be counted: a set of
+          // the caller may have no length, and what combining keeps of a lazy
+          // value does not tell how many elements were read.
           final dynamic combineLeaf = leaf is Iterable &&
                   leaf is! List &&
-                  (copyMemo != null || (lazy && budget != null))
+                  (copyMemo != null || budget != null)
               ? <dynamic>[
                   for (final dynamic item in budget?.watched(leaf) ?? leaf)
                     copyMemo == null
