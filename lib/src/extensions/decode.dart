@@ -868,21 +868,27 @@ extension _$Decode on QS {
             obj = leaf;
           }
         } else {
-          final dynamic combineLeaf =
-              copyMemo != null && leaf is Iterable && leaf is! List
-                  ? <dynamic>[
-                      for (final dynamic item in budget?.watched(leaf) ?? leaf)
-                        Utils.resolveReplacement(
-                          Utils.copyInputValue(
-                            item,
-                            copyMemo,
-                            copiedContainers,
-                            budget,
+          final bool lazy = _isLazyIterable(leaf);
+          // A lazy value is also read into a list to be counted: what combining
+          // keeps of it does not tell how many elements were read.
+          final dynamic combineLeaf = leaf is Iterable &&
+                  leaf is! List &&
+                  (copyMemo != null || (lazy && budget != null))
+              ? <dynamic>[
+                  for (final dynamic item in budget?.watched(leaf) ?? leaf)
+                    copyMemo == null
+                        ? item
+                        : Utils.resolveReplacement(
+                            Utils.copyInputValue(
+                              item,
+                              copyMemo,
+                              copiedContainers,
+                              budget,
+                            ),
+                            widenedReplacements,
                           ),
-                          widenedReplacements,
-                        ),
-                    ]
-                  : leaf;
+                ]
+              : leaf;
           obj = options.allowEmptyLists &&
                   (leaf == '' || (options.strictNullHandling && leaf == null))
               ? List<dynamic>.empty(growable: true)
@@ -894,12 +900,9 @@ extension _$Decode on QS {
                 );
           // The elements of a list, set or other iterable are copied.
           if (budget != null && leaf is Iterable) {
-            final Object copy = obj as Object;
-            budget.readCopy(
-              leaf,
-              copy,
-              copy is Map ? copy.length : (copy as List<dynamic>).length,
-            );
+            final Iterable<dynamic> read =
+                lazy ? combineLeaf as List<dynamic> : leaf;
+            budget.readCopy(leaf, obj as Object, read.length);
           }
         }
       } else {

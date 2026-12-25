@@ -277,15 +277,19 @@ extension _MergeStart on _MergeSession {
         return;
       }
       final bool copySourceElements = copyMemo != null;
-      final Map<String, dynamic> sourceMap = <String, dynamic>{
-        for (final (int i, dynamic item)
-            in (budget?.watched(currentSource) ?? currentSource).indexed)
-          if (item is! Undefined)
-            i.toString(): copySourceElements
-                ? _copyInputValue(item, copyMemo, copiedContainers, budget)
-                : item,
-      };
-      budget?.read(currentSource, sourceMap.length, sourceMap.values);
+      final Map<String, dynamic> sourceMap = <String, dynamic>{};
+      int read = 0;
+      for (final dynamic item
+          in budget?.watched(currentSource) ?? currentSource) {
+        final int i = read++;
+        if (item is! Undefined) {
+          sourceMap[i.toString()] = copySourceElements
+              ? _copyInputValue(item, copyMemo, copiedContainers, budget)
+              : item;
+        }
+      }
+      // An `Undefined` is left out, but was read like the rest.
+      budget?.read(currentSource, read, sourceMap.values);
       frame.source = sourceMap;
       frame.phase = MergePhase.start;
       return;
@@ -418,19 +422,29 @@ extension _MergeStart on _MergeSession {
         ));
         return;
       }
+      int read = 0;
       final List<dynamic> merged = currentSource is List
           ? <dynamic>[currentTarget, ...currentSource]
-          : <dynamic>[
-              currentTarget,
-              for (final dynamic item
-                  in budget?.watched(currentSource) ?? currentSource)
-                if (item is! Undefined)
-                  copySourceElements
-                      ? _copyInputValue(
-                          item, copyMemo, copiedContainers, budget)
-                      : item,
-            ];
-      budget?.read(currentSource, merged.length - 1, merged);
+          : <dynamic>[currentTarget];
+      if (currentSource is! List) {
+        for (final dynamic item
+            in budget?.watched(currentSource) ?? currentSource) {
+          read++;
+          if (item is! Undefined) {
+            merged.add(
+              copySourceElements
+                  ? _copyInputValue(item, copyMemo, copiedContainers, budget)
+                  : item,
+            );
+          }
+        }
+      }
+      // An `Undefined` is left out, but was read like the rest.
+      budget?.read(
+        currentSource,
+        currentSource is List ? merged.length - 1 : read,
+        merged,
+      );
       stack.removeLast();
       frame.onResult(_enforceListLimit(
         merged,
@@ -475,7 +489,9 @@ extension _MergeStart on _MergeSession {
               ? currentTarget.definedIndices
                   .map((final int i) => (i, currentTarget[i]))
               : (budget?.watched(currentTarget) ?? currentTarget).indexed;
+      int read = 0;
       for (final (int i, dynamic item) in targetElements) {
+        read = i + 1;
         if (item is! Undefined) {
           mergeTarget[i.toString()] = copyTargetElements
               ? _copyInputValue(item, copyMemo, copiedContainers, budget)
@@ -484,9 +500,7 @@ extension _MergeStart on _MergeSession {
       }
       budget?.read(
         currentTarget,
-        currentTarget is List
-            ? _definedCount(currentTarget)
-            : mergeTarget.length,
+        currentTarget is List ? _definedCount(currentTarget) : read,
         mergeTarget.values,
       );
       if (currentTarget is List && _isConflict(currentTarget)) {

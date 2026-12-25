@@ -123,6 +123,33 @@ const String _pairs = 'p=T&p[]=1&q=T&q[]=1';
 
 const Object _hole = Undefined();
 
+/// Five `Undefined`, which decode leaves out, and one value.
+Iterable<dynamic> _lazyHoles() => Iterable<dynamic>.generate(
+      6,
+      (final int i) => i < 5 ? _hole : 'x',
+    );
+
+/// The same in a list.
+List<dynamic> _listOfHoles() => [..._lazyHoles()];
+
+/// The same in a set, which tells one `Undefined` from another.
+Set<dynamic> _setOfHoles() => Set<dynamic>.identity()
+  ..addAll([
+    // Not constant, so that each one is its own element.
+    // ignore: prefer_const_constructors
+    for (int i = 0; i < 5; i++) Undefined(),
+    'x',
+  ]);
+
+/// Decodes the keys `K` and `J` as `a[]` and `b[]`, and the value `S` as
+/// [value], so that the value reaches a `[]` segment as it is.
+DecodeOptions _underBrackets(final Object value, {final int listLimit = 100}) =>
+    DecodeOptions(
+      listLimit: listLimit,
+      decoder: (item, {charset, kind}) =>
+          const {'K': 'a[]', 'J': 'b[]'}[item] ?? (item == 'S' ? value : item),
+    );
+
 final List<_Case> _cases = [
   (
     'a list that is copied before a list is added',
@@ -521,6 +548,73 @@ final List<_Case> _cases = [
           listLimit: 2,
         ),
     3,
+  ),
+  for (final (String name, Object Function() value) in [
+    ('a lazy value', _lazyHoles),
+    ('a set', _setOfHoles),
+  ]) ...[
+    (
+      'the Undefined of $name added to a value',
+      () => _counting({
+            'a': {'p': 'v'},
+            'a[p]': value(),
+          }),
+      _options,
+      10,
+    ),
+    (
+      'the Undefined of $name added to a map',
+      () => _counting({
+            'a': {
+              'p': {'q': 'v'},
+            },
+            'a[p]': value(),
+          }),
+      _options,
+      11,
+    ),
+    (
+      'the Undefined of $name that a map is added to',
+      () => _counting({
+            'a': {'p': value()},
+            'a[p]': {'q': 'v'},
+          }),
+      _options,
+      11,
+    ),
+  ],
+  for (final (String name, Object Function() value) in [
+    ('a lazy value', _lazyHoles),
+    ('a list', _listOfHoles),
+    ('a set', _setOfHoles),
+  ]) ...[
+    (
+      'the Undefined of $name under a [] key of a Map input',
+      () => _counting({'a[]': value()}),
+      () => _options(listLimit: 0),
+      8,
+    ),
+    (
+      'the Undefined of $name under each decoded [] key',
+      () => 'K=S&J=S',
+      () => _underBrackets(value()),
+      13,
+    ),
+    (
+      'the Undefined of $name that a [] segment takes past listLimit',
+      () => 'K=S&J=S',
+      () => _underBrackets(value(), listLimit: 0),
+      13,
+    ),
+  ],
+  (
+    'a lazy value that yields only Undefined under a [] segment',
+    () => 'K=S&J=S',
+    () => _underBrackets(
+          Iterable<dynamic>.generate(3, (final int i) => _hole),
+          listLimit: 0,
+        ),
+    7,
   ),
 ];
 
