@@ -1550,12 +1550,12 @@ void main() {
     test('has the keys and each decoder container once', () {
       expect(
         sizeOf(
-          'aa=S&aa=S&b=1',
+          'aa=S&aa=S&aa=S&b=1',
           _decoding({
             'S': ['x', 'v', 'u'],
           }),
         ),
-        2 + 3,
+        3 + 3,
       );
     });
 
@@ -1574,7 +1574,7 @@ void main() {
     test('has a lazy iterable that comma turns into an overflow map', () {
       expect(
         sizeOf(
-          'a=S&b=S&c=S',
+          'a=S&b=S&c=S&d=S',
           _decoding(
             {
               'S': Iterable<String>.generate(3, (final int i) => '$i'),
@@ -1583,7 +1583,7 @@ void main() {
             comma: true,
           ),
         ),
-        2 + 3,
+        4 + 3,
       );
     });
 
@@ -1614,6 +1614,63 @@ void main() {
         ),
         _throwsMergeLimit,
       );
+    });
+
+    test('has the keys that are not read yet, so that their place is all one',
+        () {
+      final DecodeOptions options =
+          _decoding({'L': _list(5000)}, listLimit: 10000000);
+      final String pairs = _times('a=L', 25);
+      final String key = 'k' * 20000;
+
+      expect(QS.decode('$key=v&$pairs', options)['a'], hasLength(125000));
+      expect(QS.decode('$pairs&$key=v', options)['a'], hasLength(125000));
+    });
+
+    test('has each key that is not read yet once, and not the sentinel', () {
+      expect(
+        sizeOf(
+          '${_times('a=S', 5)}&bbbb=1&bbbb=2&utf8=%E2%9C%93&[c=]=3',
+          _decoding({
+            'S': ['x', 'v', 'u'],
+          }).copyWith(charsetSentinel: true),
+        ),
+        // 'a', 'bbbb' and '[c=]'
+        9 + 3,
+      );
+    });
+
+    test('takes the keys that are not read yet without decoding them', () {
+      final List<String> keys = [];
+      final List<String> list = _list(60000);
+      final DecodeOptions options = DecodeOptions(
+        listLimit: 10000000,
+        decoder: (value, {charset, kind}) {
+          if (kind == DecodeKind.key) keys.add(value!);
+          return value == 'L' ? list : value;
+        },
+      );
+      MergeBudget.factor = 1;
+
+      expect(
+        () => QS.decode('a=L&a=L&b=1&c=2', options),
+        _throwsMergeLimit,
+      );
+      expect(keys, ['a', 'a']);
+    });
+
+    test('has no container that the decoder has not returned yet', () {
+      final List<String> list = _list(5000);
+      final List<String> large = _list(20000);
+      final DecodeOptions options = DecodeOptions(
+        listLimit: 10000000,
+        decoder: (value, {charset, kind}) =>
+            switch (value) { 'L' => list, 'B' => large, _ => value },
+      );
+      final String pairs = _times('a=L', 25);
+
+      expect(QS.decode('b=B&$pairs', options)['a'], hasLength(125000));
+      expect(() => QS.decode('$pairs&b=B', options), _throwsMergeLimit);
     });
 
     test('lets through what a large input allows', () {

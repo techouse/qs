@@ -55,6 +55,17 @@ final class MergeBudget {
   /// The size of what has been measured of the input so far.
   int _size = 0;
 
+  /// For a query string: what all its keys add to the input size, those not
+  /// read yet included. Asked only when the count is about to pass the limit,
+  /// so that the place of a key does not change it.
+  int Function()? wholeQuery;
+
+  /// What [wholeQuery] said.
+  int? _wholeQuery;
+
+  /// The part of [_size] that is keys of a query string.
+  int _keys = 0;
+
   /// The values still to be measured.
   final List<Object?> _unmeasured = <Object?>[];
 
@@ -80,7 +91,7 @@ final class MergeBudget {
       _returned = Set<Object>.identity();
       // Everything built before the first one holds strings only.
       for (final MapEntry<String, dynamic> entry in soFar.entries) {
-        _size += entry.key.length;
+        _addKeyLength(entry.key);
         final dynamic value = entry.value;
         if (value is Map || value is Iterable) {
           _built[value as Object] = 0;
@@ -96,7 +107,12 @@ final class MergeBudget {
 
   /// Adds a new top-level key of a query string to the input size.
   void addKey(final String key) {
-    if (returnedContainers) _size += key.length;
+    if (returnedContainers) _addKeyLength(key);
+  }
+
+  void _addKeyLength(final String key) {
+    _size += key.length;
+    _keys += key.length;
   }
 
   /// Whether [value] is a container that holds entries of the input.
@@ -276,7 +292,8 @@ final class MergeBudget {
   /// The input size: the length of each top-level key, the entries of each
   /// distinct container as the caller or the decoder gave it and, when the
   /// strings of a `Map` input are split, the further items of each top-level
-  /// string. Containers that decode built are no part of it.
+  /// string. Containers that decode built are no part of it. Those a decoder
+  /// has yet to return, and lazy values not read yet, are not in it yet.
   ///
   /// What was measured before is not measured again.
   int _measure() {
@@ -310,6 +327,8 @@ final class MergeBudget {
         _size += length;
       } catch (_) {}
     }
-    return _size;
+    final int Function()? whole = wholeQuery;
+    if (whole == null) return _size;
+    return _size + max(0, (_wholeQuery ??= whole()) - _keys);
   }
 }

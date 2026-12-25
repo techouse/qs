@@ -286,6 +286,27 @@ extension _$Decode on QS {
     return out;
   }
 
+  /// Where [part] splits into key and value, or -1 when it is a bare key.
+  static int _splitPosition(final String part) {
+    final int bracketEqualsPos = part.indexOf(']=');
+    return bracketEqualsPos == -1 ? part.indexOf('=') : bracketEqualsPos + 1;
+  }
+
+  /// The lengths of the distinct keys of [parts] as they are written, which the
+  /// merge limit takes for those it has not read: no decoder is called for it.
+  static int _keyLengths(final List<String> parts, final int skipIndex) {
+    final Set<String> keys = <String>{};
+    int length = 0;
+    for (int i = 0; i < parts.length; i++) {
+      if (i == skipIndex) continue;
+      final String part = parts[i];
+      final int pos = _splitPosition(part);
+      final String key = pos == -1 ? part : part.substring(0, pos);
+      if (keys.add(key)) length += key.length;
+    }
+    return length;
+  }
+
   /// Tokenizes the raw query-string into a flat key→value map before any
   /// structural reconstruction. Handles:
   /// - query prefix removal (`?`), and kind‑aware decoding via `DecodeOptions.decodeKey` /
@@ -351,6 +372,8 @@ extension _$Decode on QS {
       }
     }
 
+    budget.wholeQuery = () => _keyLengths(parts, skipIndex);
+
     // 5) Parse each `key=value` pair, honoring bracket-`]=` short-circuit for speed.
     final Map<String, dynamic> obj = {};
 
@@ -358,9 +381,7 @@ extension _$Decode on QS {
       if (i == skipIndex) continue;
 
       final String part = parts[i];
-      final int bracketEqualsPos = part.indexOf(']=');
-      final int pos =
-          bracketEqualsPos == -1 ? part.indexOf('=') : bracketEqualsPos + 1;
+      final int pos = _splitPosition(part);
 
       // `[]` belongs to the key, so anchor strictly at the key/value split point
       // (after %5B/%5D normalization) and do not gate on `options.parseLists`.
