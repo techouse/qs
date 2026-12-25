@@ -109,7 +109,7 @@ final List<_Case> _cases = [
           'a[p]': ['y', 'w'],
         }),
     _options,
-    3,
+    2,
   ),
   (
     'a list reused in place and then scanned for listLimit',
@@ -120,7 +120,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     () => _options(listLimit: 2),
-    6,
+    4,
   ),
   (
     'a list scanned before a value is added',
@@ -131,7 +131,7 @@ final List<_Case> _cases = [
           'a[p]': 'y',
         }),
     () => _options(listLimit: 2),
-    3,
+    2,
   ),
   (
     'a list scanned for holes with list parsing off',
@@ -142,7 +142,7 @@ final List<_Case> _cases = [
           'a[p]': 'y',
         }),
     () => _options(parseLists: false),
-    3,
+    2,
   ),
   (
     'nothing for one value appended in place',
@@ -164,7 +164,7 @@ final List<_Case> _cases = [
           'a[p]': 'y',
         }),
     _options,
-    3,
+    2,
   ),
   (
     'a list added to a map',
@@ -175,7 +175,7 @@ final List<_Case> _cases = [
           'a[p]': ['y', 'w'],
         }),
     _options,
-    3,
+    2,
   ),
   (
     'a set added to a map',
@@ -186,7 +186,7 @@ final List<_Case> _cases = [
           'a[p]': <dynamic>{'y', 'w'},
         }),
     _options,
-    3,
+    2,
   ),
   (
     'a map copied to add a value with strictMerge off',
@@ -199,7 +199,7 @@ final List<_Case> _cases = [
           'a[p][0]': 'y',
         }),
     () => _options(strictMerge: false),
-    2,
+    1,
   ),
   (
     'a list added to a value',
@@ -208,7 +208,7 @@ final List<_Case> _cases = [
           'a[p]': ['y', 'w'],
         }),
     _options,
-    3,
+    2,
   ),
   (
     'a map added to a list',
@@ -219,7 +219,7 @@ final List<_Case> _cases = [
           'a[p]': {'b': '1'},
         }),
     _options,
-    6,
+    4,
   ),
   (
     'an overflow map added to a value',
@@ -228,7 +228,7 @@ final List<_Case> _cases = [
           'a[p]': QS.decode('o[25]=x')['o'],
         }),
     _options,
-    2,
+    1,
   ),
   (
     'a map added to a map, and not the map reused in place',
@@ -239,7 +239,7 @@ final List<_Case> _cases = [
           'a[p]': {'b': '1'},
         }),
     _options,
-    2,
+    1,
   ),
   (
     'the keys of an identity map that are scanned',
@@ -250,7 +250,7 @@ final List<_Case> _cases = [
           'a[p]': LinkedHashMap<String, dynamic>.identity()..['9'] = 'n',
         }),
     _options,
-    5,
+    3,
   ),
   (
     'a set from the second time it is read',
@@ -263,7 +263,7 @@ final List<_Case> _cases = [
       };
     },
     _options,
-    2,
+    1,
   ),
   (
     'a set added to a second map',
@@ -279,7 +279,7 @@ final List<_Case> _cases = [
       };
     },
     _options,
-    2,
+    1,
   ),
   (
     'a list under each [] key',
@@ -288,7 +288,7 @@ final List<_Case> _cases = [
       return {'a[]': list, 'b[]': list};
     },
     _options,
-    6,
+    4,
   ),
   (
     'a list once, however many [] segments copy it',
@@ -297,7 +297,7 @@ final List<_Case> _cases = [
       return {'a[][]': list, 'b[]': list};
     },
     _options,
-    6,
+    4,
   ),
   (
     'a set under a second [] key',
@@ -306,7 +306,7 @@ final List<_Case> _cases = [
       return {'a[]': set, 'b[]': set};
     },
     _options,
-    3,
+    2,
   ),
   (
     'the lists of a repeated key that are combined',
@@ -314,13 +314,13 @@ final List<_Case> _cases = [
     () => _decoding({
           'S': ['x', 'v'],
         }),
-    5,
+    4,
   ),
   (
     'only the new value once a combined list grows in place',
     () => 'a=T&a=T&a=1&a=T&a=2',
     () => _decoding({}),
-    7,
+    3,
   ),
   (
     'a map as one entry of a combined list',
@@ -336,7 +336,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'S': Iterable<String>.generate(3, (final int i) => '$i'),
         }),
-    4,
+    3,
   ),
   (
     'a comma group turned into an overflow map',
@@ -348,7 +348,7 @@ final List<_Case> _cases = [
           listLimit: 2,
           comma: true,
         ),
-    4,
+    3,
   ),
   (
     'a decoder list under each [] segment',
@@ -356,7 +356,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'S': ['x', 'v'],
         }),
-    6,
+    4,
   ),
   (
     'not again the combined list that a [] segment copies',
@@ -364,7 +364,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'S': ['x', 'v'],
         }),
-    5,
+    4,
   ),
   (
     'a lazy iterable under each [] segment',
@@ -372,7 +372,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'S': Iterable<String>.generate(3, (final int i) => '$i'),
         }),
-    8,
+    6,
   ),
   (
     'copies of a list turned into text for numeric entities',
@@ -383,13 +383,13 @@ final List<_Case> _cases = [
           },
           entities: true,
         ),
-    3,
+    2,
   ),
   (
     'what is added to an overflow map of the decoder',
     () => 'a=S&a=T&a=T',
     () => _decoding({'S': QS.decode('o[25]=x')['o'] as Object}),
-    2,
+    1,
   ),
   (
     'not the holes of a sparse list that decode made',
@@ -400,7 +400,7 @@ final List<_Case> _cases = [
           },
           listLimit: 100,
         ),
-    4,
+    2,
   ),
   (
     'both sides of a combined list when a later step copies it',
@@ -408,7 +408,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'S': ['x', 'v'],
         }),
-    11,
+    8,
   ),
   (
     'a lazy value when later steps copy what it was merged into',
@@ -417,7 +417,7 @@ final List<_Case> _cases = [
           'S': {'m': '1'},
           'Z': Iterable<String>.generate(3, (final int i) => '$i'),
         }),
-    8,
+    6,
   ),
   (
     'a comma group past the limit when a later step copies it',
@@ -429,7 +429,7 @@ final List<_Case> _cases = [
           listLimit: 2,
           comma: true,
         ),
-    8,
+    6,
   ),
   (
     'the list of a [] segment when a later step copies it',
@@ -437,7 +437,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'S': ['x', 'v'],
         }),
-    6,
+    4,
   ),
   (
     'a repeat below the top level of a Map input',
@@ -453,7 +453,7 @@ final List<_Case> _cases = [
       };
     },
     _options,
-    3,
+    2,
   ),
   (
     'numeric keys added to an identity map',
@@ -467,7 +467,7 @@ final List<_Case> _cases = [
       });
     },
     _options,
-    9,
+    5,
   ),
   (
     'a list added to a set',
@@ -478,7 +478,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     _options,
-    5,
+    3,
   ),
   (
     'a set added to a list',
@@ -489,7 +489,7 @@ final List<_Case> _cases = [
           'a[p]': <dynamic>{'y', 'w'},
         }),
     _options,
-    3,
+    2,
   ),
   (
     'a value joined by a set',
@@ -498,7 +498,7 @@ final List<_Case> _cases = [
           'a[p]': <dynamic>{'y', 'w'},
         }),
     _options,
-    3,
+    2,
   ),
   (
     'a map added to a set',
@@ -509,7 +509,7 @@ final List<_Case> _cases = [
           'a[p]': {'b': '1'},
         }),
     _options,
-    6,
+    4,
   ),
   (
     'a list added to a map of the decoder',
@@ -517,7 +517,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'S': {'m': '1', 'n': '2'},
         }),
-    3,
+    2,
   ),
   (
     'a value added to a map of the decoder with strictMerge off',
@@ -527,7 +527,7 @@ final List<_Case> _cases = [
             'p': {'m': '1', 'n': '2'},
           },
         }).copyWith(strictMerge: false),
-    5,
+    3,
   ),
   (
     'containers among the items of a comma value',
@@ -538,7 +538,7 @@ final List<_Case> _cases = [
           },
           comma: true,
         ),
-    3,
+    2,
   ),
   (
     'not the strings of a comma value',
@@ -583,7 +583,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'S': {'m': '1'},
         }),
-    6,
+    3,
   ),
   (
     'a list of the decoder behind a []= key',
@@ -593,7 +593,7 @@ final List<_Case> _cases = [
             ['q'],
           ],
         }),
-    11,
+    6,
   ),
   (
     'the lists that a merge below a counted one reads',
@@ -607,7 +607,7 @@ final List<_Case> _cases = [
       });
     },
     _options,
-    4,
+    2,
   ),
   (
     'all of a Map input container that holds an entry of the input',
@@ -616,7 +616,7 @@ final List<_Case> _cases = [
           for (int i = 0; i < 10; i++) 'a[k$i]': 'v',
         }),
     _options,
-    65,
+    55,
   ),
 ];
 
@@ -824,6 +824,18 @@ void main() {
       );
       expect(() => QS.decode(_times('a=L', 101), options), _throwsMergeLimit);
       expect(list, hasLength(1000));
+    });
+
+    test('exactly 100,000 entries, and not 101,000', () {
+      final List<String> list = _list(1000);
+
+      for (final int listLimit in [20, 10000000]) {
+        final DecodeOptions options =
+            _decoding({'L': list}, listLimit: listLimit);
+
+        expect(QS.decode(_times('a=L', 100), options)['a'], hasLength(100000));
+        expect(() => QS.decode(_times('a=L', 101), options), _throwsMergeLimit);
+      }
     });
 
     test('a list 95 times with comma, and not 102 times', () {
@@ -1431,7 +1443,7 @@ void main() {
     });
 
     test('has the further items of a string that is split', () {
-      final List<String> list = _list(4);
+      final List<String> list = _list(10);
 
       expect(
         sizeOf(
@@ -1441,7 +1453,7 @@ void main() {
           },
           const DecodeOptions(comma: true),
         ),
-        13 + 4 + 2,
+        13 + 10 + 2,
       );
     });
 
@@ -1512,7 +1524,7 @@ void main() {
 
       expect(
         () => QS.decode(
-          'b=T&c=T&a=O&${_times('a=T', 70)}',
+          'b=T&c=T&a=O&${_times('a=T', 110)}',
           _decoding({'O': over}),
         ),
         _throwsMergeLimit,

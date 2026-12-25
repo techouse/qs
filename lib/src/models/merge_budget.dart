@@ -243,10 +243,10 @@ final class MergeBudget {
   /// Notes that the entries of [value], which decode built, are counted.
   void counted(final Object value) => _counted[value] = true;
 
-  /// Counts one step that reads, copies or scans [entries] entries.
+  /// Counts the [entries] entries that one step reads, copies or scans.
   void spend(final int entries) {
     if (!shared) return;
-    _visited += 1 + entries;
+    _visited += entries;
     if (_visited <= floor || _visited <= _limit) return;
     _limit = max(floor, factor * _measure());
     if (_visited > _limit) {

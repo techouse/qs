@@ -134,14 +134,13 @@ extension _$Decode on QS {
     final bool inPlace =
         a is List && budget.isBuilt(a) && a.length + added <= options.listLimit;
 
-    if (heldA > 0 || heldB > 0 || b is Map) {
-      int entries = heldB;
-      // What is appended to in place is not read again.
-      if (overflow ? Utils.scansToAppend(a) : lazy || !inPlace) {
-        entries += heldA;
-      }
-      budget.spend(entries);
+    // A map joins as one element, which is one entry however much it holds.
+    int entries = b is Map ? 1 : heldB;
+    // What is appended to in place is not read again.
+    if (overflow ? Utils.scansToAppend(a) : lazy || !inPlace) {
+      entries += heldA;
     }
+    budget.spend(entries);
 
     // An overflow map of the decoder is measured before it grows.
     final bool decoders = overflow && !budget.isBuilt(a as Object);
