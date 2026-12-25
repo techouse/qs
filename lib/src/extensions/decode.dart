@@ -560,7 +560,9 @@ extension _$Decode on QS {
         case (false, _):
         case (true, Duplicates.last):
           // New key, or `last` policy: store the current value.
-          if (!existing) budget.addKey(mapKey);
+          if (!existing) {
+            budget.addKey(mapKey, pos == -1 ? part.length : pos);
+          }
           obj[mapKey] = val;
           combinedByKey?.remove(mapKey);
           if (log != null) {

@@ -14,7 +14,7 @@ void main() {
 
     MergeBudget budget(final int size) =>
         MergeBudget(<Object>{}, splitCommas: false)
-          ..addKey('k' * size)
+          ..addKey('k' * size, size)
           ..shared = true;
 
     final MergeBudget large = budget(20000)..spend(200000);

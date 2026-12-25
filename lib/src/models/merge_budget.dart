@@ -59,7 +59,8 @@ final class MergeBudget {
   /// What [wholeQuery] said.
   int? _wholeQuery;
 
-  /// The part of [_size] that is keys and values of a query string.
+  /// The keys and values of a query string in [_size], as [wholeQuery] has them:
+  /// the keys before they were decoded.
   int _query = 0;
 
   /// The `Map` input, until it is measured.
@@ -79,16 +80,18 @@ final class MergeBudget {
   /// Whether the decoder returned a container, so that a copy may be counted.
   bool get hasReturned => _returned != null;
 
-  /// Adds a top-level key read from a query string to the input size.
-  void addKey(final String key) => _addQuery(key.length);
+  /// Adds a top-level key read from a query string, [written] characters long
+  /// there, to the input size.
+  void addKey(final String key, final int written) {
+    _size += key.length;
+    _query += written;
+  }
 
   /// Adds [count] values read from a query string to the input size: every
   /// value, and every item of a comma value, may be merged as one entry.
-  void addValues(final int count) => _addQuery(count);
-
-  void _addQuery(final int size) {
-    _size += size;
-    _query += size;
+  void addValues(final int count) {
+    _size += count;
+    _query += count;
   }
 
   /// Notes a container the decoder returned for a value of a query string.
@@ -261,11 +264,13 @@ final class MergeBudget {
           Map() => next.values,
           _ => next as Iterable<dynamic>,
         };
-        final int length = children.length;
+        // Counted as they are read: a class of the caller may have no length.
+        int length = next is TypedData ? children.length : 0;
         // Only a container has anything to measure, and typed data holds none.
         // Most entries are strings, which a list of work would copy.
         if (next is! TypedData) {
           for (final Object? child in children) {
+            length++;
             if (child is Map || child is List || child is Set) {
               _unmeasured.add(child);
             }
