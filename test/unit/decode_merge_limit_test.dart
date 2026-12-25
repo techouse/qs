@@ -123,6 +123,40 @@ DecodeOptions _options({
       strictMerge: strictMerge,
     );
 
+/// The cases of [value], which holds `Undefined` that decode leaves out,
+/// as it is merged.
+List<_Case> _mergedHoles(final String name, final Object Function() value) => [
+      (
+        'the Undefined of $name added to a value',
+        () => _counting({
+              'a': {'p': 'v'},
+              'a[p]': value(),
+            }),
+        _options,
+        6,
+      ),
+      (
+        'the Undefined of $name added to a map',
+        () => _counting({
+              'a': {
+                'p': {'q': 'v'},
+              },
+              'a[p]': value(),
+            }),
+        _options,
+        6,
+      ),
+      (
+        'the Undefined of $name that a map is added to',
+        () => _counting({
+              'a': {'p': value()},
+              'a[p]': {'q': 'v'},
+            }),
+        _options,
+        7,
+      ),
+    ];
+
 final List<_Case> _cases = [
   (
     'a list added to a list in place',
@@ -642,40 +676,8 @@ final List<_Case> _cases = [
     _options,
     55,
   ),
-  for (final (String name, Object Function() value) in [
-    ('a lazy value', _lazyHoles),
-    ('a set', _setOfHoles),
-  ]) ...[
-    (
-      'the Undefined of $name added to a value',
-      () => _counting({
-            'a': {'p': 'v'},
-            'a[p]': value(),
-          }),
-      _options,
-      6,
-    ),
-    (
-      'the Undefined of $name added to a map',
-      () => _counting({
-            'a': {
-              'p': {'q': 'v'},
-            },
-            'a[p]': value(),
-          }),
-      _options,
-      6,
-    ),
-    (
-      'the Undefined of $name that a map is added to',
-      () => _counting({
-            'a': {'p': value()},
-            'a[p]': {'q': 'v'},
-          }),
-      _options,
-      7,
-    ),
-  ],
+  ..._mergedHoles('a lazy value', _lazyHoles),
+  ..._mergedHoles('a set', _setOfHoles),
   (
     'the Undefined of a lazy value under a [] key of a Map input',
     () => _counting({'a[]': _lazyHoles()}),
