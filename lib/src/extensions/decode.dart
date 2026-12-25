@@ -496,7 +496,7 @@ extension _$Decode on QS {
         case (false, _):
         case (true, Duplicates.last):
           // New key, or `last` policy: store the current value.
-          if (!existing) budget.addKey(key);
+          if (!existing) budget.addKey(key, pos == -1 ? part.length : pos);
           obj[key] = val;
           break;
         case (true, Duplicates.first):

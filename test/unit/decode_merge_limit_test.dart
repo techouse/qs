@@ -965,6 +965,39 @@ void main() {
       });
     });
 
+    test('a set without a length is part of the size of the input', () {
+      final Set<dynamic> items = {for (int i = 0; i < 20000; i++) 'v$i'};
+      for (final Set<dynamic> set in [items, _NoLength(items)]) {
+        Map<String, dynamic> input(final int uses) => {
+              for (int i = 0; i < uses; i++) ...{'p$i': set, '[p$i]': 'x'},
+            };
+
+        expect(() => QS.decode(input(7)), returnsNormally);
+        expect(() => QS.decode(input(15)), _throwsMergeLimit);
+      }
+    });
+
+    test('a key that the decoder lengthens leaves the values in the size', () {
+      final List<String> list = List<String>.filled(1000, 'v');
+      DecodeOptions options(final int length) => DecodeOptions(
+            comma: true,
+            listLimit: 10000000,
+            decoder: (value, {charset, kind}) => switch (value) {
+              'L' => 'k' * length,
+              'S' => list,
+              _ => value,
+            },
+          );
+      String query(final int uses) =>
+          'L=1&${List.filled(uses, 'a=S').join('&')}&b=${',' * 20000}';
+
+      // The size is 21,000 and the length of the key, and a little more.
+      expect(() => QS.decode(query(200), options(1)), returnsNormally);
+      expect(() => QS.decode(query(250), options(10000)), returnsNormally);
+      expect(() => QS.decode(query(250), options(1)), _throwsMergeLimit);
+      expect(() => QS.decode(query(350), options(10000)), _throwsMergeLimit);
+    });
+
     test('a repeated [] key with a set that does not say its length', () {
       final DecodeOptions options = _underBrackets(_NoLength());
 

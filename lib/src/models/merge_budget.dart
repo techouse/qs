@@ -63,7 +63,8 @@ final class MergeBudget {
   /// What [wholeQuery] said.
   int? _wholeQuery;
 
-  /// The part of [_size] that is keys of a query string.
+  /// The length of the keys of a query string in [_size], as [wholeQuery] has
+  /// them: before they were decoded.
   int _keys = 0;
 
   /// The values still to be measured.
@@ -91,7 +92,6 @@ final class MergeBudget {
       _returned = Set<Object>.identity();
       // Everything built before the first one holds strings only.
       for (final MapEntry<String, dynamic> entry in soFar.entries) {
-        _addKeyLength(entry.key);
         final dynamic value = entry.value;
         if (value is Map || value is Iterable) {
           _built[value as Object] = 0;
@@ -105,14 +105,11 @@ final class MergeBudget {
     }
   }
 
-  /// Adds a new top-level key of a query string to the input size.
-  void addKey(final String key) {
-    if (returnedContainers) _addKeyLength(key);
-  }
-
-  void _addKeyLength(final String key) {
+  /// Adds a new top-level key of a query string, [written] characters long
+  /// there, to the input size.
+  void addKey(final String key, final int written) {
     _size += key.length;
-    _keys += key.length;
+    _keys += written;
   }
 
   /// Whether [value] is a container that holds entries of the input.
@@ -328,9 +325,11 @@ final class MergeBudget {
       try {
         final Iterable<dynamic> children =
             next is Map ? next.values : next as Iterable<dynamic>;
-        final int length = children.length;
+        // Counted as they are read: a class of the caller may have no length.
+        int length = next is TypedData ? children.length : 0;
         if (next is! TypedData) {
           for (final Object? child in children) {
+            length++;
             if (child is Map || child is List || child is Set) {
               _unmeasured.add(child);
             }
