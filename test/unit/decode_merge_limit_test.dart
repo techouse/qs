@@ -128,7 +128,7 @@ final List<_Case> _cases = [
     'a list that is copied before a list is added',
     () => _counting({'a': 'x,y', 'a[]': 'z'}),
     () => _options(comma: true),
-    11,
+    6,
   ),
   (
     'a list merged into itself',
@@ -140,7 +140,7 @@ final List<_Case> _cases = [
       });
     },
     _options,
-    10,
+    5,
   ),
   (
     'a list merged into a list',
@@ -151,7 +151,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     _options,
-    10,
+    5,
   ),
   (
     'a list turned into a map by a value past listLimit',
@@ -162,7 +162,7 @@ final List<_Case> _cases = [
           'a[p]': 'y',
         }),
     () => _options(listLimit: 1),
-    10,
+    5,
   ),
   (
     'a list scanned before a value is added',
@@ -173,7 +173,7 @@ final List<_Case> _cases = [
           'a[p]': 'y',
         }),
     () => _options(listLimit: 2),
-    11,
+    6,
   ),
   (
     'a list searched for holes before a value, without parseLists',
@@ -184,7 +184,7 @@ final List<_Case> _cases = [
           'a[p]': 'y',
         }),
     () => _options(parseLists: false),
-    10,
+    5,
   ),
   (
     'a list with holes turned into a map by a value, without parseLists',
@@ -195,7 +195,7 @@ final List<_Case> _cases = [
           'a[p]': 'y',
         }),
     () => _options(parseLists: false),
-    11,
+    6,
   ),
   (
     'a list once, when it is searched for holes and copied in one step',
@@ -205,13 +205,13 @@ final List<_Case> _cases = [
           '[a]': ['z'],
         }),
     () => _options(parseLists: false),
-    19,
+    10,
   ),
   (
     'a list that is copied before a value is added',
     () => _counting({'a': 'x,y', '[a]': 'z'}),
     () => _options(comma: true),
-    9,
+    5,
   ),
   (
     'a set that a value is added to',
@@ -222,7 +222,7 @@ final List<_Case> _cases = [
           'a[p]': 'y',
         }),
     _options,
-    10,
+    5,
   ),
   (
     'a set that a list is added to',
@@ -233,7 +233,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     _options,
-    12,
+    6,
   ),
   (
     'a list turned into a map by a list past listLimit',
@@ -244,7 +244,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     () => _options(listLimit: 1),
-    12,
+    6,
   ),
   (
     'a list searched for holes after a list, without parseLists',
@@ -255,7 +255,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     () => _options(parseLists: false),
-    12,
+    6,
   ),
   (
     'a list with holes turned into a map after a list, without parseLists',
@@ -266,7 +266,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     () => _options(parseLists: false),
-    13,
+    7,
   ),
   (
     'a list made sparse',
@@ -275,7 +275,7 @@ final List<_Case> _cases = [
           'a[20]': 'y',
         }),
     _options,
-    10,
+    5,
   ),
   (
     'a list merged into a map',
@@ -286,7 +286,7 @@ final List<_Case> _cases = [
           'a[p]': ['y'],
         }),
     _options,
-    10,
+    5,
   ),
   (
     'a set merged into a map',
@@ -297,7 +297,7 @@ final List<_Case> _cases = [
           'a[p]': <Object>{'y'},
         }),
     _options,
-    12,
+    6,
   ),
   (
     'a map that an empty overflow map is merged into',
@@ -306,13 +306,13 @@ final List<_Case> _cases = [
           'a[]': <dynamic>[],
         }),
     () => _options(listLimit: -1),
-    10,
+    4,
   ),
   (
     'a sparse list after a value',
     () => _counting({'a': 'x', 'a[3]': 'y'}),
     () => _options(listLimit: 4),
-    8,
+    4,
   ),
   (
     'a list after a value, turned into a map past listLimit',
@@ -321,7 +321,7 @@ final List<_Case> _cases = [
           'a[]': ['y', 'z'],
         }),
     () => _options(listLimit: 2),
-    14,
+    8,
   ),
   (
     'a map merged into a list',
@@ -332,13 +332,13 @@ final List<_Case> _cases = [
           'a[p]': {'k': 'y'},
         }),
     _options,
-    12,
+    6,
   ),
   (
     'an overflow map after a value',
     () => _counting({'a': 'x', 'a[]': 'p,q'}),
     () => _options(listLimit: 1, comma: true),
-    9,
+    5,
   ),
   (
     'a map searched for indices when an overflow map is merged into it',
@@ -347,7 +347,7 @@ final List<_Case> _cases = [
           'a[]': 'p,q',
         }),
     () => _options(listLimit: 1, comma: true),
-    12,
+    7,
   ),
   (
     'an identity map searched for index keys',
@@ -356,7 +356,7 @@ final List<_Case> _cases = [
           'a[1]': 'y',
         }),
     _options,
-    10,
+    5,
   ),
   (
     'a map copied because the map merged into it was replaced',
@@ -370,7 +370,7 @@ final List<_Case> _cases = [
       });
     },
     _options,
-    14,
+    7,
   ),
   (
     'the keys of a map replaced under a pending key',
@@ -383,7 +383,7 @@ final List<_Case> _cases = [
       });
     },
     _options,
-    14,
+    7,
   ),
   (
     'the keys of a map replaced with index keys to come',
@@ -399,7 +399,7 @@ final List<_Case> _cases = [
       });
     },
     _options,
-    15,
+    8,
   ),
   (
     'the keys of a map replaced under a pending object key',
@@ -414,13 +414,13 @@ final List<_Case> _cases = [
       });
     },
     _options,
-    14,
+    7,
   ),
   (
     'a sparse list under a [] key',
     () => _counting({'a[][3]': 'y'}),
     _options,
-    6,
+    3,
   ),
   (
     'a list copied by a [] key',
@@ -428,7 +428,7 @@ final List<_Case> _cases = [
           'a[]': ['x', 'y'],
         }),
     _options,
-    7,
+    4,
   ),
   (
     'a list turned into a map by a [] key',
@@ -436,7 +436,7 @@ final List<_Case> _cases = [
           'a[]': ['x', 'y'],
         }),
     () => _options(listLimit: 1),
-    7,
+    4,
   ),
   (
     'a decoder map that a list is merged into',
@@ -444,7 +444,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'M': <String, dynamic>{'z': '1'},
         }),
-    24,
+    12,
   ),
   (
     'a decoder map that a map is merged into',
@@ -452,7 +452,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'M': <String, dynamic>{'z': '1'},
         }),
-    24,
+    12,
   ),
   (
     'a decoder overflow map that a value is added to',
@@ -463,7 +463,7 @@ final List<_Case> _cases = [
             const DecodeOptions(comma: true, listLimit: 1),
           )['a'] as Object,
         }),
-    24,
+    13,
   ),
   (
     'a decoder map marked as a conflict that a value is added to',
@@ -471,7 +471,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'M': QS.decode('a=x&a[y]=1&a[z]=2')['a'] as Object,
         }),
-    24,
+    13,
   ),
   (
     'a decoder map that a value is added to without strictMerge',
@@ -482,7 +482,7 @@ final List<_Case> _cases = [
           },
           strictMerge: false,
         ),
-    22,
+    11,
   ),
   (
     'a decoder list under a key that is also sent with []',
@@ -490,7 +490,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'U': <String>['u'],
         }),
-    6,
+    3,
   ),
   (
     'a decoder list under a key sent with [] first',
@@ -498,7 +498,7 @@ final List<_Case> _cases = [
     () => _decoding({
           'U': <String>['u'],
         }),
-    8,
+    4,
   ),
   (
     'a list once, when folding it turns the result into a map',
@@ -509,7 +509,7 @@ final List<_Case> _cases = [
           },
           listLimit: 1,
         ),
-    6,
+    3,
   ),
   (
     'a list once, when a third value is folded onto the result',
@@ -520,7 +520,7 @@ final List<_Case> _cases = [
           },
           listLimit: 2,
         ),
-    6,
+    3,
   ),
 ];
 
@@ -595,11 +595,11 @@ void main() {
       test(name, () => expectVisited(input, options, visited));
     }
 
-    test('each merge as one plus the entries it reads', () {
+    test('each merge as the entries it reads', () {
       // The second step on the repeated map starts the count. The list of `a[]`
-      // is then merged (1 + 10), and the map is read and merged nine more times
-      // (1 + 1 for the source and, once, for the wrapper).
-      expectVisited(() => _rows(10), () => _options(), 44);
+      // is then merged (10), and the map is read and merged nine more times
+      // (1 for the source and, once, for the wrapper).
+      expectVisited(() => _rows(10), () => _options(), 31);
       expect(
         QS.decode(_rows(10), const DecodeOptions(listLimit: 100))['a'],
         [
@@ -1076,91 +1076,91 @@ void main() {
         'each list of a repeated key',
         'a=S&a=S',
         () => _returning(['x']),
-        4,
+        2,
       ),
       (
         'a list appended in place as its own entries',
         'a=S&a=S&a=S',
         () => _returning(['x']),
-        6,
+        3,
       ),
       (
         'a list added to a value',
         'b=S&a=y&a=S',
         () => _returning(['x']),
-        2,
+        1,
       ),
       (
         'a list that a value is added to',
         'b=S&a=S&a=y',
         () => _returning(['x']),
-        2,
+        1,
       ),
       (
         'a set of a repeated key',
         'a=S&a=S',
         () => _returning({'x'}),
-        4,
+        2,
       ),
       (
         'an overflow map of a repeated key',
         'a=S&a=S',
         () => _returning(overflow),
-        8,
+        6,
       ),
       (
         'a list turned into a map as a comma group',
         'b=S&a=S',
         () => _returning(['x', 'y'], comma: true, listLimit: 1),
-        3,
+        2,
       ),
       (
         'a lazy list read as a comma group',
         'b=S&a=S',
         () => _returning(lazy(), comma: true),
-        2,
+        1,
       ),
       (
         'a lazy list read when its key comes again',
         'b=S&a=S&a=y',
         () => _returning(lazy()),
-        2,
+        1,
       ),
       (
         'a lazy list read when its key comes again with no value',
         'b=S&a=S&a',
         () => _returning(lazy()),
-        2,
+        1,
       ),
       (
         'a lazy list that is a further value of its key',
         'b=S&a=y&a=S',
         () => _returning(lazy()),
-        2,
+        1,
       ),
       (
         'a list folded with its [] spelling',
         'b=S&a=S&a[]=y',
         () => _returning(['x']),
-        2,
+        1,
       ),
       (
         'a lazy list folded with its [] spelling',
         'b=S&a=S&a[]=y',
         () => _returning(lazy()),
-        2,
+        1,
       ),
       (
         'a list whose items were turned into text',
         'b=S&a=S&a=y',
         () => _returning(['x'], entities: true),
-        2,
+        1,
       ),
       (
         'a list once a comma group has had it returned twice',
         'b=S,S&a=S&a=y',
         () => _returning(['x'], comma: true),
-        2,
+        1,
       ),
     ]) {
       test(name, () => expectVisited(() => query, options, visited));
@@ -1170,7 +1170,7 @@ void main() {
       expectVisited(
         () => 'a=S&a=S&a=S',
         () => _returning({'k': 'v', 'l': 'w'}),
-        6,
+        3,
       );
     });
 
@@ -1178,7 +1178,7 @@ void main() {
       expectVisited(
         () => 'b=S&a[]y=S&a[]y=S',
         () => _returning(['x']),
-        6,
+        3,
       );
     });
 
@@ -1186,7 +1186,7 @@ void main() {
       expectVisited(
         () => 'b=S&a[][]y=S',
         () => _returning(['x']),
-        4,
+        2,
       );
     });
 
@@ -1214,7 +1214,7 @@ void main() {
         expectVisited(
           () => query,
           () => copying(lazy: lazy, comma: comma),
-          4,
+          2,
         );
       });
     }
@@ -1271,14 +1271,14 @@ void main() {
     }
 
     test('has its keys and each returned container once', () {
-      // 5 and 1 for the keys, 6 for the values read until it is refused, 3 for
+      // 5 and 1 for the keys, 8 for the values read until it is refused, 3 for
       // the list however often it is returned.
       expect(
         limitOf(
           'abc=S&de=S&q=vwxyz${'&de=S' * 10}',
           _returning(['x', 'y', 'z']),
         ),
-        15,
+        17,
       );
     });
 
@@ -1315,23 +1315,25 @@ void main() {
     test('has what a returned container holds', () {
       final List<Object> nested = [
         ['x', 'y'],
+        'p',
+        'q',
       ];
 
-      // The key, 3 in the lists and 5 values.
-      expect(limitOf('a=S&a=S&a=S&a=S&a=S&a=S&a=S', _returning(nested)), 9);
+      // The key, 5 in the lists and 4 values.
+      expect(limitOf('a=S&a=S&a=S&a=S&a=S&a=S&a=S', _returning(nested)), 10);
     });
 
     test('has a lazy list once it is read', () {
       final Iterable<String> lazy = ['x', 'y', 'z'].map((final e) => e);
 
-      // The key, 3 in the list and 3 values.
-      expect(limitOf('a=S&a=S&a=S&a=S', _returning(lazy)), 7);
+      // The key, 3 in the list and 4 values.
+      expect(limitOf('a=S&a=S&a=S&a=S', _returning(lazy)), 8);
     });
 
     test('has a key once however often it is overwritten', () {
       expect(
         limitOf(
-          'de=S&de=S&de=S&de=S',
+          'de=S&de=S&de=S&de=S&de=S',
           _returning(
             ['x', 'y', 'z'],
             comma: true,
@@ -1339,8 +1341,8 @@ void main() {
             duplicates: Duplicates.last,
           ),
         ),
-        // The key, 3 in the list and 4 values.
-        9,
+        // The key, 3 in the list and 5 values.
+        10,
       );
     });
   });
@@ -1349,6 +1351,24 @@ void main() {
     final List<String> list = List<String>.filled(1000, 'v');
     String repeated(final int uses, final String Function(int) pair) =>
         List<String>.generate(uses, pair).join('&');
+
+    test('lets through exactly 100,000 entries, and not 101,000', () {
+      for (final int listLimit in [20, 10000000]) {
+        final DecodeOptions options = DecodeOptions(
+          listLimit: listLimit,
+          decoder: (value, {charset, kind}) => value == 'S' ? list : value,
+        );
+
+        expect(
+          QS.decode(repeated(100, (i) => 'a=S'), options)['a'],
+          hasLength(100000),
+        );
+        expect(
+          () => QS.decode(repeated(101, (i) => 'a=S'), options),
+          _throwsMergeLimit,
+        );
+      }
+    });
 
     for (final (String name, Object Function(int) input, bool comma) in [
       ('as a repeated key', (int n) => repeated(n, (i) => 'a=S'), false),
@@ -1377,11 +1397,11 @@ void main() {
         false,
       ),
     ]) {
-      test('$name is allowed 50 times and refused 101 times', () {
+      test('$name is allowed 50 times and refused 102 times', () {
         final DecodeOptions options = _returning(list, comma: comma);
 
         expect(() => QS.decode(input(50), options), returnsNormally);
-        expect(() => QS.decode(input(101), options), _throwsMergeLimit);
+        expect(() => QS.decode(input(102), options), _throwsMergeLimit);
       });
     }
 
@@ -1529,7 +1549,7 @@ void main() {
       expect(QS.decode(input())['a'], isNotEmpty);
 
       MergeBudget.factor = 0;
-      MergeBudget.floor = 5;
+      MergeBudget.floor = 4;
       expect(() => QS.decode(input()), _throwsMergeLimit);
     });
 

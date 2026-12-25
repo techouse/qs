@@ -17,11 +17,11 @@ void main() {
           ..addKey('k' * size)
           ..shared = true;
 
-    final MergeBudget large = budget(20000)..spend(199999);
-    expect(() => large.spend(0), throwsRangeError);
-    final MergeBudget small = budget(1)..spend(99999);
+    final MergeBudget large = budget(20000)..spend(200000);
+    expect(() => large.spend(1), throwsRangeError);
+    final MergeBudget small = budget(1)..spend(100000);
     expect(
-      () => small.spend(0),
+      () => small.spend(1),
       throwsA(isA<RangeError>().having(
           (final e) => e.message, 'message', contains('more than 100000 '))),
     );
@@ -61,7 +61,7 @@ void main() {
         break;
       } on RangeError catch (_) {}
     }
-    expect(count, 66);
+    expect(count, 62);
   });
 
   test('a list that is written itself, not as a copy, and holds itself', () {
