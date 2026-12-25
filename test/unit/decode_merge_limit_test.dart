@@ -943,6 +943,41 @@ void main() {
       });
     });
 
+    test('a set merged with a value that does not say its length', () {
+      final Set<dynamic> set = _NoLength();
+
+      expect(QS.decode({'a': set, '[a]': 'x'}), {
+        'a': {'q', 'r', 'x'},
+      });
+      expect(
+          QS.decode({
+            'a[k]': set,
+            'a': {'k': 'x'}
+          }),
+          {
+            'a': {
+              'k': {'q', 'r', 'x'},
+            },
+          });
+      expect(
+        QS.decode(
+          'a[]=S&a=M&a[]=S',
+          _decoding({
+            'S': set,
+            'M': [
+              {'k': 'x'},
+            ],
+          }),
+        ),
+        {
+          'a': [
+            {'0': 'q', '1': 'r', 'k': 'x'},
+            {'q', 'r'},
+          ],
+        },
+      );
+    });
+
     test('more than 100,000 values of its own next to a repeated container',
         () {
       final Map<String, dynamic> empty = <String, dynamic>{};

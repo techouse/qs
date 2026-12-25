@@ -188,11 +188,21 @@ final class MergeBudget {
   }
 
   int _heldBy(final Object? value) => switch (value) {
-        Map() => entries(value, value.length),
-        List() || Set() => entries(value!, (value as Iterable).length),
+        Map() => entries(value, _lengthOf(value)),
+        List() || Set() => entries(value!, _lengthOf(value)),
         Iterable() => _lengths[value] ?? _all,
         _ => 0,
       };
+
+  /// A class of the caller may have no length, which decode does not need. All
+  /// entries of what is made of it count then.
+  static int _lengthOf(final Object value) {
+    try {
+      return value is Map ? value.length : (value as Iterable<dynamic>).length;
+    } catch (_) {
+      return _all;
+    }
+  }
 
   /// Notes that a step reads [container], which holds [entries] entries.
   /// [elements] are what the step took out of it.

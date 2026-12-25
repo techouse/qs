@@ -1187,9 +1187,11 @@ final class Utils {
               continue;
             }
             if (currentTarget is Set) {
-              budget?.read(currentTarget, currentTarget.length);
-              final Set<dynamic> merged = Set<dynamic>.of(currentTarget)
-                ..add(currentSource);
+              final Set<dynamic> merged = Set<dynamic>.of(currentTarget);
+              // The copy tells how many were read. The set may be of a class of
+              // the caller that has no length.
+              budget?.read(currentTarget, merged.length);
+              merged.add(currentSource);
               stack.removeLast();
               frame.onResult(merged);
               continue;
