@@ -647,6 +647,54 @@ int _limitFor(
   throw StateError('nothing was thrown');
 }
 
+/// A set of the caller that does not say its length.
+class _NoLength extends SetBase<dynamic> {
+  @override
+  Iterator<dynamic> get iterator => ['q', 'r'].iterator;
+
+  @override
+  int get length => throw UnsupportedError('length');
+
+  @override
+  bool contains(final Object? element) => toSet().contains(element);
+
+  @override
+  dynamic lookup(final Object? element) => toSet().lookup(element);
+
+  @override
+  Set<dynamic> toSet() => {'q', 'r'};
+
+  @override
+  bool add(final dynamic value) => throw UnsupportedError('add');
+
+  @override
+  bool remove(final Object? value) => throw UnsupportedError('remove');
+}
+
+/// A list of the caller that counts how often its length is read.
+class _LengthReads extends ListBase<dynamic> {
+  int reads = 0;
+
+  @override
+  Iterator<dynamic> get iterator => ['q', 'r'].iterator;
+
+  @override
+  int get length {
+    reads++;
+    return 2;
+  }
+
+  @override
+  set length(final int value) => throw UnsupportedError('length');
+
+  @override
+  dynamic operator [](final int index) => ['q', 'r'][index];
+
+  @override
+  void operator []=(final int index, final dynamic value) =>
+      throw UnsupportedError('[]=');
+}
+
 /// An iterable of the caller that does not support `map`.
 class _IteratorOnly extends IterableBase<dynamic> {
   @override
@@ -1563,6 +1611,20 @@ void main() {
     final List<String> list = List<String>.filled(1000, 'v');
     String repeated(final int uses, final String Function(int) pair) =>
         List<String>.generate(uses, pair).join('&');
+
+    test('does not ask the class of the caller for a length to count', () {
+      expect(QS.decode({'a[]': _NoLength()}), {
+        'a': ['q', 'r'],
+      });
+
+      for (final int listLimit in [0, 20]) {
+        final _LengthReads list = _LengthReads();
+        QS.decode('a[]y=S', _decoding({'S': list}, listLimit: listLimit));
+
+        // Copying the list reads it once.
+        expect(list.reads, 1, reason: 'listLimit: $listLimit');
+      }
+    });
 
     test('lets through exactly 100,000 entries, and not 101,000', () {
       for (final int listLimit in [20, 10000000]) {

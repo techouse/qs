@@ -938,9 +938,13 @@ extension _$Decode on QS {
                 );
           // The elements of a list, set or other iterable are copied.
           if (budget != null && leaf is Iterable) {
-            final Iterable<dynamic> read =
-                lazy ? combineLeaf as List<dynamic> : leaf;
-            budget.readCopy(leaf, obj as Object, read.length);
+            // How many were read is taken from what was built, as an overflow map
+            // keeps the last index of it: asking [leaf] would run the code of a
+            // caller's own class.
+            final int read = obj is List
+                ? obj.length
+                : Utils.getOverflowIndex(obj as Map)!.toInt() + 1;
+            budget.readCopy(leaf, obj as Object, read);
           }
         }
       } else {
