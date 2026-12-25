@@ -1365,14 +1365,14 @@ void main() {
     }
 
     test('has its keys and each returned container once', () {
-      // 5 and 1 for the keys, 8 for the values read until it is refused, 3 for
-      // the list however often it is returned.
+      // 6 for the three keys, 13 for the values, those not read yet too, and 3
+      // for the list however often it is returned.
       expect(
         limitOf(
           'abc=S&de=S&q=vwxyz${'&de=S' * 10}',
           _returning(['x', 'y', 'z']),
         ),
-        17,
+        22,
       );
     });
 
@@ -1413,8 +1413,8 @@ void main() {
         'q',
       ];
 
-      // The key, 5 in the lists and 4 values.
-      expect(limitOf('a=S&a=S&a=S&a=S&a=S&a=S&a=S', _returning(nested)), 10);
+      // The key, 5 in the lists and 7 values.
+      expect(limitOf('a=S&a=S&a=S&a=S&a=S&a=S&a=S', _returning(nested)), 13);
     });
 
     test('has a lazy list once it is read', () {
@@ -1438,6 +1438,120 @@ void main() {
         // The key, 3 in the list and 5 values.
         10,
       );
+    });
+  });
+
+  group('decode merge limit input size of what is not read yet', () {
+    int limitOf(final String query, final DecodeOptions options) {
+      MergeBudget.floor = 0;
+      MergeBudget.factor = 1;
+      try {
+        QS.decode(query, options);
+      } on RangeError catch (error) {
+        return int.parse(
+          RegExp(r'more than (\d+)').firstMatch('${error.message}')!.group(1)!,
+        );
+      }
+      throw StateError('nothing was thrown');
+    }
+
+    String uses(final int count) => List<String>.filled(count, 'a=S').join('&');
+
+    test('has its keys, so that their place is all one', () {
+      final DecodeOptions options = _returning(List<String>.filled(5000, 'v'));
+      final String key = 'k' * 20000;
+
+      expect(
+        QS.decode('$key=v&${uses(25)}', options)['a'],
+        hasLength(125000),
+      );
+      expect(
+        QS.decode('${uses(25)}&$key=v', options)['a'],
+        hasLength(125000),
+      );
+    });
+
+    test('has its values and comma items, so that their place is all one', () {
+      final DecodeOptions options =
+          _returning(List<String>.filled(5000, 'v'), comma: true)
+              .copyWith(listLimit: 1000000, parameterLimit: double.infinity);
+      for (final String other in [
+        'b=1${'&b=1' * 20000}',
+        'b=1${',1' * 20000}',
+        'b${'&b' * 20000}',
+      ]) {
+        final String name = other.substring(0, 7);
+        for (final String query in [
+          '$other&${uses(25)}',
+          '${uses(25)}&$other',
+        ]) {
+          expect(
+            QS.decode(query, options)['a'],
+            hasLength(125000),
+            reason: name,
+          );
+        }
+      }
+    });
+
+    test('has each key once, and neither the sentinel nor an empty key', () {
+      expect(
+        limitOf(
+          '${uses(20)}&bbbb=1&bbbb=2&utf8=%E2%9C%93&[c=]=3&=4',
+          _returning(['x', 'v', 'u']).copyWith(charsetSentinel: true),
+        ),
+        // 'a', 'bbbb' and '[c=]', 23 values and 3 in the list.
+        9 + 23 + 3,
+      );
+    });
+
+    test('has the items of a comma value only when comma splits it', () {
+      for (final (bool comma, int items) in [(true, 3), (false, 1)]) {
+        expect(
+          limitOf(
+            '${uses(5)}&b=1,2,3',
+            _returning(['x', 'v', 'u'], comma: comma),
+          ),
+          // The two keys, 5 values of 'a', the items of 'b' and the list.
+          2 + 5 + items + 3,
+          reason: 'comma: $comma',
+        );
+      }
+    });
+
+    test('takes its keys without decoding them', () {
+      final List<String> keys = [];
+      final List<String> list = List<String>.filled(60000, 'v');
+      final DecodeOptions options = DecodeOptions(
+        listLimit: 10000000,
+        decoder: (value, {charset, kind}) {
+          if (kind == DecodeKind.key) keys.add(value!);
+          return value == 'L' ? list : value;
+        },
+      );
+      MergeBudget.factor = 1;
+
+      expect(
+        () => QS.decode('a=L&a=L&b=1&c=2', options),
+        _throwsMergeLimit,
+      );
+      expect(keys, ['a', 'a']);
+    });
+
+    test('has no container that the decoder has not returned yet', () {
+      final List<String> list = List<String>.filled(5000, 'v');
+      final List<String> large = List<String>.filled(20000, 'v');
+      final DecodeOptions options = DecodeOptions(
+        listLimit: 10000000,
+        decoder: (value, {charset, kind}) =>
+            switch (value) { 'S' => list, 'B' => large, _ => value },
+      );
+
+      expect(
+        QS.decode('b=B&${uses(25)}', options)['a'],
+        hasLength(125000),
+      );
+      expect(() => QS.decode('${uses(25)}&b=B', options), _throwsMergeLimit);
     });
   });
 

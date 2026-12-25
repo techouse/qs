@@ -51,6 +51,17 @@ final class MergeBudget {
   /// The size of what has been measured of the input so far.
   int _size = 0;
 
+  /// For a query string: what all its keys and values add to the input size,
+  /// those not read yet included. Asked only when the count is about to pass
+  /// the limit, so that the place of a key does not change it.
+  int Function()? wholeQuery;
+
+  /// What [wholeQuery] said.
+  int? _wholeQuery;
+
+  /// The part of [_size] that is keys and values of a query string.
+  int _query = 0;
+
   /// The `Map` input, until it is measured.
   Map<String, dynamic>? _input;
 
@@ -69,11 +80,16 @@ final class MergeBudget {
   bool get hasReturned => _returned != null;
 
   /// Adds a top-level key read from a query string to the input size.
-  void addKey(final String key) => _size += key.length;
+  void addKey(final String key) => _addQuery(key.length);
 
   /// Adds [count] values read from a query string to the input size: every
   /// value, and every item of a comma value, may be merged as one entry.
-  void addValues(final int count) => _size += count;
+  void addValues(final int count) => _addQuery(count);
+
+  void _addQuery(final int size) {
+    _size += size;
+    _query += size;
+  }
 
   /// Notes a container the decoder returned for a value of a query string.
   void returned(final Object container) {
@@ -218,7 +234,8 @@ final class MergeBudget {
   /// string with the items of its comma values, the entries of each distinct
   /// container as the caller or the decoder gave it and, when the strings of a
   /// `Map` input are split, the further items of each top-level string. Lists
-  /// that decode made are no part of it.
+  /// that decode made are no part of it. Those a decoder has yet to return, and
+  /// lazy values not read yet, are not in it yet.
   ///
   /// What was measured before is not measured again.
   int _measure() {
@@ -257,6 +274,8 @@ final class MergeBudget {
         _size += length;
       } catch (_) {}
     }
-    return _size;
+    final int Function()? whole = wholeQuery;
+    if (whole == null) return _size;
+    return _size + max(0, (_wholeQuery ??= whole()) - _query);
   }
 }

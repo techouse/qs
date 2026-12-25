@@ -226,6 +226,30 @@ extension _$Decode on QS {
     return out;
   }
 
+  /// What all of [parts] add to the input size of the merge limit: the length of
+  /// each distinct key as it is written, one for each value, and one for each
+  /// further item of a comma value. No decoder is called for it.
+  static int _querySize(
+    final List<String> parts,
+    final int skipIndex, {
+    required final int Function(int index) splitPosition,
+    required final bool comma,
+  }) {
+    final Set<String> keys = <String>{};
+    int size = 0;
+    for (int i = 0; i < parts.length; i++) {
+      if (i == skipIndex) continue;
+      final String part = parts[i];
+      final int pos = splitPosition(i);
+      if (pos == 0) continue;
+      final String key = pos == -1 ? part : part.substring(0, pos);
+      if (keys.add(key)) size += key.length;
+      size++;
+      if (comma && pos != -1) size += ','.allMatches(part, pos + 1).length;
+    }
+    return size;
+  }
+
   /// Tokenizes the raw query-string into a flat key→value map before any
   /// structural reconstruction. Handles:
   /// - query prefix removal (`?`), and kind‑aware decoding via `DecodeOptions.decodeKey` /
@@ -313,6 +337,29 @@ extension _$Decode on QS {
       }
     }
 
+    // Where the part at [index] splits into key and value, or -1 when it is a
+    // bare key. `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a
+    // group that opens before the first `=`; an encoded bracket after it is
+    // data.
+    int splitPosition(final int index) {
+      final String part = parts[index];
+      final int equalsPos = part.indexOf('=');
+      final int bracketEqualsPos = part.indexOf(']=');
+      return bracketEqualsPos == -1 ||
+              bracketEqualsPos + 1 == equalsPos ||
+              (part.lastIndexOf('[', equalsPos) == -1 &&
+                  !hasLiteralBracketEquals(index))
+          ? equalsPos
+          : bracketEqualsPos + 1;
+    }
+
+    budget.wholeQuery = () => _querySize(
+          parts,
+          skipIndex,
+          splitPosition: splitPosition,
+          comma: options.comma,
+        );
+
     // 5) Parse each `key=value` pair, honoring bracket-`]=` short-circuit for speed.
     final Map<String, dynamic> obj = {};
     copiedContainers.add(obj);
@@ -333,16 +380,7 @@ extension _$Decode on QS {
 
       final String part = parts[i];
 
-      // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group
-      // that opens before the first `=`; an encoded bracket after it is data.
-      final int equalsPos = part.indexOf('=');
-      final int bracketEqualsPos = part.indexOf(']=');
-      final int pos = bracketEqualsPos == -1 ||
-              bracketEqualsPos + 1 == equalsPos ||
-              (part.lastIndexOf('[', equalsPos) == -1 &&
-                  !hasLiteralBracketEquals(i))
-          ? equalsPos
-          : bracketEqualsPos + 1;
+      final int pos = splitPosition(i);
 
       // `[]` belongs to the key, so anchor strictly at the key/value split point
       // (after %5B/%5D normalization) and do not gate on `options.parseLists`.
