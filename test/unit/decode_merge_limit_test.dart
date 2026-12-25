@@ -1617,6 +1617,22 @@ void main() {
         'a': ['q', 'r'],
       });
 
+      final Set<dynamic> set = _NoLength();
+      expect(QS.decode({'a': set, '[a]': 'x'}), {
+        'a': {'q', 'r', 'x'},
+      });
+      expect(
+        QS.decode({
+          'a[k]': set,
+          'a': {'k': 'x'},
+        }),
+        {
+          'a': {
+            'k': {'q', 'r', 'x'},
+          },
+        },
+      );
+
       for (final int listLimit in [0, 20]) {
         final _LengthReads list = _LengthReads();
         QS.decode('a[]y=S', _decoding({'S': list}, listLimit: listLimit));
