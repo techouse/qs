@@ -119,9 +119,9 @@ extension _$Decode on QS {
     if (options.throwOnLimitExceeded && Utils.isOverflow(a)) {
       Utils.throwListLimitExceeded(options.listLimit);
     }
-    final bool lazy = a is Iterable && a is! List && a is! Set;
-    if (lazy) a = _materialize(a, budget);
     // Also a set, as one of the caller may have no length.
+    final bool materializedA = a is Iterable && a is! List;
+    if (materializedA) a = _materialize(a, budget);
     if (b is Iterable && b is! List) b = _materialize(b, budget);
     final bool overflow = Utils.isOverflow(a);
     final int heldA = a is Iterable
@@ -136,7 +136,7 @@ extension _$Decode on QS {
     // A map joins as one element, which is one entry however much it holds.
     int entries = b is Map ? 1 : heldB;
     // What is appended to in place is not read again.
-    if (overflow ? Utils.scansToAppend(a) : lazy || !inPlace) {
+    if (overflow ? Utils.scansToAppend(a) : materializedA || !inPlace) {
       entries += heldA;
     }
     budget.spend(entries);
@@ -169,8 +169,11 @@ extension _$Decode on QS {
     final Iterable<dynamic> value,
     final MergeBudget budget,
   ) {
-    // Not `toList`: it keeps the element type, and this list is appended to.
-    final List<dynamic> list = List<dynamic>.of(value);
+    // Iterate without asking for `length`: `List.of` asks `SetBase` for it on
+    // the Dart VM, and a caller's own set may throw there.
+    final List<dynamic> list = <dynamic>[
+      for (final dynamic item in value) item
+    ];
     budget.size(value, list.length, list);
     budget.built(list, budget.entries(value, list.length));
     return list;

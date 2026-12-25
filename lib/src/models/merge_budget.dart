@@ -189,7 +189,8 @@ final class MergeBudget {
 
   int _heldBy(final Object? value) => switch (value) {
         Map() => entries(value, _lengthOf(value)),
-        List() || Set() => entries(value!, _lengthOf(value)),
+        List() => entries(value, _lengthOf(value)),
+        Set() => entries(value, _lengths[value] ?? _lengthOf(value)),
         Iterable() => _lengths[value] ?? _all,
         _ => 0,
       };
@@ -214,7 +215,7 @@ final class MergeBudget {
     if (_isOwn(container)) return;
     final bool lazy =
         container is! Map && container is! List && container is! Set;
-    if (lazy) _lengths[container] = entries;
+    if (lazy || container is Set) _lengths[container] = entries;
     if (!(_read ??= Set<Object>.identity()).add(container)) {
       shared = true;
     } else if (lazy) {

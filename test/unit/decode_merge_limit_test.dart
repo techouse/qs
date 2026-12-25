@@ -94,8 +94,12 @@ class _Same {
 
 /// A set of the caller that does not say its length.
 class _NoLength extends SetBase<dynamic> {
+  _NoLength([this._items = const {'q', 'r'}]);
+
+  final Set<dynamic> _items;
+
   @override
-  Iterator<dynamic> get iterator => ['q', 'r'].iterator;
+  Iterator<dynamic> get iterator => _items.iterator;
 
   @override
   int get length => throw UnsupportedError('length');
@@ -107,7 +111,7 @@ class _NoLength extends SetBase<dynamic> {
   dynamic lookup(final Object? element) => toSet().lookup(element);
 
   @override
-  Set<dynamic> toSet() => {'q', 'r'};
+  Set<dynamic> toSet() => {..._items};
 
   @override
   bool add(final dynamic value) => throw UnsupportedError('add');
@@ -961,17 +965,63 @@ void main() {
       });
     });
 
-    // The Dart VM asks for the length where it copies a set into a list.
-    test('a repeated key with such a set on the web', () {
+    test('a repeated [] key with a set that does not say its length', () {
       final DecodeOptions options = _underBrackets(_NoLength());
 
       expect(QS.decode('K=x&K=S', options), {
         'a': ['x', 'q', 'r'],
       });
-      expect(QS.decode('c=x&c=S', options), {
-        'c': ['x', 'q', 'r'],
-      });
-    }, testOn: 'browser');
+    });
+
+    test('a repeated key with a set that does not say its length', () {
+      final DecodeOptions options =
+          _decoding({'S': _NoLength()}, listLimit: 20);
+
+      for (final (String query, List<String> expected) in [
+        ('a=S&a', ['q', 'r', '']),
+        ('a=x&a=S', ['x', 'q', 'r']),
+        ('a=x&a=y&a=S', ['x', 'y', 'q', 'r']),
+        ('a=x&a[]=y&a=S', ['x', 'q', 'r', 'y']),
+      ]) {
+        expect(QS.decode(query, options), {'a': expected}, reason: query);
+      }
+      expect(
+        QS.decode('${_times('a=p', 21)}&a=S', options)['a'],
+        allOf(isA<Map>(), hasLength(23), containsPair('22', 'r')),
+      );
+    });
+
+    test('a repeated set that does not say its length, up to the limit', () {
+      final DecodeOptions options = _decoding(
+        {
+          'S': _NoLength({..._list(5000)}),
+        },
+        listLimit: 20,
+      );
+
+      expect(
+        QS.decode('${_times('a=p', 21)}&${_times('a=S', 10)}', options)['a'],
+        hasLength(50021),
+      );
+      expect(
+        () => QS.decode('${_times('a=p', 21)}&${_times('a=S', 30)}', options),
+        _throwsMergeLimit,
+      );
+    });
+
+    test('many texts merged with an empty set that does not say its length',
+        () {
+      final DecodeOptions options =
+          _decoding({'S': _NoLength(const {})}, listLimit: 20);
+
+      expect(
+        QS.decode(
+          'q=S&r=S&a=S&${_times('[a]=v', 500)}&${List<String>.generate(250, (final int i) => 'a[k$i]=w').join('&')}',
+          options,
+        )['a'],
+        hasLength(750),
+      );
+    });
 
     test('a set merged with a value that does not say its length', () {
       final Set<dynamic> set = _NoLength();
