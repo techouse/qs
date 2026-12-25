@@ -943,6 +943,24 @@ void main() {
       });
     });
 
+    test('more than 100,000 values of its own next to a repeated container',
+        () {
+      final Map<String, dynamic> empty = <String, dynamic>{};
+      final DecodeOptions options = _decoding(
+        {'E': empty},
+        listLimit: 2,
+        comma: true,
+      ).copyWith(parameterLimit: double.infinity);
+
+      for (final String part in ['a=1,2,3', 'a=E']) {
+        expect(
+          () => QS.decode('e=E&f=E&${_times(part, 110000)}', options),
+          returnsNormally,
+          reason: part,
+        );
+      }
+    });
+
     test('exactly 100,000 entries, and not 101,000', () {
       final List<String> list = _list(1000);
 
@@ -1574,32 +1592,41 @@ void main() {
       );
     });
 
-    test('has the keys before the first decoder container', () {
-      expect(sizeOf('aaa=1&${_times('b=S', 5)}', _decoding({'S': _list(2)})),
-          4 + 2);
+    test('has the keys and values before the first decoder container', () {
+      expect(sizeOf('aaa=1&${_times('b=S', 5)}', _decoding({'S': _list(20)})),
+          4 + 6 + 20);
     });
 
-    test('has the keys and each decoder container once', () {
+    test('has the keys, the values and each decoder container once', () {
       expect(
         sizeOf(
           'aa=S&aa=S&aa=S&b=1',
-          _decoding({
-            'S': ['x', 'v', 'u'],
-          }),
+          _decoding({'S': _list(30)}),
         ),
-        3 + 3,
+        3 + 4 + 30,
+      );
+    });
+
+    test('has the items of a comma value of a query string', () {
+      expect(
+        sizeOf(
+          'b=1,2,3&${_times('a=S', 4)}&c',
+          _decoding({'S': _list(30)}, listLimit: 100, comma: true),
+        ),
+        // Three keys, six values and two further items, and the list.
+        3 + 6 + 2 + 30,
       );
     });
 
     test('has a lazy iterable once it is read', () {
       expect(
         sizeOf(
-          'a=S&a=S',
+          'a=S&a=S&a=S',
           _decoding({
-            'S': Iterable<String>.generate(3, (final int i) => '$i'),
+            'S': Iterable<String>.generate(30, (final int i) => '$i'),
           }),
         ),
-        1 + 3,
+        1 + 3 + 30,
       );
     });
 
@@ -1609,40 +1636,47 @@ void main() {
           'a=S&b=S&c=S&d=S',
           _decoding(
             {
-              'S': Iterable<String>.generate(3, (final int i) => '$i'),
+              'S': Iterable<String>.generate(30, (final int i) => '$i'),
             },
             listLimit: 2,
             comma: true,
           ),
         ),
-        4 + 3,
+        4 + 4 + 30,
       );
     });
 
     test('has a lazy iterable whose entries are turned into text', () {
       expect(
         sizeOf(
-          'b=T&c=T&a=Y&${_times('a=T', 60)}',
+          'b=T&c=T&a=Y&${_times('a=T', 60)}&${_times('d=S', 4)}',
           _decoding(
             {
+              'S': _list(300),
               'Y': Iterable<String>.generate(30, (final int i) => '$i'),
             },
             listLimit: 100,
             entities: true,
           ),
         ),
-        3 + 1 + 30,
+        4 + 67 + 1 + 30 + 300,
       );
     });
 
     test('has an overflow map of the decoder as it was given', () {
       final Object over = QS.decode('o[25]=x')['o'] as Object;
       MergeBudget.floor = 100;
+      MergeBudget.factor = 1;
 
+      // 113 values and few other entries, and 330 are counted. The map grows to
+      // more than that.
       expect(
         () => QS.decode(
-          'b=T&c=T&a=O&${_times('a=T', 110)}',
-          _decoding({'O': over}),
+          'b=T&c=T&a=O&${_times('a=S', 110)}',
+          _decoding({
+            'O': over,
+            'S': ['x', 'v', 'u'],
+          }),
         ),
         _throwsMergeLimit,
       );
@@ -1663,12 +1697,10 @@ void main() {
       expect(
         sizeOf(
           '${_times('a=S', 5)}&bbbb=1&bbbb=2&utf8=%E2%9C%93&[c=]=3',
-          _decoding({
-            'S': ['x', 'v', 'u'],
-          }).copyWith(charsetSentinel: true),
+          _decoding({'S': _list(30)}).copyWith(charsetSentinel: true),
         ),
-        // 'a', 'bbbb' and '[c=]'
-        9 + 3,
+        // 'a', 'bbbb' and '[c=]', the values and the list
+        9 + 8 + 30,
       );
     });
 

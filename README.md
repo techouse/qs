@@ -514,9 +514,9 @@ the custom decoder. Scalar fields and explicitly allowed empty lists (`a[]=` wit
 `allowEmptyLists: true`) still succeed when `listLimit <= 0`.
 
 [decode] throws [RangeError] when merging or copying repeated references to one `Map` or `Iterable` visits too many
-entries: more than 100,000 and more than ten times the size of the input (its key lengths, the entries of each
-container, counted once as given and, with `comma`, the items after the first of each top-level string of a `Map`
-input). A container that a custom decoder returns later in the query, and a lazy iterable that has not been read yet,
+entries: more than 100,000 and more than ten times the size of the input (its key lengths, one for each value of a
+query string, the entries of each container, counted once as given and, with `comma`, the items after the first of a
+comma value in a query string or of a top-level string of a `Map` input). A container that a custom decoder returns later in the query, and a lazy iterable that has not been read yet,
 are not part of that size yet. This concerns a `Map` input and values returned by a custom decoder, and does not depend
 on [DecodeOptions.throwOnLimitExceeded].
 

@@ -292,19 +292,27 @@ extension _$Decode on QS {
     return bracketEqualsPos == -1 ? part.indexOf('=') : bracketEqualsPos + 1;
   }
 
-  /// The lengths of the distinct keys of [parts] as they are written, which the
-  /// merge limit takes for those it has not read: no decoder is called for it.
-  static int _keyLengths(final List<String> parts, final int skipIndex) {
+  /// What all of [parts] add to the input size of the merge limit: the length of
+  /// each distinct key as it is written, one for each value, as each may be
+  /// merged as one entry, and one for each further item of a comma value. No
+  /// decoder is called for it.
+  static int _querySize(
+    final List<String> parts,
+    final int skipIndex, {
+    required final bool comma,
+  }) {
     final Set<String> keys = <String>{};
-    int length = 0;
+    int size = 0;
     for (int i = 0; i < parts.length; i++) {
       if (i == skipIndex) continue;
       final String part = parts[i];
       final int pos = _splitPosition(part);
       final String key = pos == -1 ? part : part.substring(0, pos);
-      if (keys.add(key)) length += key.length;
+      if (keys.add(key)) size += key.length;
+      size++;
+      if (comma && pos != -1) size += ','.allMatches(part, pos + 1).length;
     }
-    return length;
+    return size;
   }
 
   /// Tokenizes the raw query-string into a flat key→value map before any
@@ -372,7 +380,8 @@ extension _$Decode on QS {
       }
     }
 
-    budget.wholeQuery = () => _keyLengths(parts, skipIndex);
+    budget.wholeQuery =
+        () => _querySize(parts, skipIndex, comma: options.comma);
 
     // 5) Parse each `key=value` pair, honoring bracket-`]=` short-circuit for speed.
     final Map<String, dynamic> obj = {};

@@ -55,9 +55,9 @@ final class MergeBudget {
   /// The size of what has been measured of the input so far.
   int _size = 0;
 
-  /// For a query string: what all its keys add to the input size, those not
-  /// read yet included. Asked only when the count is about to pass the limit,
-  /// so that the place of a key does not change it.
+  /// For a query string: what all its keys and values add to the input size,
+  /// those not read yet included. Asked only when the count is about to pass
+  /// the limit, so that the place of a key does not change it.
   int Function()? wholeQuery;
 
   /// What [wholeQuery] said.
@@ -289,11 +289,12 @@ final class MergeBudget {
     }
   }
 
-  /// The input size: the length of each top-level key, the entries of each
-  /// distinct container as the caller or the decoder gave it and, when the
-  /// strings of a `Map` input are split, the further items of each top-level
-  /// string. Containers that decode built are no part of it. Those a decoder
-  /// has yet to return, and lazy values not read yet, are not in it yet.
+  /// The input size: the length of each top-level key, the values of a query
+  /// string with the items of its comma values, the entries of each distinct
+  /// container as the caller or the decoder gave it and, when the strings of a
+  /// `Map` input are split, the further items of each top-level string.
+  /// Containers that decode built are no part of it. Those a decoder has yet to
+  /// return, and lazy values not read yet, are not in it yet.
   ///
   /// What was measured before is not measured again.
   int _measure() {
