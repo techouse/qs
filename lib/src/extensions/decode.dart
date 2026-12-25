@@ -604,7 +604,7 @@ extension _$Decode on QS {
     // Spares ordinary input the type tests.
     if (!budget.hasReturned) return false;
     final bool now = switch (value) {
-      Iterable<dynamic>() => budget.copied(value, value.length),
+      Iterable<dynamic>() => budget.copied(value, _lengthOf(value)),
       Map<dynamic, dynamic>() => budget.copied(
           value,
           Utils.isOverflow(value) ? value.length : 1,
@@ -612,6 +612,16 @@ extension _$Decode on QS {
       _ => false,
     };
     return now || budget.isCounted(value);
+  }
+
+  /// A class of the caller may have no length. Compiled to JavaScript, the copy
+  /// does not need it, so counting must not fail. Such a value counts nothing.
+  static int _lengthOf(final Iterable<dynamic> value) {
+    try {
+      return value.length;
+    } catch (_) {
+      return 0;
+    }
   }
 
   static List<dynamic> _materializeLazyIterable(

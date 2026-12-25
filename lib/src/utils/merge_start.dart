@@ -183,8 +183,13 @@ extension _MergeStart on _MergeSession {
     }
 
     if (currentTarget is Set) {
-      final Set<dynamic> merged = <dynamic>{
-        for (final dynamic el in currentTarget)
+      // Counted as they are read: a set of the caller may have no length, and
+      // may tell elements apart that the copy holds for equal.
+      int read = 0;
+      final Set<dynamic> merged = <dynamic>{};
+      for (final dynamic el in currentTarget) {
+        read++;
+        merged.add(
           _resolveReplacement(
             copiedContainers != null &&
                     el is Object &&
@@ -195,10 +200,9 @@ extension _MergeStart on _MergeSession {
                     : el,
             widenedReplacements,
           ),
-      };
-      // The copy tells how many were read. The set may be of a class of the
-      // caller that has no length.
-      budget?.read(currentTarget, merged.length);
+        );
+      }
+      budget?.read(currentTarget, read);
       merged.add(currentSource);
       copiedContainers?.add(merged);
       stack.removeLast();

@@ -647,6 +647,15 @@ int _limitFor(
   throw StateError('nothing was thrown');
 }
 
+/// Equal to every other of its kind, though a set may hold several.
+class _Same {
+  @override
+  bool operator ==(final Object other) => other is _Same;
+
+  @override
+  int get hashCode => 1;
+}
+
 /// A set of the caller that does not say its length.
 class _NoLength extends SetBase<dynamic> {
   @override
@@ -1640,6 +1649,27 @@ void main() {
         // Copying the list reads it once on the VM, and not at all on the web.
         expect(list.reads, lessThan(2), reason: 'listLimit: $listLimit');
       }
+    });
+
+    // The Dart VM asks for the length where it copies a set into a list.
+    test('does not ask a set of the decoder for a length on the web', () {
+      final DecodeOptions options = _decoding({'S': _NoLength()});
+
+      expect(QS.decode('c=x&c=S', options), {
+        'c': ['x', 'q', 'r'],
+      });
+    }, testOn: 'browser');
+
+    test('counts every element read of a set, also those equal in its copy',
+        () {
+      final Set<dynamic> set = Set<dynamic>.identity()
+        ..addAll(List<_Same>.generate(1000, (_) => _Same()));
+      Map<String, dynamic> input(final int uses) => {
+            for (int i = 0; i < uses; i++) ...{'p$i': set, '[p$i]': 'x'},
+          };
+
+      expect(() => QS.decode(input(50)), returnsNormally);
+      expect(() => QS.decode(input(150)), _throwsMergeLimit);
     });
 
     test('lets through exactly 100,000 entries, and not 101,000', () {
