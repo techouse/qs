@@ -1621,8 +1621,8 @@ void main() {
         final _LengthReads list = _LengthReads();
         QS.decode('a[]y=S', _decoding({'S': list}, listLimit: listLimit));
 
-        // Copying the list reads it once.
-        expect(list.reads, 1, reason: 'listLimit: $listLimit');
+        // Copying the list reads it once on the VM, and not at all on the web.
+        expect(list.reads, lessThan(2), reason: 'listLimit: $listLimit');
       }
     });
 
