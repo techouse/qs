@@ -1254,23 +1254,25 @@ final class Utils {
                 continue;
               }
               final bool copySourceElements = copyMemo != null;
-              final Map<String, dynamic> sourceMap = <String, dynamic>{
-                for (final (int i, dynamic item)
-                    in (budget?.watched(currentSource) ?? currentSource)
-                        .indexed)
-                  if (item is! Undefined)
-                    i.toString(): copySourceElements
-                        ? copyInputValue(
-                            item,
-                            copyMemo,
-                            copiedContainers,
-                            budget,
-                          )
-                        : item,
-              };
-              // Counted by the step that merges the map.
+              final Map<String, dynamic> sourceMap = <String, dynamic>{};
+              int read = 0;
+              for (final dynamic item
+                  in budget?.watched(currentSource) ?? currentSource) {
+                final int i = read++;
+                if (item is! Undefined) {
+                  sourceMap[i.toString()] = copySourceElements
+                      ? copyInputValue(
+                          item,
+                          copyMemo,
+                          copiedContainers,
+                          budget,
+                        )
+                      : item;
+                }
+              }
+              // What was kept is counted by the step that merges the map.
               if (budget != null) {
-                budget.note(currentSource, sourceMap.length);
+                budget.noteKept(currentSource, read, sourceMap.length);
                 budget.built(
                   sourceMap,
                   budget.entries(currentSource, sourceMap.length),
@@ -1364,26 +1366,32 @@ final class Utils {
             if (currentSource is Iterable) {
               final bool copySourceElements =
                   copyMemo != null && currentSource is! List;
+              int read = 0;
               final List<dynamic> merged = currentSource is List
                   ? <dynamic>[currentTarget, ...currentSource]
-                  : <dynamic>[
-                      currentTarget,
-                      for (final dynamic item
-                          in budget?.watched(currentSource) ?? currentSource)
-                        if (item is! Undefined)
-                          copySourceElements
-                              ? copyInputValue(
-                                  item,
-                                  copyMemo,
-                                  copiedContainers,
-                                  budget,
-                                )
-                              : item,
-                    ];
+                  : <dynamic>[currentTarget];
+              if (currentSource is! List) {
+                for (final dynamic item
+                    in budget?.watched(currentSource) ?? currentSource) {
+                  read++;
+                  if (item is! Undefined) {
+                    merged.add(
+                      copySourceElements
+                          ? copyInputValue(
+                              item,
+                              copyMemo,
+                              copiedContainers,
+                              budget,
+                            )
+                          : item,
+                    );
+                  }
+                }
+              }
               if (budget != null) {
                 currentSource is List
                     ? _readList(currentSource, budget)
-                    : budget.read(currentSource, merged.length - 1);
+                    : budget.readKept(currentSource, read, merged.length - 1);
               }
               stack.removeLast();
               frame.onResult(_enforceListLimit(merged, frame.options));
@@ -1411,8 +1419,10 @@ final class Utils {
             );
             final bool copyTargetElements =
                 copyMemo != null && currentTarget is! List;
+            int read = 0;
             for (final (int i, dynamic item)
                 in (budget?.watched(currentTarget) ?? currentTarget).indexed) {
+              read = i + 1;
               if (item is! Undefined) {
                 mergeTarget[i.toString()] = copyTargetElements
                     ? copyInputValue(item, copyMemo, copiedContainers, budget)
@@ -1422,7 +1432,7 @@ final class Utils {
             if (budget != null) {
               currentTarget is List
                   ? _readList(currentTarget, budget)
-                  : budget.read(currentTarget, mergeTarget.length);
+                  : budget.readKept(currentTarget, read, mergeTarget.length);
               budget.read(currentSource, currentSource.length);
             }
             if (currentTarget is List && isConflict(currentTarget)) {

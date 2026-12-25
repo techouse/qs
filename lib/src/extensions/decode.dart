@@ -555,22 +555,28 @@ extension _$Decode on QS {
           // so preserve it instead of re-wrapping into a list.
           obj = leaf;
         } else {
-          final dynamic combineLeaf =
-              copyMemo != null && leaf is Iterable && leaf is! List
-                  ? <dynamic>[
-                      for (final dynamic item in budget?.watched(leaf) ?? leaf)
-                        Utils.copyInputValue(
-                          item,
-                          copyMemo,
-                          copiedContainers,
-                          budget,
-                        ),
-                    ]
-                  : leaf;
-          // Where the length is at hand, count before copying.
-          final bool sized = leaf is List || leaf is Set;
-          if (budget != null && sized) {
-            budget.copying(leaf as Object, (leaf as Iterable).length);
+          final bool lazy = leaf is Iterable && leaf is! List && leaf is! Set;
+          // A lazy value is also read into a list to be counted: what combining
+          // keeps of it does not tell how many elements were read.
+          final dynamic combineLeaf = leaf is Iterable &&
+                  leaf is! List &&
+                  (copyMemo != null || (lazy && budget != null))
+              ? <dynamic>[
+                  for (final dynamic item in budget?.watched(leaf) ?? leaf)
+                    copyMemo == null
+                        ? item
+                        : Utils.copyInputValue(
+                            item,
+                            copyMemo,
+                            copiedContainers,
+                            budget,
+                          ),
+                ]
+              : leaf;
+          if (budget != null && leaf is Iterable) {
+            final Iterable<dynamic> read =
+                lazy ? combineLeaf as List<dynamic> : leaf;
+            budget.copying(leaf, read.length, read);
           }
           obj = options.allowEmptyLists &&
                   (leaf == '' || (options.strictNullHandling && leaf == null))
@@ -585,13 +591,6 @@ extension _$Decode on QS {
             final int length = obj is List ? obj.length : (obj as Map).length;
             final int held =
                 leaf is Iterable ? budget.entries(leaf, length) : 0;
-            if (held > 0 && !sized) {
-              budget.copying(
-                leaf,
-                length,
-                obj is List ? obj : (obj as Map).values,
-              );
-            }
             budget.built(obj as Object, held);
             if (held > 0) budget.counted(obj);
           }

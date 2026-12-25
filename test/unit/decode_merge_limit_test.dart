@@ -83,6 +83,30 @@ class _IteratorOnly extends IterableBase<dynamic> {
       throw UnsupportedError('map');
 }
 
+/// Five `Undefined`, which decode leaves out, and one value.
+Iterable<dynamic> _lazyHoles() => Iterable<dynamic>.generate(
+      6,
+      (final int i) => i < 5 ? _hole : 'x',
+    );
+
+/// The same in a set, which tells one `Undefined` from another.
+Set<dynamic> _setOfHoles() => Set<dynamic>.identity()
+  ..addAll([
+    // Not constant, so that each one is its own element.
+    // ignore: prefer_const_constructors
+    for (int i = 0; i < 5; i++) Undefined(),
+    'x',
+  ]);
+
+/// Decodes the keys `K` and `J` as `a[]` and `b[]`, and the value `S` as
+/// [value], so that the value reaches a `[]` segment as it is.
+DecodeOptions _underBrackets(final Object value, {final int listLimit = 100}) =>
+    DecodeOptions(
+      listLimit: listLimit,
+      decoder: (item, {charset, kind}) =>
+          const {'K': 'a[]', 'J': 'b[]'}[item] ?? (item == 'S' ? value : item),
+    );
+
 /// A decode call whose number of counted entries is known.
 typedef _Case = (String, Object Function(), DecodeOptions Function(), int);
 
@@ -617,6 +641,67 @@ final List<_Case> _cases = [
         }),
     _options,
     55,
+  ),
+  for (final (String name, Object Function() value) in [
+    ('a lazy value', _lazyHoles),
+    ('a set', _setOfHoles),
+  ]) ...[
+    (
+      'the Undefined of $name added to a value',
+      () => _counting({
+            'a': {'p': 'v'},
+            'a[p]': value(),
+          }),
+      _options,
+      6,
+    ),
+    (
+      'the Undefined of $name added to a map',
+      () => _counting({
+            'a': {
+              'p': {'q': 'v'},
+            },
+            'a[p]': value(),
+          }),
+      _options,
+      6,
+    ),
+    (
+      'the Undefined of $name that a map is added to',
+      () => _counting({
+            'a': {'p': value()},
+            'a[p]': {'q': 'v'},
+          }),
+      _options,
+      7,
+    ),
+  ],
+  (
+    'the Undefined of a lazy value under a [] key of a Map input',
+    () => _counting({'a[]': _lazyHoles()}),
+    () => _options(listLimit: 0),
+    6,
+  ),
+  (
+    'the Undefined of a lazy value under each decoded [] key',
+    () => 'K=S&J=S',
+    () => _underBrackets(_lazyHoles()),
+    12,
+  ),
+  (
+    'the Undefined of a lazy value that a [] segment takes past listLimit',
+    () => 'K=S&J=S',
+    () => _underBrackets(_lazyHoles(), listLimit: 0),
+    12,
+  ),
+  (
+    'a lazy value that yields only Undefined under a [] segment',
+    () => 'K=S&J=S',
+    () => _underBrackets(
+          Iterable<dynamic>.generate(3, (final int i) => _hole),
+          listLimit: 0,
+        ),
+    6,
   ),
 ];
 

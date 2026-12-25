@@ -216,6 +216,22 @@ final class MergeBudget {
     }
   }
 
+  /// [note] for a set or lazy value of which a step read [read] elements and
+  /// kept [kept] for a later step to count, and [spend] for those it left out,
+  /// as it does an `Undefined`: they were read all the same.
+  void noteKept(final Object container, final int read, final int kept) {
+    note(container, read);
+    // What a merge result holds of a lazy value is what was kept of it.
+    if (_lengths[container] != null) _lengths[container] = kept;
+    spend(entries(container, read) - entries(container, kept));
+  }
+
+  /// [noteKept] where no later step counts those that were kept.
+  void readKept(final Object container, final int read, final int kept) {
+    noteKept(container, read, kept);
+    spend(entries(container, kept));
+  }
+
   /// [note] and [spend] for a step that reads [container] once.
   void read(
     final Object container,
