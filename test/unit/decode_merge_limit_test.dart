@@ -83,6 +83,30 @@ class _IteratorOnly extends IterableBase<dynamic> {
       throw UnsupportedError('map');
 }
 
+/// A set of the caller that does not say its length.
+class _NoLength extends SetBase<dynamic> {
+  @override
+  Iterator<dynamic> get iterator => ['q', 'r'].iterator;
+
+  @override
+  int get length => throw UnsupportedError('length');
+
+  @override
+  bool contains(final Object? element) => toSet().contains(element);
+
+  @override
+  dynamic lookup(final Object? element) => toSet().lookup(element);
+
+  @override
+  Set<dynamic> toSet() => {'q', 'r'};
+
+  @override
+  bool add(final dynamic value) => throw UnsupportedError('add');
+
+  @override
+  bool remove(final Object? value) => throw UnsupportedError('remove');
+}
+
 /// Five `Undefined`, which decode leaves out, and one value.
 Iterable<dynamic> _lazyHoles() => Iterable<dynamic>.generate(
       6,
@@ -911,6 +935,12 @@ void main() {
       );
       expect(() => QS.decode(_times('a=L', 101), options), _throwsMergeLimit);
       expect(list, hasLength(1000));
+    });
+
+    test('a set under a [] key that does not say its length', () {
+      expect(QS.decode({'a[]': _NoLength()}), {
+        'a': ['q', 'r'],
+      });
     });
 
     test('exactly 100,000 entries, and not 101,000', () {

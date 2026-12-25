@@ -595,8 +595,9 @@ extension _$Decode on QS {
                 ]
               : leaf;
           if (budget != null && leaf is Iterable) {
-            final Iterable<dynamic> read =
-                lazy ? combineLeaf as List<dynamic> : leaf;
+            // The copy where there is one: asking a caller's own set for its
+            // length would run code that decoding a `Map` input did not need.
+            final Iterable<dynamic> read = combineLeaf as Iterable<dynamic>;
             budget.copying(leaf, read.length, read);
           }
           obj = options.allowEmptyLists &&
