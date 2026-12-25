@@ -150,6 +150,63 @@ DecodeOptions _underBrackets(final Object value, {final int listLimit = 100}) =>
           const {'K': 'a[]', 'J': 'b[]'}[item] ?? (item == 'S' ? value : item),
     );
 
+/// The cases of [value], which holds `Undefined` that decode leaves out,
+/// as it is merged.
+List<_Case> _mergedHoles(final String name, final Object Function() value) => [
+      (
+        'the Undefined of $name added to a value',
+        () => _counting({
+              'a': {'p': 'v'},
+              'a[p]': value(),
+            }),
+        _options,
+        10,
+      ),
+      (
+        'the Undefined of $name added to a map',
+        () => _counting({
+              'a': {
+                'p': {'q': 'v'},
+              },
+              'a[p]': value(),
+            }),
+        _options,
+        11,
+      ),
+      (
+        'the Undefined of $name that a map is added to',
+        () => _counting({
+              'a': {'p': value()},
+              'a[p]': {'q': 'v'},
+            }),
+        _options,
+        11,
+      ),
+    ];
+
+/// The cases of [value], which holds `Undefined` that decode leaves out,
+/// under a `[]` key.
+List<_Case> _bracketHoles(final String name, final Object Function() value) => [
+      (
+        'the Undefined of $name under a [] key of a Map input',
+        () => _counting({'a[]': value()}),
+        () => _options(listLimit: 0),
+        8,
+      ),
+      (
+        'the Undefined of $name under each decoded [] key',
+        () => 'K=S&J=S',
+        () => _underBrackets(value()),
+        13,
+      ),
+      (
+        'the Undefined of $name that a [] segment takes past listLimit',
+        () => 'K=S&J=S',
+        () => _underBrackets(value(), listLimit: 0),
+        13,
+      ),
+    ];
+
 final List<_Case> _cases = [
   (
     'a list that is copied before a list is added',
@@ -549,64 +606,11 @@ final List<_Case> _cases = [
         ),
     3,
   ),
-  for (final (String name, Object Function() value) in [
-    ('a lazy value', _lazyHoles),
-    ('a set', _setOfHoles),
-  ]) ...[
-    (
-      'the Undefined of $name added to a value',
-      () => _counting({
-            'a': {'p': 'v'},
-            'a[p]': value(),
-          }),
-      _options,
-      10,
-    ),
-    (
-      'the Undefined of $name added to a map',
-      () => _counting({
-            'a': {
-              'p': {'q': 'v'},
-            },
-            'a[p]': value(),
-          }),
-      _options,
-      11,
-    ),
-    (
-      'the Undefined of $name that a map is added to',
-      () => _counting({
-            'a': {'p': value()},
-            'a[p]': {'q': 'v'},
-          }),
-      _options,
-      11,
-    ),
-  ],
-  for (final (String name, Object Function() value) in [
-    ('a lazy value', _lazyHoles),
-    ('a list', _listOfHoles),
-    ('a set', _setOfHoles),
-  ]) ...[
-    (
-      'the Undefined of $name under a [] key of a Map input',
-      () => _counting({'a[]': value()}),
-      () => _options(listLimit: 0),
-      8,
-    ),
-    (
-      'the Undefined of $name under each decoded [] key',
-      () => 'K=S&J=S',
-      () => _underBrackets(value()),
-      13,
-    ),
-    (
-      'the Undefined of $name that a [] segment takes past listLimit',
-      () => 'K=S&J=S',
-      () => _underBrackets(value(), listLimit: 0),
-      13,
-    ),
-  ],
+  ..._mergedHoles('a lazy value', _lazyHoles),
+  ..._mergedHoles('a set', _setOfHoles),
+  ..._bracketHoles('a lazy value', _lazyHoles),
+  ..._bracketHoles('a list', _listOfHoles),
+  ..._bracketHoles('a set', _setOfHoles),
   (
     'a lazy value that yields only Undefined under a [] segment',
     () => 'K=S&J=S',
