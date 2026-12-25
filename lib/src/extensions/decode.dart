@@ -524,7 +524,7 @@ extension _$Decode on QS {
           dynamic current = obj[mapKey];
           final bool own =
               current is Object && identical(current, combinedByKey?[mapKey]);
-          if (!own && _isLazyIterable(current)) {
+          if (!own && _needsMaterialize(current)) {
             current =
                 _materializeReturned(current as Iterable<dynamic>, budget);
             final int? firstIdx = lazyFirstLogIndex?.remove(mapKey);
@@ -533,7 +533,7 @@ extension _$Decode on QS {
             }
           }
           dynamic incoming = val;
-          if (_isLazyIterable(incoming)) {
+          if (_needsMaterialize(incoming)) {
             incoming =
                 _materializeReturned(incoming as Iterable<dynamic>, budget);
             if (log != null) {
@@ -564,7 +564,7 @@ extension _$Decode on QS {
           obj[mapKey] = val;
           combinedByKey?.remove(mapKey);
           if (log != null) {
-            if (_isLazyIterable(val)) {
+            if (_isLazyIterable(val) || val is Set) {
               (lazyFirstLogIndex ??= <String, int>{})[mapKey] = logIdx;
             } else {
               lazyFirstLogIndex?.remove(mapKey);
@@ -587,6 +587,19 @@ extension _$Decode on QS {
   static bool _isLazyIterable(final dynamic value) =>
       value is Iterable && value is! List && value is! Set;
 
+  /// Whether [value] must be copied by iteration before combining: a lazy
+  /// iterable, or a caller's own `Set` whose `length` throws.
+  static bool _needsMaterialize(final dynamic value) {
+    if (value is! Iterable || value is List) return false;
+    if (value is! Set) return true;
+    try {
+      value.length;
+      return false;
+    } catch (_) {
+      return true;
+    }
+  }
+
   /// [_materializeLazyIterable] while a query string is read.
   static List<dynamic> _materializeReturned(
     final Iterable<dynamic> value,
@@ -604,7 +617,7 @@ extension _$Decode on QS {
     // Spares ordinary input the type tests.
     if (!budget.hasReturned) return false;
     final bool now = switch (value) {
-      Iterable<dynamic>() => budget.copied(value, _lengthOf(value)),
+      Iterable<dynamic>() => budget.copied(value, value.length),
       Map<dynamic, dynamic>() => budget.copied(
           value,
           Utils.isOverflow(value) ? value.length : 1,
@@ -614,20 +627,10 @@ extension _$Decode on QS {
     return now || budget.isCounted(value);
   }
 
-  /// A class of the caller may have no length. Compiled to JavaScript, the copy
-  /// does not need it, so counting must not fail. Such a value counts nothing.
-  static int _lengthOf(final Iterable<dynamic> value) {
-    try {
-      return value.length;
-    } catch (_) {
-      return 0;
-    }
-  }
-
   static List<dynamic> _materializeLazyIterable(
     final Iterable<dynamic> value,
   ) =>
-      value.toList(growable: false);
+      <dynamic>[for (final dynamic item in value) item];
 
   /// Combines the duplicate value `right` into `left`, appending in place only
   /// when `own` is `true` (a list previously built by duplicate combining here).
@@ -779,10 +782,10 @@ extension _$Decode on QS {
       dynamic folded = vals[0];
       for (int v = 1; v < vals.length; v++) {
         // Materialised here, so that the count below does not iterate again.
-        final dynamic left = v == 1 && _isLazyIterable(folded)
+        final dynamic left = v == 1 && _needsMaterialize(folded)
             ? _materializeReturned(folded as Iterable<dynamic>, budget)
             : folded;
-        final dynamic right = _isLazyIterable(vals[v])
+        final dynamic right = _needsMaterialize(vals[v])
             ? _materializeReturned(vals[v] as Iterable<dynamic>, budget)
             : vals[v];
         final bool countedLeft = _countCopy(budget, left);

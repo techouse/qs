@@ -658,8 +658,12 @@ class _Same {
 
 /// A set of the caller that does not say its length.
 class _NoLength extends SetBase<dynamic> {
+  _NoLength([this._items = const {'q', 'r'}]);
+
+  final Set<dynamic> _items;
+
   @override
-  Iterator<dynamic> get iterator => ['q', 'r'].iterator;
+  Iterator<dynamic> get iterator => _items.iterator;
 
   @override
   int get length => throw UnsupportedError('length');
@@ -671,7 +675,7 @@ class _NoLength extends SetBase<dynamic> {
   dynamic lookup(final Object? element) => toSet().lookup(element);
 
   @override
-  Set<dynamic> toSet() => {'q', 'r'};
+  Set<dynamic> toSet() => {..._items};
 
   @override
   bool add(final dynamic value) => throw UnsupportedError('add');
@@ -1651,14 +1655,58 @@ void main() {
       }
     });
 
-    // The Dart VM asks for the length where it copies a set into a list.
-    test('does not ask a set of the decoder for a length on the web', () {
-      final DecodeOptions options = _decoding({'S': _NoLength()});
+    test('does not ask a set of the decoder under a repeated key for a length',
+        () {
+      final DecodeOptions options =
+          _decoding({'S': _NoLength()}, listLimit: 20);
 
-      expect(QS.decode('c=x&c=S', options), {
-        'c': ['x', 'q', 'r'],
-      });
-    }, testOn: 'browser');
+      for (final (String query, List<String> expected) in [
+        ('a=S&a', ['q', 'r', '']),
+        ('a=x&a=S', ['x', 'q', 'r']),
+        ('a=x&a=y&a=S', ['x', 'y', 'q', 'r']),
+        ('a=x&a[]=y&a=S', ['x', 'y', 'q', 'r']),
+      ]) {
+        expect(QS.decode(query, options), {'a': expected}, reason: query);
+      }
+      expect(
+        QS.decode('${repeated(21, (_) => 'a=p')}&a=S', options)['a'],
+        allOf(isA<Map>(), hasLength(23), containsPair('22', 'r')),
+      );
+    });
+
+    test('counts a repeated set that does not say its length', () {
+      final DecodeOptions options = _decoding(
+        {
+          'S': _NoLength({for (int i = 0; i < 5000; i++) 'v$i'}),
+        },
+        listLimit: 20,
+      );
+
+      expect(
+        QS.decode('${repeated(21, (_) => 'a=p')}&${repeated(10, (_) => 'a=S')}',
+            options)['a'],
+        hasLength(50021),
+      );
+      expect(
+        () => QS.decode(
+            '${repeated(21, (_) => 'a=p')}&${repeated(30, (_) => 'a=S')}',
+            options),
+        _throwsMergeLimit,
+      );
+    });
+
+    test('does not count texts merged with an empty set without a length', () {
+      final DecodeOptions options =
+          _decoding({'S': _NoLength(const {})}, listLimit: 20);
+
+      expect(
+        QS.decode(
+          'q=S&r=S&a=S&${repeated(500, (_) => '[a]=v')}&${repeated(250, (i) => 'a[k$i]=w')}',
+          options,
+        )['a'],
+        hasLength(750),
+      );
+    });
 
     test('counts every element read of a set, also those equal in its copy',
         () {
