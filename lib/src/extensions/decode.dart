@@ -524,6 +524,10 @@ extension _$Decode on QS {
           dynamic current = obj[mapKey];
           final bool own =
               current is Object && identical(current, combinedByKey?[mapKey]);
+          // An overflow map that must not grow is refused before `val` is read.
+          if (options.throwOnLimitExceeded && Utils.isOverflow(current)) {
+            Utils.throwListLimitExceeded(options.listLimit);
+          }
           if (!own && _needsMaterialize(current)) {
             current =
                 _materializeReturned(current as Iterable<dynamic>, budget);
@@ -540,7 +544,7 @@ extension _$Decode on QS {
               log.values[logIdx] = incoming;
             }
           }
-          final bool countedCurrent = _countCopy(budget, current);
+          final bool countedCurrent = _countCopy(budget, current, target: true);
           final bool countedIncoming = _countCopy(budget, incoming);
           final dynamic combined = _combineDuplicate(
             current,
@@ -615,17 +619,29 @@ extension _$Decode on QS {
   /// Counts the copy that combining makes of the elements of [value], a list,
   /// set or overflow map. A map is added as it is, which is one entry. Returns
   /// whether the entries of [value] are counted, now or as it was built.
-  static bool _countCopy(final MergeBudget budget, final dynamic value) {
+  ///
+  /// When [target] is `true` and [value] is an overflow map whose appends scan
+  /// all of its keys ([Utils.scansToAppend]), the scan is counted even after
+  /// [value] is owned and no longer counted by `MergeBudget.copied`.
+  static bool _countCopy(
+    final MergeBudget budget,
+    final dynamic value, {
+    final bool target = false,
+  }) {
     // Spares ordinary input the type tests.
     if (!budget.hasReturned) return false;
-    final bool now = switch (value) {
-      Iterable<dynamic>() => budget.copied(value, value.length),
-      Map<dynamic, dynamic>() => budget.copied(
-          value,
-          Utils.isOverflow(value) ? value.length : 1,
-        ),
-      _ => false,
-    };
+    bool now = false;
+    switch (value) {
+      case Iterable<dynamic>():
+        now = budget.copied(value, value.length);
+      case Map<dynamic, dynamic>():
+        final bool overflow = Utils.isOverflow(value);
+        now = budget.copied(value, overflow ? value.length : 1);
+        if (!now && target && overflow && Utils.scansToAppend(value)) {
+          budget.spend(value.length);
+          now = true;
+        }
+    }
     return now || budget.isCounted(value);
   }
 
@@ -783,6 +799,10 @@ extension _$Decode on QS {
       final List<dynamic> vals = valsByGroup[group]!;
       dynamic folded = vals[0];
       for (int v = 1; v < vals.length; v++) {
+        // An overflow map that must not grow is refused before `vals[v]` is read.
+        if (options.throwOnLimitExceeded && Utils.isOverflow(folded)) {
+          Utils.throwListLimitExceeded(options.listLimit);
+        }
         // Materialised here, so that the count below does not iterate again.
         final dynamic left = v == 1 && _needsMaterialize(folded)
             ? _materializeReturned(folded as Iterable<dynamic>, budget)
@@ -790,7 +810,7 @@ extension _$Decode on QS {
         final dynamic right = _needsMaterialize(vals[v])
             ? _materializeReturned(vals[v] as Iterable<dynamic>, budget)
             : vals[v];
-        final bool countedLeft = _countCopy(budget, left);
+        final bool countedLeft = _countCopy(budget, left, target: true);
         final bool countedRight = _countCopy(budget, right);
         // `vals[0]` can belong to a custom decoder, so only append in place after `v == 1`.
         folded = _combineDuplicate(
@@ -921,12 +941,12 @@ extension _$Decode on QS {
             obj = leaf;
           }
         } else {
-          final bool lazy = _isLazyIterable(leaf);
-          // A lazy value is also read into a list to be counted: what combining
-          // keeps of it does not tell how many elements were read.
+          // A set or lazy value is also read into a list to be counted: a set
+          // of the caller may have no length, and what combining keeps of a
+          // lazy value does not tell how many elements were read.
           final dynamic combineLeaf = leaf is Iterable &&
                   leaf is! List &&
-                  (copyMemo != null || (lazy && budget != null))
+                  (copyMemo != null || budget != null)
               ? <dynamic>[
                   for (final dynamic item in budget?.watched(leaf) ?? leaf)
                     copyMemo == null

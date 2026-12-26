@@ -6,6 +6,7 @@ import 'package:qs_dart/qs_dart.dart';
 import 'package:qs_dart/src/models/merge_budget.dart';
 import 'package:qs_dart/src/models/sparse_list.dart';
 import 'package:qs_dart/src/models/undefined.dart';
+import 'package:qs_dart/src/utils.dart';
 import 'package:test/test.dart';
 
 final Matcher _throwsMergeLimit = throwsA(
@@ -1224,6 +1225,22 @@ void main() {
       'a=1,2,3',
       const DecodeOptions(comma: true, listLimit: 1),
     )['a'] as Object;
+    final Object identityOverflow = QS.decode(
+      {
+        'o': LinkedHashMap<String, dynamic>.identity()
+          ..['0'] = '1'
+          ..['1'] = '2',
+        'o[2]': '3',
+      },
+      const DecodeOptions(listLimit: 1),
+    )['o'] as Object;
+    final Object splayOverflow = Utils.markOverflow(
+      SplayTreeMap<String, dynamic>()
+        ..['0'] = '1'
+        ..['1'] = '2'
+        ..['2'] = '3',
+      2,
+    );
 
     for (final (
           String name,
@@ -1265,6 +1282,30 @@ void main() {
         'an overflow map of a repeated key',
         'a=S&a=S',
         () => _returning(overflow),
+        6,
+      ),
+      (
+        'a standard overflow map once, though further values append to it',
+        'b=S&a=S&a=x&a=y',
+        () => _returning(overflow),
+        3,
+      ),
+      (
+        'each scan of a pure-identity overflow map on repeated appends',
+        'b=S&a=S&a=x&a=y',
+        () => _returning(identityOverflow),
+        7,
+      ),
+      (
+        'each scan of a pure-identity overflow map folded with its [] spelling',
+        'b=S&a=S&a[]=x&a[]=y',
+        () => _returning(identityOverflow),
+        7,
+      ),
+      (
+        'a SplayTreeMap overflow map copied again when folded with []',
+        'b=T&c=T&a=S&a=x&a[]=y',
+        () => _decoding({'S': splayOverflow}),
         6,
       ),
       (
@@ -1653,6 +1694,47 @@ void main() {
         // Copying the list reads it once on the VM, and not at all on the web.
         expect(list.reads, lessThan(2), reason: 'listLimit: $listLimit');
       }
+    });
+
+    test(
+        'does not ask a set of the decoder under a decoded [] key for a length',
+        () {
+      final DecodeOptions options = _underBrackets(_NoLength());
+
+      expect(QS.decode('K=S&J=S', options), {
+        'a': ['q', 'r'],
+        'b': ['q', 'r'],
+      });
+      expect(
+        QS.decode('K=S&J=S', _underBrackets(_NoLength(), listLimit: 0)),
+        {
+          'a': {'0': 'q', '1': 'r'},
+          'b': {'0': 'q', '1': 'r'},
+        },
+      );
+      expect(QS.decode('K=x&K=S', options), {
+        'a': ['x', 'q', 'r'],
+      });
+
+      final Set<dynamic> standalone = _NoLength();
+      expect(
+        identical(QS.decode('a=S', _returning(standalone))['a'], standalone),
+        isTrue,
+      );
+
+      final Set<dynamic> big =
+          _NoLength({for (int i = 0; i < 5000; i++) 'v$i'});
+      final DecodeOptions many = DecodeOptions(
+        listLimit: 100000,
+        decoder: (final String? item, {final charset, final kind}) =>
+            item == 'S'
+                ? big
+                : (item != null && item.startsWith('K') ? '$item[]' : item),
+      );
+      expect(
+        () => QS.decode(repeated(30, (final int i) => 'K$i=S'), many),
+        _throwsMergeLimit,
+      );
     });
 
     test('does not ask a set of the decoder under a repeated key for a length',
@@ -2050,6 +2132,133 @@ void main() {
           'a': {'k': 'v'},
         });
       }
+    });
+
+    test(
+        'applies to repeated appends on identity and SplayTreeMap overflow maps',
+        () {
+      final Map<String, dynamic> idSeed =
+          LinkedHashMap<String, dynamic>.identity()
+            ..addAll({for (int i = 0; i < 2000; i++) '$i': 'v'});
+      final Map<dynamic, dynamic> pureIdentityOverflow = QS
+          .decode({'o': idSeed, 'o[2000]': 'w'})['o'] as Map<dynamic, dynamic>;
+      final Map<dynamic, dynamic> broadIdentityOverflow = Utils.markOverflow(
+        Map<dynamic, dynamic>.identity()
+          ..addAll({for (int i = 0; i < 2000; i++) '$i': 'v'}),
+        1999,
+      );
+      final Map<dynamic, dynamic> standardOverflow = QS.decode(
+        'o=1${',1' * 2000}',
+        const DecodeOptions(comma: true, listLimit: 1),
+      )['o'] as Map<dynamic, dynamic>;
+      final SplayTreeMap<String, dynamic> splayOverflow = Utils.markOverflow(
+        SplayTreeMap<String, dynamic>()
+          ..addAll({for (int i = 0; i < 2000; i++) '$i': 'v'}),
+        1999,
+      );
+
+      expect(Utils.scansToAppend(pureIdentityOverflow), isTrue);
+      expect(Utils.scansToAppend(broadIdentityOverflow), isTrue);
+      expect(Utils.scansToAppend(splayOverflow), isTrue);
+      expect(Utils.scansToAppend(standardOverflow), isFalse);
+
+      final String dupQuery = 'b=T&c=T&a=O${'&a=x' * 100}';
+      final String foldQuery = 'b=T&c=T&a=O${'&a[]=x' * 100}';
+      final String multiKeyQuery =
+          'b=T&c=T${List<String>.generate(100, (final int i) => '&p$i=O&p$i=x').join()}';
+
+      expect(
+        () => QS.decode(dupQuery, _decoding({'O': pureIdentityOverflow})),
+        _throwsMergeLimit,
+      );
+      expect(
+        () => QS.decode(foldQuery, _decoding({'O': pureIdentityOverflow})),
+        _throwsMergeLimit,
+      );
+      expect(
+        () => QS.decode(dupQuery, _decoding({'O': broadIdentityOverflow})),
+        _throwsMergeLimit,
+      );
+
+      // Standard LinkedHashMap overflow maps append in O(1) without scanning.
+      final Map<String, dynamic> standardResult = QS.decode(
+        dupQuery,
+        _decoding({'O': standardOverflow}),
+      );
+      expect(standardResult['a'], hasLength(2101));
+      expect(standardOverflow, hasLength(2001));
+
+      // Copying a SplayTreeMap overflow map turns it into a standard map, so
+      // repeated appends on one key stay linear, while repeated copies across
+      // keys hit the merge limit.
+      Utils.debugDecodeWork = 0;
+      final Map<String, dynamic> splayResult = QS.decode(
+        dupQuery,
+        _decoding({'O': splayOverflow}),
+      );
+      expect(splayResult['a'], hasLength(2100));
+      expect(splayOverflow, hasLength(2000));
+      expect(Utils.debugDecodeWork, lessThan(10000));
+      expect(
+        () => QS.decode(multiKeyQuery, _decoding({'O': splayOverflow})),
+        _throwsMergeLimit,
+      );
+    });
+
+    test('a full overflow map is refused before a lazy value is read', () {
+      int reads = 0;
+      final Object over = QS.decode('o[25]=x')['o'] as Object;
+      final Iterable<String> lazy = Iterable<String>.generate(2, (final int i) {
+        reads++;
+        return 'y';
+      });
+
+      final Matcher throwsListLimit = throwsA(
+        isA<RangeError>().having(
+          (final RangeError e) => e.message,
+          'message',
+          startsWith('List limit exceeded'),
+        ),
+      );
+
+      expect(
+        () => QS.decode(
+          'a=O&a=Y',
+          _decoding({'O': over, 'Y': lazy}).copyWith(
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsListLimit,
+      );
+      expect(reads, 0);
+
+      expect(
+        () => QS.decode(
+          'a[]=O&a=Y',
+          _decoding({'O': over, 'Y': lazy}).copyWith(
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsListLimit,
+      );
+      expect(reads, 0);
+
+      expect(
+        () => QS.decode(
+          'a=O&a=Y',
+          _decoding({'O': over, 'Y': lazy}, listLimit: -1).copyWith(
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsA(
+          isA<RangeError>().having(
+            (final RangeError e) => e.message,
+            'message',
+            'List parsing is disabled (listLimit < 0).',
+          ),
+        ),
+      );
+      expect(reads, 0);
     });
 
     test('applies whatever the list options say', () {

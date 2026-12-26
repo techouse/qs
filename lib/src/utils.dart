@@ -108,6 +108,11 @@ final class Utils {
   @internal
   static bool isOverflow(final dynamic obj) => _isOverflow(obj);
 
+  /// Whether appending to the overflow map [map] scans all of its keys.
+  @internal
+  static bool scansToAppend(final Map<dynamic, dynamic> map) =>
+      _needsExactStringKeyScan(map);
+
   /// Returns the tracked max numeric index for an overflow map, or `null`.
   @internal
   static BigInt? getOverflowIndex(final Map<dynamic, dynamic> obj) =>
