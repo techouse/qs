@@ -2012,6 +2012,155 @@ void main() {
       }
     });
 
+    test('reads a single-use no-length set at most once with numeric entities',
+        () {
+      for (final bool throwOnSecond in [true, false]) {
+        final String mode = throwOnSecond ? 'throwing' : 'emptying';
+        for (final bool comma in [false, true]) {
+          for (final Duplicates policy in [
+            Duplicates.combine,
+            Duplicates.first,
+            Duplicates.last,
+          ]) {
+            for (final bool strict in [false, true]) {
+              final _OneShotNoLength set =
+                  _OneShotNoLength(const {'&#9786;', 'r'}, throwOnSecond);
+              final Map<String, dynamic> result = QS.decode(
+                'a=S&a=S',
+                _returning(
+                  set,
+                  comma: comma,
+                  listLimit: 10,
+                  duplicates: policy,
+                  entities: true,
+                ).copyWith(throwOnLimitExceeded: strict),
+              );
+              final List<String> expected = policy == Duplicates.combine
+                  ? ['\u263A', 'r', '\u263A', 'r']
+                  : ['\u263A', 'r'];
+              expect(
+                result,
+                {'a': expected},
+                reason: '$mode comma=$comma ${policy.name} strict=$strict',
+              );
+              expect(
+                set.reads,
+                1,
+                reason:
+                    '$mode comma=$comma ${policy.name} strict=$strict reads',
+              );
+            }
+          }
+
+          // Dropped incoming Duplicates.first value: 0 reads when soft, 1 read
+          // when comma+strict checks listLimit (and reused by later keys).
+          for (final bool strict in [false, true]) {
+            final _OneShotNoLength dropped =
+                _OneShotNoLength(const {'&#9786;', 'r'}, throwOnSecond);
+            expect(
+              QS.decode(
+                'a=x&a=S',
+                _returning(
+                  dropped,
+                  comma: comma,
+                  listLimit: 10,
+                  duplicates: Duplicates.first,
+                  entities: true,
+                ).copyWith(throwOnLimitExceeded: strict),
+              ),
+              {'a': 'x'},
+              reason: '$mode dropped comma=$comma strict=$strict',
+            );
+            expect(
+              dropped.reads,
+              comma && strict ? 1 : 0,
+              reason: '$mode dropped comma=$comma strict=$strict reads',
+            );
+
+            // Entity conversion on a later key reuses an earlier comma snapshot.
+            final _OneShotNoLength later =
+                _OneShotNoLength(const {'&#9786;', 'r'}, throwOnSecond);
+            expect(
+              QS.decode(
+                'a=x&a=S&b=S',
+                _returning(
+                  later,
+                  comma: comma,
+                  listLimit: 10,
+                  duplicates: Duplicates.first,
+                  entities: true,
+                ).copyWith(throwOnLimitExceeded: strict),
+              ),
+              {
+                'a': 'x',
+                'b': ['\u263A', 'r'],
+              },
+              reason: '$mode later comma=$comma strict=$strict',
+            );
+            expect(
+              later.reads,
+              1,
+              reason: '$mode later comma=$comma strict=$strict reads',
+            );
+          }
+
+          // Empty-bracket keys always combine even under Duplicates.first.
+          final _OneShotNoLength bracketSet =
+              _OneShotNoLength(const {'&#9786;', 'r'}, throwOnSecond);
+          expect(
+            QS.decode(
+              'a[]=S&a[]=S',
+              _returning(
+                bracketSet,
+                comma: comma,
+                listLimit: 10,
+                duplicates: Duplicates.first,
+                entities: true,
+              ),
+            ),
+            {
+              'a': [
+                ['\u263A', 'r'],
+                ['\u263A', 'r'],
+              ],
+            },
+            reason: '$mode bracket comma=$comma',
+          );
+          expect(bracketSet.reads, 1, reason: '$mode bracket comma=$comma');
+        }
+
+        // MergeBudget still enforces the limit on a repeated 5,000-element
+        // one-shot Set under numeric entities without a 2nd iterator read.
+        final _OneShotNoLength bigDup = _OneShotNoLength(
+          {for (int i = 0; i < 5000; i++) 'v$i'},
+          throwOnSecond,
+        );
+        expect(
+          () => QS.decode(
+            repeated(30, (_) => 'a=S'),
+            _returning(bigDup, listLimit: 200000, entities: true),
+          ),
+          _throwsMergeLimit,
+          reason: '$mode big entities dup',
+        );
+        expect(bigDup.reads, 1, reason: '$mode big entities dup reads');
+
+        final _OneShotNoLength bigComma = _OneShotNoLength(
+          {for (int i = 0; i < 5000; i++) 'v$i'},
+          throwOnSecond,
+        );
+        expect(
+          () => QS.decode(
+            repeated(30, (final int i) => 'p$i=S'),
+            _returning(bigComma, comma: true, listLimit: 20, entities: true),
+          ),
+          _throwsMergeLimit,
+          reason: '$mode big entities comma',
+        );
+        expect(bigComma.reads, 1, reason: '$mode big entities comma reads');
+      }
+    });
+
     test('counts a repeated set that does not say its length', () {
       final DecodeOptions options = _decoding(
         {

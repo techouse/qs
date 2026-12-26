@@ -484,6 +484,11 @@ extension _$Decode on QS {
         }
       }
 
+      final bool existing = obj.containsKey(mapKey);
+      final bool dropIncoming = existing &&
+          options.duplicates == Duplicates.first &&
+          !isEmptyBracketKey;
+
       // Optional HTML numeric entity interpretation (legacy Latin-1 queries).
       // Map one level over comma-split elements so lists and falsy decoder
       // outputs (null, 0, false, '') are preserved.
@@ -491,14 +496,20 @@ extension _$Decode on QS {
       // a custom value's `==`. A string has none to run, so it is only checked
       // when entities are to be interpreted.
       final bool interpret = options.interpretNumericEntities;
-      if ((interpret || val is! String) &&
+      if (!dropIncoming &&
+          (interpret || val is! String) &&
           !_isFalsyEntityValue(val) &&
           interpret &&
           charset == latin1) {
         if (val is Iterable) {
           final Object original = val;
+          List<dynamic>? snap = budget.snapshotOf(original);
+          if (snap == null && _needsMaterialize(val)) {
+            snap = _materializeLazyIterable(val);
+            budget.cacheSnapshot(original, snap);
+          }
           val = <dynamic>[
-            for (final dynamic item in val)
+            for (final dynamic item in snap ?? val)
               _isFalsyEntityValue(item)
                   ? item
                   : Utils.interpretNumericEntities(item.toString()),
@@ -519,12 +530,13 @@ extension _$Decode on QS {
       // Logged before soft comma-overflow promotion below, since later duplicates
       // grow that overflow map in place.
       final int logIdx = log?.keys.length ?? -1;
-      if (options.comma && _isLazyIterable(val)) {
+      if ((!dropIncoming || options.throwOnLimitExceeded) &&
+          options.comma &&
+          _isLazyIterable(val)) {
         val = _materializeReturned(val as Iterable<dynamic>, budget);
       }
       log?.add(mapKey, val);
 
-      final bool existing = obj.containsKey(mapKey);
       // Only a value that is stored by itself has to be made a map past
       // `listLimit`: combining spreads the list, and `first` drops it. The call
       // is still made where it throws.
