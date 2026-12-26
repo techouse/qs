@@ -1744,6 +1744,9 @@ void main() {
 
       for (final (String query, List<String> expected) in [
         ('a=S&a', ['q', 'r', '']),
+        ('a=S&a=x', ['q', 'r', 'x']),
+        ('a=S&a=S', ['q', 'r', 'q', 'r']),
+        ('a=S&a=x&a=y', ['q', 'r', 'x', 'y']),
         ('a=x&a=S', ['x', 'q', 'r']),
         ('a=x&a=y&a=S', ['x', 'y', 'q', 'r']),
         ('a=x&a[]=y&a=S', ['x', 'y', 'q', 'r']),
@@ -1753,6 +1756,89 @@ void main() {
       expect(
         QS.decode('${repeated(21, (_) => 'a=p')}&a=S', options)['a'],
         allOf(isA<Map>(), hasLength(23), containsPair('22', 'r')),
+      );
+      expect(
+        () => QS.decode(
+          'a=S&a=x',
+          _decoding({'S': _NoLength()}, listLimit: 2).copyWith(
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsA(
+          isA<RangeError>().having(
+            (final RangeError e) => e.message,
+            'message',
+            startsWith('List limit exceeded'),
+          ),
+        ),
+      );
+    });
+
+    test('does not ask a set of the decoder for a length under comma', () {
+      final Set<dynamic> set = _NoLength();
+      final DecodeOptions commaOptions = _returning(set, comma: true);
+
+      // Standalone Set within listLimit keeps its identity.
+      expect(identical(QS.decode('a=S', commaOptions)['a'], set), isTrue);
+
+      // Duplicate combine with comma enabled succeeds without calling length.
+      expect(QS.decode('a=S&a=S', commaOptions), {
+        'a': ['q', 'r', 'q', 'r'],
+      });
+      expect(
+        QS.decode('a=S&a=S', _returning(set, comma: true, listLimit: 1)),
+        {
+          'a': {'0': 'q', '1': 'r', '2': 'q', '3': 'r'},
+        },
+      );
+
+      // Promotion past listLimit (soft and strict) works without length.
+      expect(
+        QS.decode('a=S', _returning(set, comma: true, listLimit: 1)),
+        {
+          'a': {'0': 'q', '1': 'r'},
+        },
+      );
+      expect(
+        () => QS.decode(
+          'a=S',
+          _returning(set, comma: true, listLimit: 1).copyWith(
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsA(
+          isA<RangeError>().having(
+            (final RangeError e) => e.message,
+            'message',
+            startsWith('List limit exceeded'),
+          ),
+        ),
+      );
+      expect(
+        () => QS.decode(
+          'a=S',
+          _returning(_NoLength(const {}), comma: true, listLimit: -1).copyWith(
+            throwOnLimitExceeded: true,
+          ),
+        ),
+        throwsA(
+          isA<RangeError>().having(
+            (final RangeError e) => e.message,
+            'message',
+            'List parsing is disabled (listLimit < 0).',
+          ),
+        ),
+      );
+
+      // Repeated unpromoted scans of a large Set without length still hit budget.
+      final Set<dynamic> big =
+          _NoLength({for (int i = 0; i < 5000; i++) 'v$i'});
+      expect(
+        () => QS.decode(
+          repeated(30, (final int i) => 'p$i=S'),
+          _returning(big, comma: true, listLimit: 10000),
+        ),
+        _throwsMergeLimit,
       );
     });
 

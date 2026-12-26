@@ -102,16 +102,39 @@ extension _$Decode on QS {
     final DecodeOptions options, [
     final MergeBudget? budget,
   ]) {
-    if (!options.comma || val is! Iterable || val.length <= options.listLimit) {
+    if (!options.comma || val is! Iterable) {
       return val;
+    }
+    final Iterable<dynamic> iterable;
+    final int length;
+    if (val is Set && _needsMaterialize(val)) {
+      final List<dynamic> items = <dynamic>[];
+      for (final dynamic item in val) {
+        items.add(item);
+        if (options.throwOnLimitExceeded && items.length > options.listLimit) {
+          Utils.throwListLimitExceeded(options.listLimit);
+        }
+      }
+      if (items.length <= options.listLimit) {
+        budget?.spend(items.length);
+        return val;
+      }
+      iterable = items;
+      length = items.length;
+    } else {
+      if (val.length <= options.listLimit) {
+        return val;
+      }
+      iterable = val;
+      length = val.length;
     }
     if (options.throwOnLimitExceeded) {
       Utils.throwListLimitExceeded(options.listLimit);
     }
-    budget?.copied(val, val.length);
+    budget?.copied(val, length);
     return Utils.combine(
       [],
-      val,
+      iterable,
       listLimit: options.listLimit,
       throwOnLimitExceeded: options.throwOnLimitExceeded,
     );
@@ -416,7 +439,7 @@ extension _$Decode on QS {
         final bool combiningDuplicates = existingKey &&
             (options.duplicates == Duplicates.combine || isEmptyBracketKey);
         dynamic existingValue = obj[mapKey];
-        if (combiningDuplicates && _isLazyIterable(existingValue)) {
+        if (combiningDuplicates && _needsMaterialize(existingValue)) {
           existingValue =
               _materializeReturned(existingValue as Iterable<dynamic>, budget);
           obj[mapKey] = existingValue;
