@@ -395,6 +395,43 @@ void main() {
         ),
         '',
       );
+      expect(
+        QS.encode(
+          {'': null},
+          const EncodeOptions(strictNullHandling: true, addQueryPrefix: true),
+        ),
+        '',
+      );
+      expect(
+        QS.encode(
+          {'': null},
+          const EncodeOptions(strictNullHandling: true, charsetSentinel: true),
+        ),
+        '',
+      );
+      expect(
+        QS.encode(
+          {'': null},
+          const EncodeOptions(
+            strictNullHandling: true,
+            addQueryPrefix: true,
+            charsetSentinel: true,
+          ),
+        ),
+        '',
+      );
+      expect(
+        QS.encode(
+          {'.a': <String, dynamic>{}, '': null},
+          const EncodeOptions(
+            strictNullHandling: true,
+            charsetSentinel: true,
+            charset: latin1,
+            depth: 1,
+          ),
+        ),
+        '',
+      );
     });
 
     test('the sentinel leads the payload when something is written', () {
@@ -411,6 +448,31 @@ void main() {
           const EncodeOptions(charsetSentinel: true, charset: latin1),
         ),
         'utf8=%26%2310003%3B&a=b',
+      );
+      expect(
+        QS.encode(
+          {'': null, 'b': 'c'},
+          const EncodeOptions(strictNullHandling: true, addQueryPrefix: true),
+        ),
+        '?&b=c',
+      );
+      expect(
+        QS.encode(
+          {'': null, 'b': 'c'},
+          const EncodeOptions(
+            strictNullHandling: true,
+            addQueryPrefix: true,
+            charsetSentinel: true,
+          ),
+        ),
+        '?utf8=%E2%9C%93&&b=c',
+      );
+      expect(
+        QS.encode(
+          {'b': 'c', '': null},
+          const EncodeOptions(strictNullHandling: true, addQueryPrefix: true),
+        ),
+        '?b=c&',
       );
     });
   });

@@ -354,7 +354,7 @@ final class QS {
       }
     }
     // Nothing was written: no prefix and no sentinel either (Node qs).
-    if (!hasPayload) {
+    if (payload.isEmpty) {
       return '';
     }
 
