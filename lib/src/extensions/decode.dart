@@ -108,12 +108,20 @@ extension _$Decode on QS {
     final Iterable<dynamic> iterable;
     final int length;
     if (val is Set && _needsMaterialize(val)) {
-      final List<dynamic> items = <dynamic>[];
-      for (final dynamic item in val) {
-        items.add(item);
-        if (options.throwOnLimitExceeded && items.length > options.listLimit) {
-          Utils.throwListLimitExceeded(options.listLimit);
+      final List<dynamic>? cached = budget?.snapshotOf(val);
+      final List<dynamic> items;
+      if (cached != null) {
+        items = cached;
+      } else {
+        items = <dynamic>[];
+        for (final dynamic item in val) {
+          items.add(item);
+          if (options.throwOnLimitExceeded &&
+              items.length > options.listLimit) {
+            Utils.throwListLimitExceeded(options.listLimit);
+          }
         }
+        budget?.cacheSnapshot(val, items);
       }
       if (items.length <= options.listLimit) {
         budget?.spend(items.length);
@@ -634,7 +642,10 @@ extension _$Decode on QS {
     final Iterable<dynamic> value,
     final MergeBudget budget,
   ) {
-    final List<dynamic> list = _materializeLazyIterable(value);
+    final List<dynamic>? cached = budget.snapshotOf(value);
+    final List<dynamic> list = cached != null
+        ? List<dynamic>.of(cached)
+        : _materializeLazyIterable(value);
     budget.materialized(value, list);
     return list;
   }

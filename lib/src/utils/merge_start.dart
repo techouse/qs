@@ -91,14 +91,24 @@ extension _MergeStart on _MergeSession {
             ]
           : canReuseList
               ? currentTarget
-              : List<dynamic>.of(currentTarget);
+              : currentTarget is List
+                  ? List<dynamic>.of(currentTarget)
+                  : <dynamic>[
+                      for (final dynamic el
+                          in budget?.watched(currentTarget) ?? currentTarget)
+                        el,
+                    ];
       final List<dynamic> sourceList = currentSource is List
           ? (identical(targetList, currentSource)
               ? (currentSource is SparseList
                   ? currentSource.cloneDetached()
                   : List<dynamic>.of(currentSource))
               : currentSource)
-          : currentSource.toList(growable: false);
+          : <dynamic>[
+              for (final dynamic el
+                  in budget?.watched(currentSource) ?? currentSource)
+                el,
+            ];
       if (!canReuseList) {
         assert(_countWork(targetList.length));
         budget?.read(currentTarget, targetList.length, targetList);
@@ -187,7 +197,8 @@ extension _MergeStart on _MergeSession {
       // may tell elements apart that the copy holds for equal.
       int read = 0;
       final Set<dynamic> merged = <dynamic>{};
-      for (final dynamic el in currentTarget) {
+      for (final dynamic el
+          in budget?.watched(currentTarget) ?? currentTarget) {
         read++;
         merged.add(
           _resolveReplacement(

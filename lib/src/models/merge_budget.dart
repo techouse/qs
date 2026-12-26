@@ -75,6 +75,12 @@ final class MergeBudget {
   /// The lazy values whose elements were noted as they were read.
   Set<Object>? _watched;
 
+  /// Cached element snapshots for caller `Set`s whose `length` threw and had to
+  /// be iterated once during comma-limit checking. Kept per decode call so the
+  /// original `Set` retains standalone identity without being iterated a second
+  /// time by duplicate combining, folding, `[]`, `Utils.merge`, or `_measure()`.
+  Map<Object, List<dynamic>>? _snapshots;
+
   set input(final Map<String, dynamic> value) => _input = value;
 
   /// Whether the decoder returned a container, so that a copy may be counted.
@@ -134,14 +140,29 @@ final class MergeBudget {
     if (copied(iterable, list.length)) markCounted(list);
   }
 
+  /// Records a single-pass element [snapshot] of [container] and sizes it so
+  /// [_measure] will not iterate [container] again.
+  void cacheSnapshot(final Object container, final List<dynamic> snapshot) {
+    (_snapshots ??= Map<Object, List<dynamic>>.identity())[container] =
+        snapshot;
+    _sizeIterable(container, snapshot.length, snapshot);
+  }
+
+  /// Returns the cached element snapshot of [container], if any.
+  List<dynamic>? snapshotOf(final Object container) => _snapshots?[container];
+
   /// [container] as it is to be iterated where its elements are copied. Those
   /// of a lazy value are not found where the input is measured, and only there
   /// are they at hand, so they are noted as they are read, the first time only:
   /// a lazy value may make new ones every time.
-  Iterable<dynamic> watched(final Iterable<dynamic> container) =>
-      _isLazy(container) && (_watched ??= Set<Object>.identity()).add(container)
-          ? _noting(container)
-          : container;
+  Iterable<dynamic> watched(final Iterable<dynamic> container) {
+    final List<dynamic>? cached = _snapshots?[container];
+    if (cached != null) return cached;
+    return _isLazy(container) &&
+            (_watched ??= Set<Object>.identity()).add(container)
+        ? _noting(container)
+        : container;
+  }
 
   /// Not `map`, which a class of the caller may override.
   Iterable<dynamic> _noting(final Iterable<dynamic> container) sync* {

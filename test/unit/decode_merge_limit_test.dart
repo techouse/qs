@@ -685,6 +685,28 @@ class _NoLength extends SetBase<dynamic> {
   bool remove(final Object? value) => throw UnsupportedError('remove');
 }
 
+/// A set without a length whose iterator can only be consumed once (either
+/// throwing or yielding empty on subsequent reads).
+class _OneShotNoLength extends _NoLength {
+  _OneShotNoLength([
+    super.items = const {'q', 'r'},
+    this._throwOnSecondRead = true,
+  ]);
+
+  final bool _throwOnSecondRead;
+  int reads = 0;
+
+  @override
+  Iterator<dynamic> get iterator {
+    reads++;
+    if (reads == 1) return super.iterator;
+    if (_throwOnSecondRead) {
+      throw StateError('iterator read twice');
+    }
+    return const <dynamic>[].iterator;
+  }
+}
+
 /// A list of the caller that counts how often its length is read.
 class _LengthReads extends ListBase<dynamic> {
   int reads = 0;
@@ -1840,6 +1862,154 @@ void main() {
         ),
         _throwsMergeLimit,
       );
+    });
+
+    test('reads a single-use no-length set at most once under comma', () {
+      for (final bool throwOnSecond in [true, false]) {
+        final String mode = throwOnSecond ? 'throwing' : 'emptying';
+
+        // Standalone a=S retains original Set identity with 1 iterator read.
+        final _OneShotNoLength standalone =
+            _OneShotNoLength(const {'q', 'r'}, throwOnSecond);
+        final Map<String, dynamic> standaloneRes = QS.decode(
+          'a=S',
+          _returning(standalone, comma: true, listLimit: 10),
+        );
+        expect(identical(standaloneRes['a'], standalone), isTrue, reason: mode);
+        expect(standalone.reads, 1, reason: '$mode standalone');
+
+        for (final (String query, Object expected, bool strict) in [
+          ('a=S&a=x', ['q', 'r', 'x'], false),
+          ('a=S&a', ['q', 'r', ''], false),
+          ('a=x&a=S', ['x', 'q', 'r'], false),
+          ('a=x&a=S', ['x', 'q', 'r'], true),
+          ('a=S&a[]=x', ['q', 'r', 'x'], false),
+          ('a[]=x&a=S', ['x', 'q', 'r'], false),
+          ('a=S&a=S', ['q', 'r', 'q', 'r'], false),
+          ('a=S&a=S', ['q', 'r', 'q', 'r'], true),
+          ('a=S&[a]=x', {'q', 'r', 'x'}, false),
+          ('a=S&a[k]=x', {'0': 'q', '1': 'r', 'k': 'x'}, false),
+          ('a[k]=x&a=S', {'k': 'x', '0': 'q', '1': 'r'}, false),
+          ('a=S&a[0]=x', ['q', 'r', 'x'], false),
+          ('a[0]=x&a=S', ['x', 'q', 'r'], false),
+        ]) {
+          final _OneShotNoLength set =
+              _OneShotNoLength(const {'q', 'r'}, throwOnSecond);
+          final Map<String, dynamic> result = QS.decode(
+            query,
+            _returning(set, comma: true, listLimit: 10).copyWith(
+              throwOnLimitExceeded: strict,
+            ),
+          );
+          expect(
+            result,
+            {'a': expected},
+            reason: '$mode $query strict=$strict',
+          );
+          expect(set.reads, 1, reason: '$mode $query strict=$strict reads');
+        }
+
+        // Decoded [] key under comma reuses the snapshot without a second read.
+        final _OneShotNoLength bracketSet =
+            _OneShotNoLength(const {'q', 'r'}, throwOnSecond);
+        expect(
+          QS.decode(
+            'K=S',
+            _underBrackets(bracketSet, listLimit: 10).copyWith(comma: true),
+          ),
+          {
+            'a': ['q', 'r'],
+          },
+          reason: '$mode K=S',
+        );
+        expect(bracketSet.reads, 1, reason: '$mode K=S reads');
+
+        // Over-limit promotion + duplicate and [] folding reuse the single snapshot.
+        final _OneShotNoLength promoSet =
+            _OneShotNoLength(const {'q', 'r'}, throwOnSecond);
+        expect(
+          QS.decode(
+            'a=S&a=S',
+            _returning(promoSet, comma: true, listLimit: 1),
+          ),
+          {
+            'a': {'0': 'q', '1': 'r', '2': 'q', '3': 'r'},
+          },
+          reason: '$mode promo a=S&a=S',
+        );
+        expect(promoSet.reads, 1, reason: '$mode promo a=S&a=S reads');
+
+        final _OneShotNoLength promoFoldSet =
+            _OneShotNoLength(const {'q', 'r'}, throwOnSecond);
+        expect(
+          QS.decode(
+            'a=S&a[]=x',
+            _returning(promoFoldSet, comma: true, listLimit: 1),
+          ),
+          {
+            'a': {'0': 'q', '1': 'r', '2': 'x'},
+          },
+          reason: '$mode promo a=S&a[]=x',
+        );
+        expect(promoFoldSet.reads, 1, reason: '$mode promo a=S&a[]=x reads');
+
+        // Snapshot is not mutated by earlier in-place duplicate appends, and
+        // standalone copies under other keys still retain original identity.
+        final _OneShotNoLength multiKeySet =
+            _OneShotNoLength(const {'q', 'r'}, throwOnSecond);
+        final Map<String, dynamic> multiRes = QS.decode(
+          'a=S&a=x&a=y&b=S&b=z&c=S',
+          _returning(multiKeySet, comma: true, listLimit: 10),
+        );
+        expect(multiRes['a'], ['q', 'r', 'x', 'y'], reason: '$mode multi a');
+        expect(multiRes['b'], ['q', 'r', 'z'], reason: '$mode multi b');
+        expect(identical(multiRes['c'], multiKeySet), isTrue,
+            reason: '$mode multi c');
+        expect(multiKeySet.reads, 1, reason: '$mode multi reads');
+
+        // Duplicates.first and Duplicates.last also avoid a second read.
+        for (final Duplicates policy in [Duplicates.first, Duplicates.last]) {
+          for (final bool strict in [false, true]) {
+            final _OneShotNoLength policySet =
+                _OneShotNoLength(const {'q', 'r'}, throwOnSecond);
+            final Map<String, dynamic> policyRes = QS.decode(
+              'a=S&a=S',
+              _returning(
+                policySet,
+                comma: true,
+                listLimit: 10,
+                duplicates: policy,
+              ).copyWith(throwOnLimitExceeded: strict),
+            );
+            expect(
+              identical(policyRes['a'], policySet),
+              isTrue,
+              reason: '$mode ${policy.name} strict=$strict',
+            );
+            expect(
+              policySet.reads,
+              1,
+              reason: '$mode ${policy.name} strict=$strict reads',
+            );
+          }
+        }
+
+        // Huge single-use no-length set still hits MergeBudget without a 2nd
+        // iterator read (including during MergeBudget._measure()).
+        final _OneShotNoLength big = _OneShotNoLength(
+          {for (int i = 0; i < 5000; i++) 'v$i'},
+          throwOnSecond,
+        );
+        expect(
+          () => QS.decode(
+            repeated(30, (final int i) => 'p$i=S'),
+            _returning(big, comma: true, listLimit: 10000),
+          ),
+          _throwsMergeLimit,
+          reason: '$mode big budget',
+        );
+        expect(big.reads, 1, reason: '$mode big budget reads');
+      }
     });
 
     test('counts a repeated set that does not say its length', () {
