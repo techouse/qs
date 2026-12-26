@@ -1,3 +1,7 @@
+## 2.0.2
+
+* [FIX] decode: throw `RangeError` when merging or copying repeated references to one container visits too many entries (more than 100,000 and more than ten times the size of the input), whatever `throwOnLimitExceeded` says, so large inputs of this kind now throw; this concerns a `Map` input and values returned by a custom `decoder`
+
 ## 2.0.1
 
 * [FIX] write `double` values like JavaScript `String(x)`, as Node `qs` does and as web builds already did: whole numbers without `.0` (`2.0` as `2`, `1e20` as `100000000000000000000`) and `-0.0` as `0`; this applies to values, comma lists and keys

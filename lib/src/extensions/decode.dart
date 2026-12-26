@@ -77,19 +77,106 @@ extension _$Decode on QS {
   static dynamic _promoteCommaListIfNeeded(
     final dynamic val,
     final DecodeOptions options,
+    final MergeBudget budget,
   ) {
-    if (!options.comma || val is! Iterable || val.length <= options.listLimit) {
-      return val;
-    }
+    if (!options.comma || val is! Iterable) return val;
+    final int length = val.length;
+    if (length <= options.listLimit) return val;
     if (options.throwOnLimitExceeded) {
       Utils.throwListLimitExceeded(options.listLimit);
     }
-    return Utils.combine(
+    final int held = budget.needed ? budget.entries(val, length) : 0;
+    Iterable<dynamic> source = val;
+    if (held > 0) {
+      // Only reading any other iterable tells what it holds, so it is read
+      // here, in place of the read that combining would make.
+      if (val is! List && val is! Set) {
+        source = List<dynamic>.of(val);
+        budget.size(val, length, source);
+      }
+      budget.spend(held);
+    }
+    final dynamic promoted = Utils.combine(
       [],
-      val,
+      source,
       listLimit: options.listLimit,
       throwOnLimitExceeded: options.throwOnLimitExceeded,
     );
+    if (budget.needed) budget.built(promoted as Object, held);
+    return promoted;
+  }
+
+  /// [Utils.combine] for a repeated key of a query string, once the decoder has
+  /// returned a container. A list built here grows in place, so that only the
+  /// new value is read, and the entries of the input that are read are counted.
+  static dynamic _combineRepeated(
+    dynamic a,
+    dynamic b,
+    final DecodeOptions options,
+    final MergeBudget budget,
+  ) {
+    // An overflow map that must not grow is refused before `b` is read.
+    if (options.throwOnLimitExceeded && Utils.isOverflow(a)) {
+      Utils.throwListLimitExceeded(options.listLimit);
+    }
+    // Also a set, as one of the caller may have no length.
+    final bool materializedA = a is Iterable && a is! List;
+    if (materializedA) a = _materialize(a, budget);
+    if (b is Iterable && b is! List) b = _materialize(b, budget);
+    final bool overflow = Utils.isOverflow(a);
+    final int heldA = a is Iterable
+        ? budget.entries(a, a.length)
+        : (overflow ? budget.entries(a, (a as Map).length) : 0);
+    final int added = b is Iterable ? b.length : 1;
+    // A map joins as one element; only an iterable is spread.
+    final int heldB = b is Iterable ? budget.entries(b, added) : 0;
+    final bool inPlace =
+        a is List && budget.isBuilt(a) && a.length + added <= options.listLimit;
+
+    // A map joins as one element, which is one entry however much it holds.
+    int entries = b is Map ? 1 : heldB;
+    // What is appended to in place is not read again.
+    if (overflow ? Utils.scansToAppend(a) : materializedA || !inPlace) {
+      entries += heldA;
+    }
+    budget.spend(entries);
+
+    // An overflow map of the decoder is measured before it grows.
+    final bool decoders = overflow && !budget.isBuilt(a as Object);
+    if (decoders) budget.size(a, (a as Map).length, a.values);
+
+    final dynamic combined;
+    if (inPlace) {
+      b is Iterable ? a.addAll(b) : a.add(b);
+      combined = a;
+    } else {
+      combined = Utils.combine(
+        a,
+        b,
+        listLimit: options.listLimit,
+        throwOnLimitExceeded: options.throwOnLimitExceeded,
+      );
+    }
+    if (!decoders) {
+      budget.built(combined as Object, heldA + heldB);
+      if (heldA + heldB > 0) budget.counted(combined);
+    }
+    return combined;
+  }
+
+  /// Reads a set or lazy iterable of the decoder into a list, once.
+  static List<dynamic> _materialize(
+    final Iterable<dynamic> value,
+    final MergeBudget budget,
+  ) {
+    // Iterate without asking for `length`: `List.of` asks `SetBase` for it on
+    // the Dart VM, and a caller's own set may throw there.
+    final List<dynamic> list = <dynamic>[
+      for (final dynamic item in value) item
+    ];
+    budget.size(value, list.length, list);
+    budget.built(list, budget.entries(value, list.length));
+    return list;
   }
 
   /// Splits a comma-separated value into parts, respecting an optional `maxParts` limit.
@@ -201,6 +288,35 @@ extension _$Decode on QS {
     return out;
   }
 
+  /// Where [part] splits into key and value, or -1 when it is a bare key.
+  static int _splitPosition(final String part) {
+    final int bracketEqualsPos = part.indexOf(']=');
+    return bracketEqualsPos == -1 ? part.indexOf('=') : bracketEqualsPos + 1;
+  }
+
+  /// What all of [parts] add to the input size of the merge limit: the length of
+  /// each distinct key as it is written, one for each value, as each may be
+  /// merged as one entry, and one for each further item of a comma value. No
+  /// decoder is called for it.
+  static int _querySize(
+    final List<String> parts,
+    final int skipIndex, {
+    required final bool comma,
+  }) {
+    final Set<String> keys = <String>{};
+    int size = 0;
+    for (int i = 0; i < parts.length; i++) {
+      if (i == skipIndex) continue;
+      final String part = parts[i];
+      final int pos = _splitPosition(part);
+      final String key = pos == -1 ? part : part.substring(0, pos);
+      if (keys.add(key)) size += key.length;
+      size++;
+      if (comma && pos != -1) size += ','.allMatches(part, pos + 1).length;
+    }
+    return size;
+  }
+
   /// Tokenizes the raw query-string into a flat key→value map before any
   /// structural reconstruction. Handles:
   /// - query prefix removal (`?`), and kind‑aware decoding via `DecodeOptions.decodeKey` /
@@ -211,9 +327,10 @@ extension _$Decode on QS {
   /// - Comma‑split growth honors `throwOnLimitExceeded` (see `_parseListValue`);
   ///   empty‑bracket pushes (`[]=`) are created during structure building in `_parseObject`.
   static Map<String, dynamic> _parseQueryStringValues(
-    final String str, [
-    final DecodeOptions options = const DecodeOptions(),
-  ]) {
+    final String str,
+    final DecodeOptions options,
+    final MergeBudget budget,
+  ) {
     // 1) Normalize the incoming string (drop `?`, normalize %5B/%5D to brackets).
     final String cleanStr =
         _cleanQueryString(str, ignoreQueryPrefix: options.ignoreQueryPrefix);
@@ -265,6 +382,9 @@ extension _$Decode on QS {
       }
     }
 
+    budget.wholeQuery =
+        () => _querySize(parts, skipIndex, comma: options.comma);
+
     // 5) Parse each `key=value` pair, honoring bracket-`]=` short-circuit for speed.
     final Map<String, dynamic> obj = {};
 
@@ -272,9 +392,7 @@ extension _$Decode on QS {
       if (i == skipIndex) continue;
 
       final String part = parts[i];
-      final int bracketEqualsPos = part.indexOf(']=');
-      final int pos =
-          bracketEqualsPos == -1 ? part.indexOf('=') : bracketEqualsPos + 1;
+      final int pos = _splitPosition(part);
 
       // `[]` belongs to the key, so anchor strictly at the key/value split point
       // (after %5B/%5D normalization) and do not gate on `options.parseLists`.
@@ -303,15 +421,28 @@ extension _$Decode on QS {
                 ? existingValue.length
                 : 0;
 
+        final dynamic listValue = _parseListValue(
+          part.substring(pos + 1),
+          options,
+          currentListLength,
+        );
         val = Utils.apply<dynamic>(
-          _parseListValue(
-            part.substring(pos + 1),
-            options,
-            currentListLength,
-          ),
+          listValue,
           (final dynamic v) =>
               options.decodeValue(v as String?, charset: charset),
         );
+        // Containers can only come from a custom decoder.
+        if (listValue is List) {
+          for (final dynamic item in val as List<dynamic>) {
+            // Strings, the usual case, are ruled out first: that is cheaper.
+            if (item is! String && (item is Map || item is Iterable)) {
+              budget.returned(item as Object, obj);
+            }
+          }
+          if (budget.needed) budget.built(val, 0);
+        } else if (val is! String && (val is Map || val is Iterable)) {
+          budget.returned(val as Object, obj);
+        }
       }
       if (key.isEmpty) continue;
 
@@ -322,12 +453,18 @@ extension _$Decode on QS {
           options.interpretNumericEntities &&
           charset == latin1) {
         if (val is Iterable) {
+          final Object original = val;
           val = <dynamic>[
             for (final dynamic item in val)
               _isFalsyEntityValue(item)
                   ? item
                   : Utils.interpretNumericEntities(item.toString()),
           ];
+          // Turning the entries into text is not counted; copies of them are.
+          if (budget.needed) {
+            budget.size(original, val.length);
+            budget.built(val, budget.entries(original, val.length));
+          }
         } else {
           val = Utils.interpretNumericEntities(val.toString());
         }
@@ -336,9 +473,10 @@ extension _$Decode on QS {
       // Quirk: a key ending in `[]=` wraps list values and always combines duplicates.
       if (isEmptyBracketKey && val is Iterable) {
         val = [val];
+        if (budget.needed) budget.built(val, 0);
       }
 
-      val = _promoteCommaListIfNeeded(val, options);
+      val = _promoteCommaListIfNeeded(val, options, budget);
 
       // Duplicate key policy: combine/first/last (default: combine).
       final bool existing = obj.containsKey(key);
@@ -346,16 +484,19 @@ extension _$Decode on QS {
         case (true, Duplicates.combine):
         case (true, _) when isEmptyBracketKey:
           // Combine by policy, and always combine bracket-notation duplicates.
-          obj[key] = Utils.combine(
-            obj[key],
-            val,
-            listLimit: options.listLimit,
-            throwOnLimitExceeded: options.throwOnLimitExceeded,
-          );
+          obj[key] = budget.needed
+              ? _combineRepeated(obj[key], val, options, budget)
+              : Utils.combine(
+                  obj[key],
+                  val,
+                  listLimit: options.listLimit,
+                  throwOnLimitExceeded: options.throwOnLimitExceeded,
+                );
           break;
         case (false, _):
         case (true, Duplicates.last):
           // New key, or `last` policy: store the current value.
+          if (!existing) budget.addKey(key, pos == -1 ? part.length : pos);
           obj[key] = val;
           break;
         case (true, Duplicates.first):
@@ -399,6 +540,7 @@ extension _$Decode on QS {
     final bool valuesParsed, {
     final Map<Object, Object>? copyMemo,
     final Set<Object>? copiedContainers,
+    final MergeBudget? budget,
   }) {
     // Determine the current list length if we are appending into `[]` with a
     // canonical numeric root path (matching Node qs `lib/parse.js`, independent
@@ -429,6 +571,9 @@ extension _$Decode on QS {
             options,
             currentListLength,
           );
+    if (budget != null && !identical(leaf, val)) {
+      budget.built(leaf as Object, 0);
+    }
 
     for (int i = chain.length - 1; i >= 0; --i) {
       dynamic obj;
@@ -442,13 +587,30 @@ extension _$Decode on QS {
           // so preserve it instead of re-wrapping into a list.
           obj = leaf;
         } else {
-          final dynamic combineLeaf =
-              copyMemo != null && leaf is Iterable && leaf is! List
-                  ? <dynamic>[
-                      for (final dynamic item in leaf)
-                        Utils.copyInputValue(item, copyMemo, copiedContainers),
-                    ]
-                  : leaf;
+          // A set or lazy value is also read into a list to be counted: a set of
+          // the caller may have no length, and what combining keeps of a lazy
+          // value does not tell how many elements were read.
+          final dynamic combineLeaf = leaf is Iterable &&
+                  leaf is! List &&
+                  (copyMemo != null || budget != null)
+              ? <dynamic>[
+                  for (final dynamic item in budget?.watched(leaf) ?? leaf)
+                    copyMemo == null
+                        ? item
+                        : Utils.copyInputValue(
+                            item,
+                            copyMemo,
+                            copiedContainers,
+                            budget,
+                          ),
+                ]
+              : leaf;
+          if (budget != null && leaf is Iterable) {
+            // The copy where there is one: asking a caller's own set for its
+            // length would run code that decoding a `Map` input did not need.
+            final Iterable<dynamic> read = combineLeaf as Iterable<dynamic>;
+            budget.copying(leaf, read.length, read);
+          }
           obj = options.allowEmptyLists &&
                   (leaf == '' || (options.strictNullHandling && leaf == null))
               ? List<dynamic>.empty(growable: true)
@@ -458,6 +620,13 @@ extension _$Decode on QS {
                   listLimit: options.listLimit,
                   throwOnLimitExceeded: options.throwOnLimitExceeded,
                 );
+          if (budget != null) {
+            final int length = obj is List ? obj.length : (obj as Map).length;
+            final int held =
+                leaf is Iterable ? budget.entries(leaf, length) : 0;
+            budget.built(obj as Object, held);
+            if (held > 0) budget.counted(obj);
+          }
         }
       } else {
         obj = <String, dynamic>{};
@@ -500,6 +669,8 @@ extension _$Decode on QS {
         } else {
           obj[decodedRoot] = leaf;
         }
+        // A wrapper refers to its value without reading it.
+        budget?.built(obj as Object, 0);
       }
 
       leaf = obj;
@@ -518,6 +689,7 @@ extension _$Decode on QS {
     final bool valuesParsed = false,
     final Map<Object, Object>? copyMemo,
     final Set<Object>? copiedContainers,
+    final MergeBudget? budget,
   ]) {
     if (givenKey == null || givenKey.isEmpty) return null;
 
@@ -535,6 +707,7 @@ extension _$Decode on QS {
       valuesParsed,
       copyMemo: copyMemo,
       copiedContainers: copiedContainers,
+      budget: budget,
     );
   }
 

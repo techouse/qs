@@ -13,6 +13,7 @@ final class MergeFrame {
     required this.source,
     required this.options,
     required this.onResult,
+    this.holds = false,
   });
 
   dynamic target;
@@ -41,6 +42,10 @@ final class MergeFrame {
   bool targetIsSet = false;
   bool copySourceElements = false;
   BigInt? targetConflictIndex;
+
+  /// Whether this step, or one above it, merges entries of the input.
+  bool holds;
+  bool targetReused = false;
 
   Object? activePairTarget;
   Object? activePairSource;

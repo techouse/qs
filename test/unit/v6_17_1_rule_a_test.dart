@@ -768,6 +768,8 @@ void main() {
       final idCopy = Utils.copyInputValue(
         Utils.markOverflowBigInt(idOv, BigInt.parse('9007199254740991')),
         Map<Object, Object>.identity(),
+        null,
+        null,
       ) as Map<String, dynamic>;
       Utils.combine(idCopy, const Undefined());
       expect(
@@ -786,6 +788,8 @@ void main() {
           BigInt.parse('9007199254740991'),
         ),
         Map<Object, Object>.identity(),
+        null,
+        null,
       ) as Map<String, dynamic>;
       Utils.combine(idMulti, ['y', 'z']);
       expect(

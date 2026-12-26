@@ -12,6 +12,7 @@ import 'package:qs_dart/src/models/encode_config.dart';
 import 'package:qs_dart/src/models/encode_frame.dart';
 import 'package:qs_dart/src/models/encode_options.dart';
 import 'package:qs_dart/src/models/key_path_node.dart';
+import 'package:qs_dart/src/models/merge_budget.dart';
 import 'package:qs_dart/src/models/structured_key_scan.dart';
 import 'package:qs_dart/src/models/undefined.dart';
 import 'package:qs_dart/src/models/value_sentinel.dart';
@@ -75,8 +76,16 @@ final class QS {
     final Map<Object, Object>? widenedReplacements =
         decodeFromString ? null : Map<Object, Object>.identity();
 
+    final MergeBudget budget = MergeBudget();
+    if (!decodeFromString) {
+      budget
+        ..input = input as Map<String, dynamic>
+        ..splitCommas = options.comma
+        ..copies = copiedContainers;
+    }
+
     final Map<String, dynamic>? tempObj = decodeFromString
-        ? _$Decode._parseQueryStringValues(input, options)
+        ? _$Decode._parseQueryStringValues(input, options, budget)
         : null;
     final List<MapEntry<String, dynamic>>? structuredEntries = decodeFromString
         ? null
@@ -84,6 +93,7 @@ final class QS {
             input as Map<String, dynamic>,
             copyMemo!,
             copiedContainers!,
+            budget,
           );
 
     final StructuredKeyScan structuredKeyScan =
@@ -95,7 +105,11 @@ final class QS {
       return Utils.compact(tempObj!);
     }
 
+    // Only input that holds a container has anything to count.
+    final MergeBudget? limit = budget.needed ? budget : null;
+
     Map<String, dynamic> obj = {};
+    limit?.built(obj, 0);
 
     // Merge each parsed key into the accumulator using the same rules as Node `qs`.
     final Iterable<MapEntry<String, dynamic>> entries =
@@ -117,6 +131,7 @@ final class QS {
         decodeFromString,
         copyMemo,
         copiedContainers,
+        limit,
       );
 
       if (obj.isEmpty && parsed is Map<String, dynamic>) {
@@ -130,6 +145,7 @@ final class QS {
           !decodeFromString,
           copiedContainers,
           widenedReplacements,
+          limit,
         ) as Map<String, dynamic>;
       }
     }
