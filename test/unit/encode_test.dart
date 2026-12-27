@@ -62,8 +62,8 @@ void main() {
     });
 
     test('Default DateTime serialization', () {
-      // This test targets line 60 in encode.dart
-      // We need to call QS.encode with a DateTime and null serializeDate
+      // Exercise default DateTime serialization in encode.dart and encode_comma.dart
+      // when calling QS.encode with a DateTime and null serializeDate
       final dateTime = DateTime.utc(2023, 1, 1);
       final result = QS.encode(
         {'date': dateTime},
