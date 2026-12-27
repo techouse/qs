@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, user-scalable=no">
+  <meta name="description" content="API docs for the decode method from the QS class, for the Dart programming language.">
+  <title>decode method - QS class - qs_dart library - Dart API</title>
+
+
+  
+  <link rel="preconnect" href="https://fonts.gstatic.com">
+  <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:ital,wght@0,300;0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0" rel="stylesheet">
+  
+  <link rel="stylesheet" href="../../static-assets/github.css?v1">
+  <link rel="stylesheet" href="../../static-assets/styles.css?v1">
+  <link rel="icon" href="../../static-assets/favicon.png?v1">
+  
+</head>
+
+<body data-base-href="../../" data-using-base-href="false" class="light-theme">
+<div id="overlay-under-drawer"></div>
+<header id="title">
+  <span id="sidenav-left-toggle" class="material-symbols-outlined" role="button" tabindex="0">menu</span>
+  <ol class="breadcrumbs gt-separated dark hidden-xs">
+    <li><a href="../../index.html">qs_dart</a></li>
+    <li><a href="../../qs_dart/">qs_dart.dart</a></li>
+    <li><a href="../../qs_dart/QS-class.html">QS</a></li>
+    <li class="self-crumb">decode static method</li>
+  </ol>
+  <div class="self-name">decode</div>
+  <form class="search navbar-right" role="search">
+    <input type="text" id="search-box" autocomplete="off" disabled class="form-control typeahead" placeholder="Loading search...">
+  </form>
+  <button class="toggle" id="theme-button" title="Toggle between light and dark mode" aria-label="Light and dark mode toggle">
+    <span id="dark-theme-button" class="material-symbols-outlined" aria-hidden="true">
+      dark_mode
+    </span>
+    <span id="light-theme-button" class="material-symbols-outlined" aria-hidden="true">
+      light_mode
+    </span>
+  </button>
+</header>
+<main>
+<div
+    id="dartdoc-main-content"
+    class="main-content"
+    data-above-sidebar="qs_dart&#47;QS-class-sidebar.html"
+    data-below-sidebar="">
+    <div>
+<h1><span class="kind-method">decode</span> static method 
+</h1></div>
+
+    <section class="multi-line-signature">
+      
+<span class="returntype"><a href="https://api.dart.dev/stable/3.14.5/dart-core/Map-class.html">Map</a><span class="signature">&lt;<wbr><span class="type-parameter"><a href="https://api.dart.dev/stable/3.14.5/dart-core/String-class.html">String</a></span>, <span class="type-parameter">dynamic</span>&gt;</span></span>
+<span class="name ">decode</span>(<wbr><ol class="parameter-list single-line"> <li><span class="parameter" id="decode-param-input"><span class="type-annotation">dynamic</span> <span class="parameter-name">input</span>, [</span></li>
+<li><span class="parameter" id="decode-param-options"><span class="type-annotation"><a href="../../qs_dart/DecodeOptions-class.html">DecodeOptions</a>?</span> <span class="parameter-name">options</span></span></li>
+</ol>])
+
+      
+
+    </section>
+    
+<section class="desc markdown">
+  <p>Decode a query string or a pre-parsed map into a structured map.</p>
+<ul>
+<li><code>input</code> may be:
+<ul>
+<li>a query <a href="https://api.dart.dev/stable/3.14.5/dart-core/String-class.html">String</a> (e.g. <code>"a=1&amp;b[c]=2"</code>), or</li>
+<li>a pre-tokenized <code>Map&lt;String, dynamic&gt;</code> produced by a custom tokenizer.</li>
+</ul>
+</li>
+<li>When <code>input</code> is <code>null</code> or the empty string, <code>{}</code> is returned.</li>
+<li>Throws <a href="https://api.dart.dev/stable/3.14.5/dart-core/ArgumentError-class.html">ArgumentError</a> if <code>input</code> is neither a <code>String</code> nor a
+<code>Map&lt;String, dynamic&gt;</code>.</li>
+<li>Throws <a href="https://api.dart.dev/stable/3.14.5/dart-core/RangeError-class.html">RangeError</a> when merging or copying repeated references to one
+container (held by a <code>Map</code> input, or returned by a custom decoder) visits
+too many entries: more than 100,000 and more than ten times the size of
+the input. This does not depend on
+<a href="../../qs_dart/DecodeOptions/throwOnLimitExceeded.html">DecodeOptions.throwOnLimitExceeded</a>.</li>
+</ul>
+<p>See <a href="../../qs_dart/DecodeOptions-class.html">DecodeOptions</a> for delimiter, nesting depth, numeric-entity handling,
+duplicates policy, and other knobs.</p>
+</section>
+
+
+    
+<section class="summary source-code" id="source">
+  <h2><span>Implementation</span></h2>
+  <pre class="language-dart"><code class="language-dart">static Map&lt;String, dynamic&gt; decode(
+  final dynamic input, [
+  DecodeOptions? options,
+]) {
+  options ??= const DecodeOptions();
+  &#47;&#47; Default to the library&#39;s safe, Node-`qs` compatible settings.
+  options.validate();
+
+  &#47;&#47; Fail fast on unsupported input shapes to avoid ambiguous behavior.
+  if (!(input is String? || input is Map&lt;String, dynamic&gt;?)) {
+    throw ArgumentError.value(
+      input,
+      &#39;input&#39;,
+      &#39;The input must be a String or a Map&lt;String, dynamic&gt;&#39;,
+    );
+  }
+
+  &#47;&#47; Normalize `null` &#47; empty string to an empty map.
+  if (input?.isEmpty ?? true) {
+    return &lt;String, dynamic&gt;{};
+  }
+
+  final bool decodeFromString = input is String;
+  final Map&lt;Object, Object&gt;? copyMemo =
+      decodeFromString ? null : Map&lt;Object, Object&gt;.identity();
+  &#47;&#47; Containers the decoder created itself (or copied from the input) and may
+  &#47;&#47; therefore mutate in place while merging; caller-owned values never enter
+  &#47;&#47; this set, so they are still copied before any change.
+  final Set&lt;Object&gt; copiedContainers = Set&lt;Object&gt;.identity();
+  final Map&lt;Object, Object&gt;? widenedReplacements =
+      decodeFromString ? null : Map&lt;Object, Object&gt;.identity();
+
+  final MergeBudget budget = MergeBudget(
+    copiedContainers,
+    splitCommas: !decodeFromString &amp;&amp; options.comma,
+  );
+  final Map&lt;String, dynamic&gt;? tempObj = decodeFromString
+      ? _$Decode._parseQueryStringValues(
+          input,
+          options,
+          copiedContainers,
+          budget,
+        )
+      : null;
+  if (!decodeFromString) budget.input = input as Map&lt;String, dynamic&gt;;
+  final List&lt;MapEntry&lt;String, dynamic&gt;&gt;? structuredEntries = decodeFromString
+      ? null
+      : Utils.copyTopLevelInputEntries(
+          input as Map&lt;String, dynamic&gt;,
+          copyMemo!,
+          copiedContainers,
+          budget,
+        );
+
+  final StructuredKeyScan structuredKeyScan =
+      decodeFromString &amp;&amp; tempObj!.isNotEmpty
+          ? _scanStructuredKeys(tempObj, options)
+          : const StructuredKeyScan.empty();
+
+  if (decodeFromString &amp;&amp; !structuredKeyScan.hasAnyStructuredSyntax) {
+    copiedContainers.add(tempObj!);
+    return Utils.compact(tempObj, null, copiedContainers);
+  }
+
+  Map&lt;String, dynamic&gt; obj = {};
+  copiedContainers.add(obj);
+
+  &#47;&#47; Merge each parsed key into the accumulator using the same rules as Node `qs`.
+  final DecodeOptions effectiveOptions = options;
+  void processEntry(final String key, final dynamic value) {
+    if (decodeFromString &amp;&amp;
+        !structuredKeyScan.structuredKeys.contains(key) &amp;&amp;
+        !structuredKeyScan.structuredRoots.contains(key) &amp;&amp;
+        !obj.containsKey(key)) {
+      obj[key] = value;
+      return;
+    }
+
+    &#47;&#47; Node `qs` makes nothing of an empty key, which only a `Map` input has.
+    if (key.isEmpty) return;
+
+    final dynamic parsed = _parseKeys(
+      key,
+      value,
+      effectiveOptions,
+      decodeFromString,
+      copyMemo,
+      copiedContainers,
+      widenedReplacements,
+      budget,
+    );
+
+    &#47;&#47; Adopt the first parsed map, unless it is a value a custom decoder
+    &#47;&#47; returned for a `[]` key (which later keys must not change) or an
+    &#47;&#47; overflow list fragment (which must merge into the root object).
+    if (obj.isEmpty &amp;&amp;
+        parsed is Map&lt;String, dynamic&gt; &amp;&amp;
+        copiedContainers.contains(parsed) &amp;&amp;
+        !Utils.isOverflow(parsed)) {
+      obj = parsed;
+    } else {
+      obj = Utils.merge(
+        obj,
+        parsed,
+        effectiveOptions,
+        copyMemo,
+        !decodeFromString,
+        copiedContainers,
+        widenedReplacements,
+        budget,
+      ) as Map&lt;String, dynamic&gt;;
+    }
+  }
+
+  if (decodeFromString) {
+    &#47;&#47; JavaScript enumerates array-index property names (&lt; 2^32 - 1) before
+    &#47;&#47; bracket and dot keys. Move only plain canonical-index keys that collide
+    &#47;&#47; with a structured root (including positions from a top-level `[]`
+    &#47;&#47; group) while keeping insertion order for unrelated keys.
+    final List&lt;(BigInt, String)&gt; prioritizedList = &lt;(BigInt, String)&gt;[];
+    final Set&lt;String&gt; prioritizedKeys = &lt;String&gt;{};
+    final BigInt jsMaxArrayIndex = BigInt.from(4294967295);
+    for (final String key in tempObj!.keys) {
+      if (structuredKeyScan.structuredKeys.contains(key) ||
+          !structuredKeyScan.structuredRoots.contains(key)) {
+        continue;
+      }
+      final BigInt? index = Utils.parseCanonicalIndex(key);
+      if (index != null &amp;&amp; index &lt; jsMaxArrayIndex) {
+        prioritizedList.add((index, key));
+        prioritizedKeys.add(key);
+      }
+    }
+    if (prioritizedList.length &gt; 1) {
+      prioritizedList.sort((a, b) =&gt; a.$1.compareTo(b.$1));
+    }
+    for (final (_, String key) in prioritizedList) {
+      processEntry(key, tempObj[key]);
+    }
+    for (final MapEntry&lt;String, dynamic&gt; entry in tempObj.entries) {
+      if (!prioritizedKeys.contains(entry.key)) {
+        processEntry(entry.key, entry.value);
+      }
+    }
+  } else {
+    for (final MapEntry&lt;String, dynamic&gt; entry in structuredEntries!) {
+      processEntry(entry.key, entry.value);
+    }
+  }
+
+  &#47;&#47; Drop undefined&#47;empty leaves (and rewrite any widened map aliases) to match reference behavior.
+  return Utils.compact(obj, widenedReplacements, copiedContainers);
+}</code></pre>
+</section>
+
+
+  </div> <!-- /.main-content -->
+  <div id="dartdoc-sidebar-left" class="sidebar sidebar-offcanvas-left">
+    <!-- The search input and breadcrumbs below are only responsively visible at low resolutions. -->
+<header id="header-search-sidebar" class="hidden-l">
+  <form class="search-sidebar" role="search">
+    <input type="text" id="search-sidebar" autocomplete="off" disabled class="form-control typeahead" placeholder="Loading search...">
+  </form>
+</header>
+<ol class="breadcrumbs gt-separated dark hidden-l" id="sidebar-nav">
+    <li><a href="../../index.html">qs_dart</a></li>
+    <li><a href="../../qs_dart/">qs_dart</a></li>
+    <li><a href="../../qs_dart/QS-class.html">QS</a></li>
+    <li class="self-crumb">decode static method</li>
+</ol>
+
+    <h5>QS class</h5>
+    <div id="dartdoc-sidebar-left-content"></div>
+  </div><!--/.sidebar-offcanvas-->
+  <div id="dartdoc-sidebar-right" class="sidebar sidebar-offcanvas-right">
+</div><!--/.sidebar-offcanvas-->
+</main>
+<footer>
+  <span class="no-break">
+    qs_dart
+      3.0.0
+  </span>
+  
+</footer>
+
+
+<script src="../../static-assets/highlight.pack.js?v1"></script>
+<script src="../../static-assets/docs.dart.js"></script>
+
+</body>
+</html>
+
