@@ -21,7 +21,10 @@ import 'package:qs_dart/src/models/value_sentinel.dart';
 import 'package:qs_dart/src/utils.dart';
 
 part 'extensions/decode.dart';
+part 'extensions/decode_duplicates.dart';
+part 'extensions/decode_keys.dart';
 part 'extensions/encode.dart';
+part 'extensions/encode_comma.dart';
 
 /// # QS (Dart)
 ///
@@ -109,7 +112,7 @@ final class QS {
 
     final StructuredKeyScan structuredKeyScan =
         decodeFromString && tempObj!.isNotEmpty
-            ? _$Decode._scanStructuredKeys(tempObj, options)
+            ? _scanStructuredKeys(tempObj, options)
             : const StructuredKeyScan.empty();
 
     if (decodeFromString && !structuredKeyScan.hasAnyStructuredSyntax) {
@@ -134,7 +137,7 @@ final class QS {
       // Node `qs` makes nothing of an empty key, which only a `Map` input has.
       if (key.isEmpty) return;
 
-      final dynamic parsed = _$Decode._parseKeys(
+      final dynamic parsed = _parseKeys(
         key,
         value,
         effectiveOptions,
