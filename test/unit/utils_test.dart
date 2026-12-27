@@ -127,11 +127,11 @@ void main() {
       expect(Utils.encode('foo.bar', charset: latin1), equals('foo.bar'));
       // space
       expect(Utils.encode('foo bar', charset: latin1), equals('foo%20bar'));
-      // parentheses
+      // parentheses (percent-encoded in ISO-8859-1 under every format, matching Node qs)
       expect(Utils.encode('foo(bar)', charset: latin1), equals('foo%28bar%29'));
       expect(
         Utils.encode('foo(bar)', charset: latin1, format: Format.rfc1738),
-        equals('foo(bar)'),
+        equals('foo%28bar%29'),
       );
       expect(
         Utils.encode('foo(bar)', charset: latin1, format: Format.whatwg),
@@ -1038,27 +1038,26 @@ void main() {
           expect(merged, {'0': 'a', '1': 'b', '2': 'c'});
         });
 
-        test('merges overflow object with list values by key', () {
+        // An overflow map stands for an array past `listLimit`, so an array
+        // merging into it appends after the highest index where the index is
+        // taken (Node qs 6.17.2), instead of nesting under the shared key.
+        test('merges overflow object with list values like an array', () {
           final overflow =
               Utils.combine(['a'], 'b', listLimit: 1) as Map<String, dynamic>;
           final merged =
               Utils.merge(overflow, ['x', 'y']) as Map<String, dynamic>;
-          expect(merged, {
-            '0': ['a', 'x'],
-            '1': ['b', 'y'],
-          });
+          expect(merged, {'0': 'a', '1': 'b', '2': 'x', '3': 'y'});
           expect(Utils.isOverflow(merged), isTrue);
+          expect(Utils.getOverflowIndex(merged), BigInt.from(3));
         });
 
         test('merges list with overflow object into index map', () {
           final overflow =
               Utils.combine(['a'], 'b', listLimit: 1) as Map<String, dynamic>;
           final merged = Utils.merge(['x'], overflow) as Map<String, dynamic>;
-          expect(merged, {
-            '0': ['x', 'a'],
-            '1': 'b',
-          });
+          expect(merged, {'0': 'x', '1': 'a', '2': 'b'});
           expect(Utils.isOverflow(merged), isTrue);
+          expect(Utils.getOverflowIndex(merged), BigInt.from(2));
         });
       });
     });
@@ -1235,7 +1234,7 @@ void main() {
 
       expect(
         Utils.encode('abc 123 💩', charset: latin1),
-        equals('abc%20123%20%26%2355357%3B%26%2356489%3B'),
+        equals('abc%20123%20%26%23128169%3B'),
       );
 
       expect(
@@ -1266,7 +1265,7 @@ void main() {
 
       expect(
         Utils.encode('💩', charset: latin1),
-        equals('%26%2355357%3B%26%2356489%3B'),
+        equals('%26%23128169%3B'),
       );
     });
 
@@ -1320,9 +1319,9 @@ void main() {
         expect(Utils.interpretNumericEntities('&#+;'), '&#+;');
       });
 
-      test('out-of-range code points remain unchanged', () {
-        // Max valid is 0x10FFFF (1114111). One above should be left as literal.
-        expect(Utils.interpretNumericEntities('&#1114112;'), '&#1114112;');
+      test('out-of-range code points decode to U+FFFD', () {
+        // Max valid is 0x10FFFF (1114111). One above is not a code point.
+        expect(Utils.interpretNumericEntities('&#1114112;'), '\uFFFD');
       });
     });
 
@@ -1739,14 +1738,20 @@ void main() {
         );
       });
 
-      test('preserves latin1 surrogate numeric entities', () {
+      test('writes latin1 surrogates as one entity per code point', () {
+        // a pair is one entity of its code point
+        expect(
+          Utils.encode('\uD83D\uDE00', charset: latin1),
+          equals('%26%23128512%3B'),
+        );
+        // a lone half is not a character: U+FFFD, as browsers do
         expect(
           Utils.encode('\uD83D', charset: latin1),
-          equals('%26%2355357%3B'),
+          equals('%26%2365533%3B'),
         );
         expect(
-          Utils.encode('\uDC00', charset: latin1),
-          equals('%26%2356320%3B'),
+          Utils.encode('\uDC00x', charset: latin1),
+          equals('%26%2365533%3Bx'),
         );
       });
     });

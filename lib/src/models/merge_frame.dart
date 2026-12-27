@@ -13,7 +13,6 @@ final class MergeFrame {
     required this.source,
     required this.options,
     required this.onResult,
-    this.holds = false,
   });
 
   dynamic target;
@@ -30,6 +29,12 @@ final class MergeFrame {
   List<int>? sourceListIndices;
   int sourceKeyIndex = 0;
 
+  /// Merge an array (or an array-like overflow map) into an overflow map the
+  /// way an array merges into an array: a free index takes the value, two
+  /// containers at one index merge, and any other value at a taken index is
+  /// appended after the highest one.
+  bool appendCollisions = false;
+
   bool sourceIsPureIdentity = false;
   bool hasPendingWriteKey = false;
   dynamic pendingWriteKey;
@@ -43,9 +48,8 @@ final class MergeFrame {
   bool copySourceElements = false;
   BigInt? targetConflictIndex;
 
-  /// Whether this step, or one above it, merges entries of the input.
-  bool holds;
-  bool targetReused = false;
+  /// The entries this step has counted towards the merge limit.
+  int counted = 0;
 
   Object? activePairTarget;
   Object? activePairSource;

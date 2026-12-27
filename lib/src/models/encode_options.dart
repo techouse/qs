@@ -1,6 +1,7 @@
 import 'dart:convert' show Encoding, latin1, utf8;
 
 import 'package:equatable/equatable.dart';
+import 'package:meta/meta.dart' show internal;
 import 'package:qs_dart/src/enums/format.dart';
 import 'package:qs_dart/src/enums/list_format.dart';
 import 'package:qs_dart/src/utils.dart';
@@ -13,6 +14,7 @@ import 'package:qs_dart/src/utils.dart';
 /// Function hook used to percent‑encode a single scalar value.
 /// Must return an already percent‑encoded token (without delimiters).
 /// Ignored when [EncodeOptions.encode] is `false`.
+/// It should not change the value it is given, or the value being encoded.
 typedef Encoder = String Function(
   dynamic value, {
   Encoding? charset,
@@ -21,6 +23,7 @@ typedef Encoder = String Function(
 
 /// Hook to stringify a [DateTime] before it goes through the [Encoder].
 /// Return a *plain*, unencoded string; the encoder will percent‑encode it.
+/// It should not change the value being encoded.
 typedef DateSerializer = String Function(DateTime date);
 
 /// 3‑way comparator to impose a deterministic order on keys (‑1/0/+1).
@@ -91,7 +94,7 @@ final class EncodeOptions with Equatable {
   /// Encode [Map] keys using dot notation by setting [encodeDotInKeys] to `true`:
   ///
   /// Caveat: When [encodeValuesOnly] is `true` as well as [encodeDotInKeys],
-  /// only dots in keys and nothing else will be encoded.
+  /// only the dots are encoded in keys. Values are encoded as usual.
   final bool encodeDotInKeys;
 
   /// Encoding can be disabled for keys by setting the [encodeValuesOnly] to `true`
@@ -101,9 +104,9 @@ final class EncodeOptions with Equatable {
   /// The default [format] is [Format.rfc3986] which encodes `' '` to `%20`
   /// which is backward compatible.
   /// You can also set [format] to [Format.rfc1738] which encodes `' '` to `+`
-  /// (leaving `(` and `)` unencoded), or [Format.whatwg] for WHATWG
-  /// `URLSearchParams` encoding (`' '` to `+`, `*` unencoded, `~`/`(`/`)`
-  /// percent-encoded).
+  /// (leaving `(` and `)` unencoded, except under `latin1`), or [Format.whatwg]
+  /// for WHATWG `URLSearchParams` encoding (`' '` to `+`, `*` unencoded,
+  /// `~`/`(`/`)` percent-encoded).
   final Format format;
 
   /// Set to `true` to completely skip encoding keys with `null` values
@@ -136,6 +139,11 @@ final class EncodeOptions with Equatable {
   /// Set an [Encoder] to affect the encoding of values.
   /// Note: the [encoder] option does not apply if [encode] is `false`
   final Encoder? _encoder;
+
+  /// Whether a custom [encoder] was supplied. The comma format hands a custom
+  /// encoder nested values as they are, and the default one their text.
+  @internal
+  bool get hasCustomEncoder => _encoder != null;
 
   /// Convenience getter for accessing the [format]'s [Format.formatter]
   Formatter get formatter => format.formatter;

@@ -91,7 +91,8 @@ become `tag=dart&tag=flutter`.
 
 ## Decode Recipes
 
-Use these options with `QS.decode(query, const DecodeOptions(...))`:
+Use these options with `QS.decode(query, const DecodeOptions(...))`. Drop the
+`const` when an option is a `RegExp` or a closure:
 
 - Leading question mark: `ignoreQueryPrefix: true`.
 - Dot notation such as `a.b=c`: `allowDots: true`.
@@ -101,19 +102,20 @@ Use these options with `QS.decode(query, const DecodeOptions(...))`:
   use `Duplicates.first` or `Duplicates.last` to collapse.
 - Bracket lists: enabled by default; set `parseLists: false` to treat numeric
   indices as map keys.
-- Large or sparse list indices: default `listLimit` is `20`; indices above the
-  limit become map keys.
+- Large or sparse list indices: default `listLimit` is `20`; indices of 20 or
+  more become map keys.
 - Comma-separated values such as `a=b,c`: `comma: true`.
 - Tokens without `=` as `null`: `strictNullHandling: true`.
 - Custom delimiters: `delimiter: ';'` or `delimiter: RegExp(r'[;,]')`.
 - Legacy charset input: `charset: latin1`; use `charsetSentinel: true` when a
   form may include `utf8=...` to signal the real charset.
-- HTML numeric entities: `interpretNumericEntities: true`, usually with
-  `latin1` or charset sentinel handling.
+- HTML numeric entities: `interpretNumericEntities: true`. It only takes effect
+  when the charset is `latin1`, set directly or through the charset sentinel.
 - Untrusted input: keep a small `depth`, keep `parameterLimit`, and use
   `strictDepth: true` or `throwOnLimitExceeded: true` when callers need hard
   failures instead of soft limiting. Note that `throwOnLimitExceeded` enforces
-  `listLimit` per list (up to `parameterLimit * listLimit` total elements), and
+  `listLimit` per list, not on their total (with `comma: true` it can reach
+  `parameterLimit * listLimit` elements), and
   `qs` splits on the first `]=` before `=` (avoid mixing flat `URLSearchParams`
   and bracket-aware `qs_dart` parsers across security boundaries).
 - Flat keys with `depth: 0`: disables bracket splitting (including
@@ -135,7 +137,8 @@ final params = QS.decode(
 
 ## Encode Recipes
 
-Use these options with `QS.encode(data, const EncodeOptions(...))`:
+Use these options with `QS.encode(data, const EncodeOptions(...))`. Drop the
+`const` when an option is a closure:
 
 - List style defaults to `ListFormat.indices`: `tags[0]=dart&tags[1]=flutter`.
 - Empty brackets: `listFormat: ListFormat.brackets`.
@@ -155,7 +158,8 @@ Use these options with `QS.encode(data, const EncodeOptions(...))`:
 - Omit `null` keys: `skipNulls: true`.
 - Emit empty lists as `foo[]`: `allowEmptyLists: true`.
 - Output format: default `Format.rfc3986` emits spaces as `%20`; use
-  `Format.rfc1738` for legacy `+` spaces (leaving `()` unencoded) or
+  `Format.rfc1738` for legacy `+` spaces (leaving `()` unencoded, except under
+  `latin1`) or
   `Format.whatwg` for WHATWG `URLSearchParams` encoding (`+` spaces, `*`
   unencoded, `~`/`(`/`)` percent-encoded).
 - Legacy charset output: `charset: latin1`; use `charsetSentinel: true` to
@@ -187,11 +191,12 @@ Warn or adjust before giving code for these cases:
 - `decodeDotInKeys: true` with `allowDots: false` is invalid.
 - `parameterLimit` must be positive or `double.infinity`; `double.nan` and
   non-positive values are invalid.
-- Built-in charset handling supports only `utf8` and `latin1`; other encodings
-  require a custom `encoder` or `decoder`.
+- `charset` accepts only `utf8` and `latin1`; anything else throws, even with a
+  custom `encoder` or `decoder`. For another encoding, leave `charset` at its
+  default and convert inside a custom `encoder` or `decoder`.
 - `EncodeOptions.encoder` is ignored when `encode: false`.
 - Combining `encodeValuesOnly: true` and `encodeDotInKeys: true` encodes only
-  dots in keys; values remain otherwise unchanged.
+  the dots in keys; values are still percent-encoded.
 - `DecodeOptions.comma` parses simple comma-separated values (`a=b,c&a=d`
   flattens to `['b', 'c', 'd']`, whereas `a[]=b,c&a[]=d` nests to
   `[['b', 'c'], 'd']`), and does not decode nested map syntax such as

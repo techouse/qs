@@ -30,6 +30,17 @@ final class _CustomDelimiter implements Pattern {
 ByteBuffer _byteBufferFrom(List<int> bytes) => Uint8List.fromList(bytes).buffer;
 
 void main() {
+  test('drops an empty key of a Map input', () {
+    expect(QS.decode(<String, dynamic>{'': '1'}), <String, dynamic>{});
+    expect(
+      QS.decode(<String, dynamic>{
+        'a': '1',
+        '': <String>['2'],
+      }),
+      {'a': '1'},
+    );
+  });
+
   group('decode', () {
     test('throws ArgumentError when parameter limit is not positive', () {
       expect(
@@ -3040,9 +3051,7 @@ void main() {
       final resultZero =
           QS.decode('a[]=b&a[0]=c', const DecodeOptions(listLimit: 0));
       expect(resultZero['a'], isA<Map<String, dynamic>>());
-      expect(resultZero['a'], {
-        '0': {'0': 'b', '1': 'c'}
-      });
+      expect(resultZero['a'], {'0': 'b', '1': 'c'});
       expect(Utils.isOverflow(resultZero['a']), isTrue);
 
       final resultOne =
@@ -3055,9 +3064,7 @@ void main() {
       final resultZero =
           QS.decode('a[0]=b&a[]=c', const DecodeOptions(listLimit: 0));
       expect(resultZero['a'], isA<Map<String, dynamic>>());
-      expect(resultZero['a'], {
-        '0': {'0': 'b', '1': 'c'}
-      });
+      expect(resultZero['a'], {'0': 'b', '1': 'c'});
       expect(Utils.isOverflow(resultZero['a']), isTrue);
 
       final resultOne =
@@ -3569,7 +3576,7 @@ void main() {
       expect(
           QS.decode('a%2E[b]=x', opt),
           equals({
-            'a': {'b': 'x'}
+            'a.': {'b': 'x'}
           }));
     });
 
@@ -3652,16 +3659,72 @@ void main() {
       expect(
           QS.decode('a%2e[b]=x', opt),
           equals({
-            'a': {'b': 'x'}
+            'a.': {'b': 'x'}
           }));
     });
 
-    test('plain dot before bracket with allowDots=true', () {
+    test('plain dot before bracket with allowDots=true stays literal', () {
       const opt = DecodeOptions(allowDots: true, decodeDotInKeys: true);
       expect(
           QS.decode('a.[b]=x', opt),
           equals({
-            'a': {'b': 'x'}
+            'a.': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('a.[b]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('a.[b].c=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': {
+              'b': {'c': 'x'}
+            }
+          }));
+      expect(
+          QS.decode('a..[b]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a..': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('.[b]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            '.': {'b': 'x'}
+          }));
+      expect(
+          QS.decode('a[b].[c]=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a': {
+              'b': {'c': 'x'}
+            }
+          }));
+      expect(
+          QS.decode('a.[b]=x', const DecodeOptions(allowDots: true, depth: 0)),
+          equals({'a.[b]': 'x'}));
+      expect(
+          QS.decode('a.=1&a.[b]=2', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': [
+              '1',
+              {'b': '2'}
+            ]
+          }));
+      expect(
+          QS.decode('a=1&a.[b]=2', const DecodeOptions(allowDots: true)),
+          equals({
+            'a': '1',
+            'a.': {'b': '2'}
+          }));
+      expect(
+          QS.decode('a.[]=1', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': ['1']
+          }));
+      expect(
+          QS.decode('a.%5Bb%5D=x', const DecodeOptions(allowDots: true)),
+          equals({
+            'a.': {'b': 'x'}
           }));
     });
 
@@ -3690,9 +3753,13 @@ void main() {
   });
 
   group('encoded dot behavior in keys (%2E / %2e)', () {
-    test('leading dot before bracket: skip the dot (.[a]=x)', () {
+    test('leading dot before bracket: preserve literal dot (.[a]=x)', () {
       const opt = DecodeOptions(allowDots: true, decodeDotInKeys: true);
-      expect(QS.decode('.[a]=x', opt), equals({'a': 'x'}));
+      expect(
+          QS.decode('.[a]=x', opt),
+          equals({
+            '.': {'a': 'x'}
+          }));
     });
 
     test('depth=0 with encoded dot: do not split key', () {
@@ -4049,11 +4116,159 @@ void main() {
       );
     });
 
-    test('allowDots keeps literal dot when segment start is not identifier',
-        () {
+    // Expected values in this block are from Node qs 6.17.2.
+    test('allowDots splits before any character except "." and "["', () {
+      const DecodeOptions options = DecodeOptions(allowDots: true);
+      final Map<String, Map<String, dynamic>> cases = {
+        'a.@foo=1': {
+          'a': {'@foo': '1'}
+        },
+        'a.b.@c=1': {
+          'a': {
+            'b': {'@c': '1'}
+          }
+        },
+        'a.b.@c.d=1': {
+          'a': {
+            'b': {
+              '@c': {'d': '1'}
+            }
+          }
+        },
+        'a[b].@c=1': {
+          'a': {
+            'b': {'@c': '1'}
+          }
+        },
+        'a. b=1': {
+          'a': {' b': '1'}
+        },
+        'a.é=1': {
+          'a': {'é': '1'}
+        },
+        'a.b.é=1': {
+          'a': {
+            'b': {'é': '1'}
+          }
+        },
+        'a.😀=1': {
+          'a': {'😀': '1'}
+        },
+        'a.%F0%9F%98%80x.y=1': {
+          'a': {
+            '😀x': {'y': '1'}
+          }
+        },
+        'a.%252fx=1': {
+          'a': {'%2fx': '1'}
+        },
+        'a.%40foo=1': {
+          'a': {'@foo': '1'}
+        },
+        'a.%252Ex=1': {
+          'a': {'%2Ex': '1'}
+        },
+        'a.b.@c=1&a.b.d=2': {
+          'a': {
+            'b': {'@c': '1', 'd': '2'}
+          }
+        },
+        '.@a=1': {'@a': '1'},
+        '[b].@c=1': {
+          'b': {'@c': '1'}
+        },
+        'a.*=1': {
+          'a': {'*': '1'}
+        },
+        'a.]b=1': {
+          'a': ['1']
+        },
+        // A trailing dot and the first of two dots stay literal.
+        'a.=1': {'a.': '1'},
+        'a.@foo.=1': {
+          'a': {'@foo': '1'}
+        },
+        'a...@b=1': {
+          'a..': {'@b': '1'}
+        },
+      };
+
+      cases.forEach((final String input, final Map<String, dynamic> expected) {
+        expect(QS.decode(input, options), equals(expected), reason: input);
+      });
+    });
+
+    test('decodeDotInKeys reads "%2E" in a segment that starts with "%"', () {
       expect(
-        QS.decode('a.@foo=1', const DecodeOptions(allowDots: true)),
-        equals({'a.@foo': '1'}),
+        QS.decode('a.%252Ex=1', const DecodeOptions(decodeDotInKeys: true)),
+        equals({
+          'a': {'.x': '1'}
+        }),
+      );
+    });
+
+    test('allowDots counts such a segment towards depth', () {
+      expect(
+        QS.decode(
+          'a.@b.@c.@d=1',
+          const DecodeOptions(allowDots: true, depth: 1),
+        ),
+        equals({
+          'a': {
+            '@b': {'[@c][@d]': '1'}
+          }
+        }),
+      );
+      expect(
+        QS.decode('a.@b.@c=1', const DecodeOptions(allowDots: true, depth: 0)),
+        equals({'a[@b][@c]': '1'}),
+      );
+      expect(
+        () => QS.decode(
+          'a.@b.@c=1',
+          const DecodeOptions(allowDots: true, depth: 1, strictDepth: true),
+        ),
+        throwsA(isA<RangeError>()),
+      );
+    });
+
+    test('allowDots reads lists from dot segments', () {
+      const DecodeOptions options = DecodeOptions(allowDots: true);
+
+      expect(
+        QS.decode('a.0=x&a.1=y', options),
+        equals({
+          'a': ['x', 'y']
+        }),
+      );
+      expect(
+        QS.decode('a.@0=1', options),
+        equals({
+          'a': {'@0': '1'}
+        }),
+      );
+      expect(
+        QS.decode('a.0.@b=x&a.0.c=y', options),
+        equals({
+          'a': [
+            {'@b': 'x', 'c': 'y'}
+          ]
+        }),
+      );
+    });
+
+    test('allowDots splits the keys of a map input the same way', () {
+      expect(
+        QS.decode(
+          {'a.@foo': '1', 'a.b.é': '2', 'a.b.d': '3'},
+          const DecodeOptions(allowDots: true),
+        ),
+        equals({
+          'a': {
+            '@foo': '1',
+            'b': {'é': '2', 'd': '3'}
+          }
+        }),
       );
     });
   });
@@ -4104,14 +4319,15 @@ void main() {
           },
         }),
       );
-      // Bare a[] without '=' is NOT treated as empty-bracket assignment.
+      // Bare a[] (no '=') is still an empty-bracket key, so it combines
+      // regardless of `duplicates` (Node qs 6.17.2).
       expect(
         QS.decode(
           'a[]&a[]',
           const DecodeOptions(duplicates: Duplicates.first),
         ),
         equals({
-          'a': [''],
+          'a': ['', ''],
         }),
       );
       // Mixed percent-encoded []= combines even when parseLists is false.
@@ -4186,20 +4402,17 @@ void main() {
         }),
       );
       expect(
+        // An encoded bracket after the first `=` is data, not a key (6.17.2).
         QS.decode('q=%5B1%5D=2'),
-        equals({
-          'q=': ['2'],
-        }),
+        equals({'q': '[1]=2'}),
       );
       expect(
         QS.decode('role=guest%5Bx%5Dy%5D=z'),
-        equals({
-          'role=guest': {'x': 'z'},
-        }),
+        equals({'role': 'guest[x]y]=z'}),
       );
       expect(
         QS.decode('role=guest%5D=admin'),
-        equals({'role=guest]': 'admin'}),
+        equals({'role': 'guest]=admin'}),
       );
       expect(
         QS.decode('a[]=b,c&a[]=d', const DecodeOptions(comma: true)),
@@ -4476,18 +4689,20 @@ void main() {
         Utils.interpretNumericEntities('&#1114111;'),
         equals('\uDBFF\uDFFF'),
       );
+      // Above U+10FFFF is not a code point: U+FFFD, as in Node qs 6.17.2
+      // (Decision A; it used to stay literal).
       expect(
         Utils.interpretNumericEntities('&#1114112;'),
-        equals('&#1114112;'),
+        equals('\uFFFD'),
       );
       // 20-digit entity that would wrap 64-bit signed int mod 2^64 to 65 ('A') without short-circuit.
       expect(
         Utils.interpretNumericEntities('&#18446744073709551681;'),
-        equals('&#18446744073709551681;'),
+        equals('\uFFFD'),
       );
-      // 5000-digit entity stays literal without overflow.
+      // 5000-digit entity gives U+FFFD without overflow or big integers.
       final hugeEntity = '&#${'9' * 5000};';
-      expect(Utils.interpretNumericEntities(hugeEntity), equals(hugeEntity));
+      expect(Utils.interpretNumericEntities(hugeEntity), equals('\uFFFD'));
       // Leading zeros decode normally.
       expect(Utils.interpretNumericEntities('&#0000;'), equals('\x00'));
       expect(

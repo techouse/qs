@@ -16,6 +16,7 @@ final class EncodeFrame {
     required this.sideChannel,
     required this.path,
     required this.config,
+    this.valueEncoded = false,
   });
 
   /// Current value being encoded at this stack level.
@@ -33,6 +34,10 @@ final class EncodeFrame {
   /// Shared immutable options for this frame and its siblings.
   final EncodeConfig config;
 
+  /// `true` when [object] is already-encoded text (a comma-joined list), so the
+  /// encoder must only be applied to the key.
+  final bool valueEncoded;
+
   /// Current traversal phase for this frame.
   EncodePhase phase = EncodePhase.start;
 
@@ -41,6 +46,11 @@ final class EncodeFrame {
 
   /// Keys/indices to iterate at this level.
   List<dynamic> objKeys = const [];
+
+  /// Whether [objKeys] came from an iterable `filter` (a whitelist) rather
+  /// than from the value itself. Only whitelist entries can be `null` names
+  /// to skip; a `null` key of a Map is a real key.
+  bool keysFromFilter = false;
 
   /// Current index into [objKeys].
   int index = 0;

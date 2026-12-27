@@ -1,6 +1,7 @@
-import 'dart:collection' show HashSet;
+import 'dart:collection' show HashMap, HashSet, UnmodifiableListView;
 import 'dart:convert' show latin1, utf8, Encoding;
-import 'dart:typed_data' show ByteBuffer;
+import 'dart:math' show max;
+import 'dart:typed_data' show ByteBuffer, Uint8List;
 
 import 'package:qs_dart/src/enums/duplicates.dart';
 import 'package:qs_dart/src/enums/encode_phase.dart';
@@ -13,6 +14,7 @@ import 'package:qs_dart/src/models/encode_frame.dart';
 import 'package:qs_dart/src/models/encode_options.dart';
 import 'package:qs_dart/src/models/key_path_node.dart';
 import 'package:qs_dart/src/models/merge_budget.dart';
+import 'package:qs_dart/src/models/sparse_list.dart';
 import 'package:qs_dart/src/models/structured_key_scan.dart';
 import 'package:qs_dart/src/models/undefined.dart';
 import 'package:qs_dart/src/models/value_sentinel.dart';
@@ -33,7 +35,7 @@ part 'extensions/encode.dart';
 /// - Duplicate handling on decode via [Duplicates].
 /// - Pluggable encoder/decoder, custom key sorting and filtering hooks.
 /// - Optional query prefix and charset sentinel emission.
-/// - Targets Node `qs` v6.17.1 compatibility across Dart VM and `dart2js`.
+/// - Targets Node `qs` v6.17.2 compatibility across Dart VM and `dart2js`.
 final class QS {
   /// Decode a query string or a pre-parsed map into a structured map.
   ///
@@ -43,6 +45,11 @@ final class QS {
   /// - When `input` is `null` or the empty string, `{}` is returned.
   /// - Throws [ArgumentError] if `input` is neither a `String` nor a
   ///   `Map<String, dynamic>`.
+  /// - Throws [RangeError] when merging or copying repeated references to one
+  ///   container (held by a `Map` input, or returned by a custom decoder) visits
+  ///   too many entries: more than 100,000 and more than ten times the size of
+  ///   the input. This does not depend on
+  ///   [DecodeOptions.throwOnLimitExceeded].
   ///
   /// See [DecodeOptions] for delimiter, nesting depth, numeric-entity handling,
   /// duplicates policy, and other knobs.
@@ -71,28 +78,32 @@ final class QS {
     final bool decodeFromString = input is String;
     final Map<Object, Object>? copyMemo =
         decodeFromString ? null : Map<Object, Object>.identity();
-    final Set<Object>? copiedContainers =
-        decodeFromString ? null : Set<Object>.identity();
+    // Containers the decoder created itself (or copied from the input) and may
+    // therefore mutate in place while merging; caller-owned values never enter
+    // this set, so they are still copied before any change.
+    final Set<Object> copiedContainers = Set<Object>.identity();
     final Map<Object, Object>? widenedReplacements =
         decodeFromString ? null : Map<Object, Object>.identity();
 
-    final MergeBudget budget = MergeBudget();
-    if (!decodeFromString) {
-      budget
-        ..input = input as Map<String, dynamic>
-        ..splitCommas = options.comma
-        ..copies = copiedContainers;
-    }
-
+    final MergeBudget budget = MergeBudget(
+      copiedContainers,
+      splitCommas: !decodeFromString && options.comma,
+    );
     final Map<String, dynamic>? tempObj = decodeFromString
-        ? _$Decode._parseQueryStringValues(input, options, budget)
+        ? _$Decode._parseQueryStringValues(
+            input,
+            options,
+            copiedContainers,
+            budget,
+          )
         : null;
+    if (!decodeFromString) budget.input = input as Map<String, dynamic>;
     final List<MapEntry<String, dynamic>>? structuredEntries = decodeFromString
         ? null
         : Utils.copyTopLevelInputEntries(
             input as Map<String, dynamic>,
             copyMemo!,
-            copiedContainers!,
+            copiedContainers,
             budget,
           );
 
@@ -102,64 +113,107 @@ final class QS {
             : const StructuredKeyScan.empty();
 
     if (decodeFromString && !structuredKeyScan.hasAnyStructuredSyntax) {
-      return Utils.compact(tempObj!);
+      copiedContainers.add(tempObj!);
+      return Utils.compact(tempObj, null, copiedContainers);
     }
 
-    // Only input that holds a container has anything to count.
-    final MergeBudget? limit = budget.needed ? budget : null;
-
     Map<String, dynamic> obj = {};
-    limit?.built(obj, 0);
+    copiedContainers.add(obj);
 
     // Merge each parsed key into the accumulator using the same rules as Node `qs`.
-    final Iterable<MapEntry<String, dynamic>> entries =
-        decodeFromString ? tempObj!.entries : structuredEntries!;
-    for (final MapEntry<String, dynamic> entry in entries) {
-      if (decodeFromString) {
-        final String key = entry.key;
-        if (!structuredKeyScan.structuredKeys.contains(key) &&
-            !structuredKeyScan.structuredRoots.contains(key)) {
-          obj[entry.key] = entry.value;
-          continue;
-        }
+    final DecodeOptions effectiveOptions = options;
+    void processEntry(final String key, final dynamic value) {
+      if (decodeFromString &&
+          !structuredKeyScan.structuredKeys.contains(key) &&
+          !structuredKeyScan.structuredRoots.contains(key) &&
+          !obj.containsKey(key)) {
+        obj[key] = value;
+        return;
       }
 
+      // Node `qs` makes nothing of an empty key, which only a `Map` input has.
+      if (key.isEmpty) return;
+
       final dynamic parsed = _$Decode._parseKeys(
-        entry.key,
-        entry.value,
-        options,
+        key,
+        value,
+        effectiveOptions,
         decodeFromString,
         copyMemo,
         copiedContainers,
-        limit,
+        widenedReplacements,
+        budget,
       );
 
-      if (obj.isEmpty && parsed is Map<String, dynamic>) {
+      // Adopt the first parsed map, unless it is a value a custom decoder
+      // returned for a `[]` key (which later keys must not change) or an
+      // overflow list fragment (which must merge into the root object).
+      if (obj.isEmpty &&
+          parsed is Map<String, dynamic> &&
+          copiedContainers.contains(parsed) &&
+          !Utils.isOverflow(parsed)) {
         obj = parsed;
       } else {
         obj = Utils.merge(
           obj,
           parsed,
-          options,
+          effectiveOptions,
           copyMemo,
           !decodeFromString,
           copiedContainers,
           widenedReplacements,
-          limit,
+          budget,
         ) as Map<String, dynamic>;
       }
     }
 
+    if (decodeFromString) {
+      // JavaScript enumerates array-index property names (< 2^32 - 1) before
+      // bracket and dot keys. Move only plain canonical-index keys that collide
+      // with a structured root (including positions from a top-level `[]`
+      // group) while keeping insertion order for unrelated keys.
+      final List<(BigInt, String)> prioritizedList = <(BigInt, String)>[];
+      final Set<String> prioritizedKeys = <String>{};
+      final BigInt jsMaxArrayIndex = BigInt.from(4294967295);
+      for (final String key in tempObj!.keys) {
+        if (structuredKeyScan.structuredKeys.contains(key) ||
+            !structuredKeyScan.structuredRoots.contains(key)) {
+          continue;
+        }
+        final BigInt? index = Utils.parseCanonicalIndex(key);
+        if (index != null && index < jsMaxArrayIndex) {
+          prioritizedList.add((index, key));
+          prioritizedKeys.add(key);
+        }
+      }
+      if (prioritizedList.length > 1) {
+        prioritizedList.sort((a, b) => a.$1.compareTo(b.$1));
+      }
+      for (final (_, String key) in prioritizedList) {
+        processEntry(key, tempObj[key]);
+      }
+      for (final MapEntry<String, dynamic> entry in tempObj.entries) {
+        if (!prioritizedKeys.contains(entry.key)) {
+          processEntry(entry.key, entry.value);
+        }
+      }
+    } else {
+      for (final MapEntry<String, dynamic> entry in structuredEntries!) {
+        processEntry(entry.key, entry.value);
+      }
+    }
+
     // Drop undefined/empty leaves (and rewrite any widened map aliases) to match reference behavior.
-    return Utils.compact(obj, widenedReplacements);
+    return Utils.compact(obj, widenedReplacements, copiedContainers);
   }
 
   /// Encode a map/iterable into a query string.
   ///
   /// - `object` may be:
-  ///   * a `Map<String, dynamic>` (encoded as key/value pairs),
+  ///   * a `Map` (encoded as key/value pairs; keys are written as text, as in
+  ///     a nested map),
   ///   * an `Iterable` (encoded as an index‑keyed map: `0`, `1`, …), or
-  ///   * `null` (returns the empty string).
+  ///   * `null` or anything else (returns the empty string).
   /// - If [EncodeOptions.filter] is a function, it is invoked like the
   ///   Node `qs` filter; if it's an iterable, it specifies the exact
   ///   key order/selection.
@@ -173,9 +227,12 @@ final class QS {
     // Use default encoding settings unless overridden by the caller.
     options.validate();
 
-    // Normalize supported inputs into a mutable map we can traverse.
-    Map<String, dynamic> obj = switch (object) {
-      Map<String, dynamic> map => {...map},
+    // Normalize supported inputs into a map we can traverse. A map that is not
+    // a `Map<String, dynamic>` is used as it is, like a nested map: a copy
+    // could drop entries or change how its keys compare.
+    Map<dynamic, dynamic> obj = switch (object) {
+      Map<String, dynamic> map => <String, dynamic>{...map},
+      Map<dynamic, dynamic> map => map,
       Iterable iterable => Utils.createIndexMap(iterable),
       _ => <String, dynamic>{},
     };
@@ -234,6 +291,7 @@ final class QS {
       skipNulls: options.skipNulls,
       encodeDotInKeys: options.encodeDotInKeys,
       encoder: options.encode ? options.encoder : null,
+      customEncoder: options.hasCustomEncoder,
       serializeDate: options.serializeDate,
       sort: options.sort,
       filter: effectiveFilter,
@@ -244,20 +302,44 @@ final class QS {
       charset: options.charset,
     );
 
+    final bool stringKeys = obj is Map<String, dynamic>;
     for (int i = 0; i < objKeys.length; i++) {
       final key = objKeys[i];
 
-      if (key is! String || (obj[key] == null && options.skipNulls)) {
+      // A `Map<String, dynamic>` takes String keys only. Any other map is read
+      // like a nested one, where only a null `filter` entry names no key.
+      if (stringKeys
+          ? key is! String
+          : key == null && options.filter is Iterable) {
         continue;
       }
 
+      dynamic value;
+      bool undefined;
+      try {
+        value = obj[key];
+        undefined = !obj.containsKey(key);
+      } catch (_) {
+        // A `Map<String, dynamic>` is asked only for its own kind of key, so
+        // its error is not about the key. Pass it on.
+        if (stringKeys) rethrow;
+        // As below the root: a key the map cannot look up is not there.
+        value = null;
+        undefined = true;
+      }
+
+      if (value == null && options.skipNulls) {
+        continue;
+      }
+
+      final String keyString = key is String ? key : Utils.toJsString(key);
       final encoded = _$Encode._encode(
-        obj[key],
-        undefined: !obj.containsKey(key),
+        value,
+        undefined: undefined,
         sideChannel: sideChannel,
-        prefix: options.encodeDotInKeys && key.contains('.')
-            ? key.replaceAll('.', '%2E')
-            : key,
+        prefix: options.encodeDotInKeys && keyString.contains('.')
+            ? keyString.replaceAll('.', '%2E')
+            : keyString,
         rootConfig: rootConfig,
       );
 
@@ -271,6 +353,11 @@ final class QS {
         addFragment(encoded as String);
       }
     }
+    // Nothing was written: no prefix and no sentinel either (Node qs).
+    if (payload.isEmpty) {
+      return '';
+    }
+
     final StringBuffer out = StringBuffer();
 
     if (options.addQueryPrefix) {
@@ -291,9 +378,7 @@ final class QS {
     }
 
     // Append the payload after any optional prefix/sentinel.
-    if (hasPayload) {
-      out.write(payload);
-    }
+    out.write(payload);
 
     return out.toString();
   }
