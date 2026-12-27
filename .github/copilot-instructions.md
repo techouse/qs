@@ -10,7 +10,7 @@ Purpose: Provide just enough project context so an AI assistant can make correct
   - `Undefined` sentinel (marks intentionally omitted values during encoding/merging).
   - `Uri` extensions (`src/uri.dart`) for ergonomic integration.
 * Implementation split:
-  - `src/qs.dart` orchestrates encode/decode; heavy lifting delegated to private `part` files `extensions/decode.dart` & `extensions/encode.dart` and utility helpers in `utils.dart`.
+  - `src/qs.dart` orchestrates encode/decode; heavy lifting delegated to private `part` files (`extensions/decode.dart`, `extensions/decode_duplicates.dart`, `extensions/decode_keys.dart`, `extensions/encode.dart`, `extensions/encode_comma.dart`) and utility helpers in `utils.dart`.
   - `utils.dart` centralizes low‑level merging (`Utils.merge`), compaction (`Utils.compact`), scalar detection, percent encoding, HTML entity handling.
   - Option classes encode guard‑rails: depth, parameterLimit, listLimit, charsetSentinel, etc.
 * Design principle: mirror Node `qs` behavior while remaining Dart‑idiomatic (ordered `Map<String, dynamic>`, explicit options objects, strong enums instead of magic strings).
